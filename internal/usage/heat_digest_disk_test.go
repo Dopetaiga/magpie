@@ -161,3 +161,54 @@ func TestDigestTurnsGoWhenIdle(t *testing.T) {
 		t.Fatalf("after idle: hashed %d, key %s, was %s", n, again, first)
 	}
 }
+
+// keepMapped runs when a save's write is done, but another save can have
+// encoded and kept a bigger write in between, under sourceDigests' lock
+// and before the writer's second one: kept is then longer than b, and the
+// guard's b[len(b)-len(kept)] indexed b negatively and panicked the usage
+// page (#7964, three crashes at -106). Such a write is not what kept
+// holds, and keepMapped leaves it alone.
+func TestKeepMappedWhenKeptOutgrewTheWrite(t *testing.T) {
+	code := requestDiskBinary()
+	made := func(n int) map[uint64][sha256.Size]byte {
+		m := make(map[uint64][sha256.Size]byte, n)
+		for i := 1; i <= n; i++ {
+			m[uint64(i)] = sha256.Sum256([]byte(fmt.Sprint("digest", i)))
+		}
+		return m
+	}
+	set := func(n int) map[uint64]struct{} {
+		s := make(map[uint64]struct{}, n)
+		for i := 1; i <= n; i++ {
+			s[uint64(i)] = struct{}{}
+		}
+		return s
+	}
+	// what the racing save kept: an encode with more digests than the
+	// whole of the write keepMapped is called with
+	big := encodeSourceDigests(code, 8, nil, made(8), set(8))
+	write := encodeSourceDigests(code, 2, nil, made(2), set(2))
+	kept := decodeSourceDigests(big, code)
+	if kept == nil || len(kept) <= len(write) {
+		t.Fatalf("not the race's shape: kept %d bytes, write %d bytes", len(kept), len(write))
+	}
+	sourceDigests.Lock()
+	wasPath, wasKept, wasMapped := sourceDigestsDisk.path, sourceDigestsDisk.kept, sourceDigestsDisk.mapped
+	sourceDigestsDisk.path, sourceDigestsDisk.kept, sourceDigestsDisk.mapped = "keep-mapped-test/heat-digests.bin", kept, nil
+	sourceDigests.Unlock()
+	defer func() {
+		sourceDigests.Lock()
+		sourceDigestsDisk.path, sourceDigestsDisk.kept, sourceDigestsDisk.mapped = wasPath, wasKept, wasMapped
+		sourceDigests.Unlock()
+	}()
+	keepMapped(sourceDigestsDisk.path, write)
+	// kept is still the racing save's, and write is not mapped for it
+	sourceDigests.Lock()
+	defer sourceDigests.Unlock()
+	if &sourceDigestsDisk.kept[0] != &kept[0] || len(sourceDigestsDisk.kept) != len(kept) {
+		t.Fatal("keepMapped took the shorter write for what kept holds")
+	}
+	if sourceDigestsDisk.mapped != nil {
+		t.Fatal("mapped the write keepMapped was called with")
+	}
+}
