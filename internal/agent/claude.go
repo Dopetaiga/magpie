@@ -1186,6 +1186,18 @@ func claudeIn(at place) *Agent {
 		// model (settings.Compact), none under Full window
 		main := mainModel()
 		n := provider.CompactSet(main)
+		// a window the user typed for a Claude model, or a group of them, is
+		// the one to compact at, as provider.CompactFor has it for Codex
+		// (#1809): Claude Code (2.1.330) runs a Claude model it knows at its
+		// own window and takes claudeContextEnv for the models it doesn't
+		// know only, so a typed one is dead there without this (#7970). A
+		// main marked [1m] is left alone: the mark already runs it at 1M.
+		if n == 0 && !strings.HasSuffix(main, "[1m]") &&
+			(claudeModel(main) || provider.ClaudeGroup(main)) && provider.WindowTyped(main) {
+			if w := claudeWindow(main, nil); w > 0 {
+				n = w
+			}
+		}
 		long := false
 		if s := settings.Load().ForAgent("claude"); n == 0 && !claudeModel(main) && !provider.ClaudeGroup(main) {
 			n, long = s.Compact(), true

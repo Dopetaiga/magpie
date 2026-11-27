@@ -144,3 +144,30 @@ func TestClaudeTopCompactHeldToClaudeMax(t *testing.T) {
 		t.Fatalf("tune reads %+v, %v", s, err)
 	}
 }
+
+// TestClaudeTypedWindowCompactsClaudeModel (#7970): a window the user
+// typed for a known Claude model went into CLAUDE_CODE_MAX_CONTEXT_TOKENS
+// only, which Claude Code (2.1.330) takes for the models it doesn't know:
+// the model ran at its own 1M and the typed cap was dead. The typed window
+// is the one to compact at, as provider.CompactFor has it for Codex
+// (#1809), so it is written to CLAUDE_CODE_AUTO_COMPACT_WINDOW too.
+func TestClaudeTypedWindowCompactsClaudeModel(t *testing.T) {
+	home, path := desktopWindowSandbox(t)
+	if err := provider.Save(provider.Provider{ID: "aside-local", Name: "Aside", Chat: "http://127.0.0.1:1/v1", Key: "k",
+		Models: []string{"claude-sonnet-5"}, Contexts: map[string]int{"claude-sonnet-5": 512000}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("aside-local", "http://127.0.0.1:1/v1", []catalog.Model{{ID: "claude-sonnet-5", Context: 1000000}}); err != nil {
+		t.Fatal(err)
+	}
+	a := claude(home)
+	if err := a.Field("model").Set("aside-local/claude-sonnet-5"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := edit.GetJSON(path, "env."+claudeContextEnv); v != "512000" {
+		t.Fatalf("CLAUDE_CODE_MAX_CONTEXT_TOKENS: %q; want 512000: %s", v, readFile(path))
+	}
+	if v, _ := edit.GetJSON(path, "env."+claudeCompactEnv); v != "512000" {
+		t.Fatalf("CLAUDE_CODE_AUTO_COMPACT_WINDOW: %q; want 512000: %s", v, readFile(path))
+	}
+}
