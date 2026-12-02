@@ -4472,8 +4472,10 @@ const refusedStatus = http.StatusBadRequest
 // an OpenAI or Azure error's code, Factory's error code, and Gemini's
 // finishReason and blockReason.
 var filterReasons = map[string]string{
-	"refusal":                  "refusal",
-	"content_filter":           "content_filter",
+	"refusal":        "refusal",
+	"content_filter": "content_filter",
+	// xiaomi's mimo (through Command Code) hyphenates OpenAI's (#8610)
+	"content-filter":           "content_filter",
 	"content_policy_violation": "content_filter",
 	// Factory's usage policy check, a 403 whose code droid 0.245.0 tells
 	// apart from an account's 403 the same way (the Factory plugin keeps

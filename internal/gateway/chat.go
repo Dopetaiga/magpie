@@ -1861,7 +1861,7 @@ func stopFromChat(s string) string {
 		return "length"
 	case "tool_calls", "function_call":
 		return "tool"
-	case "content_filter", "sensitive": // "sensitive": Zhipu's filter
+	case "content_filter", "content-filter", "sensitive": // "sensitive": Zhipu's filter; "content-filter": xiaomi's mimo through Command Code (#8610)
 		return "filter"
 	}
 	return "stop"
