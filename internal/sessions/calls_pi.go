@@ -218,6 +218,10 @@ func piCall(st *callFile, agent string, l piCallLine, provider, model string) (C
 		Tokens:   u.tokens(),
 		Millis:   max(millis, 0),
 		TTFT:     max(ttft, 0),
+		// where the call is, for reading what was said in it (piContent):
+		// the line readers carry no byte offsets, so From and To are left
+		// and piContent finds the line by the id the Msg names
+		File: st.Path,
 	}
 	if c.Tokens.zero() {
 		return Call{}, false

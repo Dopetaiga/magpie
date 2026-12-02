@@ -105,6 +105,8 @@ func ContentOf(c Call) (Content, error) {
 	switch {
 	case c.Agent == "agy": // a step of its transcript, found by the call's Msg
 		err = agyContent(c, out.add)
+	case c.Agent == "stepcode": // a Pi-shaped file's reply line, found by the call's Msg
+		err = piContent(c, out.add)
 	case c.File == "":
 		err = errNoPlace
 	case c.Agent == "codex":
