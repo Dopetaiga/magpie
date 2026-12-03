@@ -356,6 +356,15 @@ type Provider struct {
 	// act on magpie's address, never is (ReplyHeaderPassable).
 	ReplyHeaders []string `json:"replyHeaders,omitempty"`
 
+	// ReasoningIncluded says the vendor's usage already counts the
+	// conversation's history reasoning, so magpie tells the agent so on
+	// its reply (X-Reasoning-Included, #8822): Codex, reading none, else
+	// estimates it from the ciphertext length and compacts far early. Off
+	// by default; turning it on where the usage does not count the
+	// history makes the agent trust a smaller number and run into the
+	// vendor's real limit.
+	ReasoningIncluded bool `json:"reasoningIncluded,omitempty"`
+
 	// PassHeaders are headers of the agent's request passed on to the
 	// vendor as it sent them, whatever their case (3jRzfF52Qx on X): a
 	// value that changes per request or per client, which a fixed Header

@@ -3215,6 +3215,13 @@ func (h *holdWriter) pass() {
 		h.passing = true
 		return
 	}
+	if h.p.ReasoningIncluded && h.status < 400 {
+		// the vendor's usage already counts the history's reasoning; Codex,
+		// reading no such header, estimates it from the ciphertext length
+		// and compacts far early (#8822). A reply alone: an error says
+		// nothing of what the upstream counts.
+		h.header.Set("X-Reasoning-Included", "true")
+	}
 	dst := h.w.Header()
 	for k, v := range h.header {
 		if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader { // magpie's own notes, for restAfter and settle

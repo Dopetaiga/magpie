@@ -213,3 +213,35 @@ func TestReplyHeadersOnEmbeddings(t *testing.T) {
 		checkPassed(t, rec.Header(), "embed")
 	}
 }
+
+// The reporter's relay counts no history reasoning in its usage, so Codex
+// estimates it from the ciphertext length and compacts at about 60%. A
+// provider that says its usage already counts it gets the header Codex
+// looks for on the reply magpie hands it, a 200 alone — an error is no
+// reading of what the upstream counts (#8822).
+func TestReasoningIncludedSetOnTheReply(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		on     bool
+		status int
+		want   string
+	}{
+		{"on, a reply", true, 200, "true"},
+		{"on, an error", true, 400, ""},
+		{"off", false, 200, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh(t)
+			rhVendor(t, provider.Provider{ID: "fake", Name: "Fake", Key: "k", Models: []string{"sol"}, ReasoningIncluded: tc.on},
+				provider.Anthropic, vendorReply(provider.Anthropic, tc.status, "one"))
+			rec := httptest.NewRecorder()
+			New().Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"fake/sol","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`)))
+			if rec.Code != tc.status {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if got := rec.Header().Get("X-Reasoning-Included"); got != tc.want {
+				t.Errorf("X-Reasoning-Included = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

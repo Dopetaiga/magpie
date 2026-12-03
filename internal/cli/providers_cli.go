@@ -1562,6 +1562,15 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 				return fmt.Errorf("search=yes|no, not %q", v)
 			}
 			p.Searches = v == "yes"
+		case "reasoning-included":
+			// yes: the vendor's usage already counts the conversation's
+			// history reasoning, and magpie tells the agent so on its
+			// reply (X-Reasoning-Included), Codex else estimating it from
+			// the ciphertext length and compacting far early (#8822)
+			if v != "yes" && v != "no" {
+				return fmt.Errorf("reasoning-included=yes|no, not %q", v)
+			}
+			p.ReasoningIncluded = v == "yes"
 		case "compaction":
 			// native: Codex's compaction_trigger goes to the provider as
 			// Codex sent it, its sealed compaction back to Codex as it

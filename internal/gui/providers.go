@@ -208,6 +208,9 @@ type providerJSON struct {
 	BaseAPI string `json:"baseAPI,omitempty"`
 	// the vendor searches the web by itself (provider.Searches)
 	Searches bool `json:"searches"`
+	// the vendor's usage already counts the conversation's history
+	// reasoning (provider.ReasoningIncluded, #8822)
+	ReasoningIncluded bool `json:"reasoningIncluded,omitempty"`
 	// on the Cline API: its DeepSeek models are served by DeepSeek's own
 	// API alone and its GLM models by Z.ai's (provider.PinUpstream), which
 	// only it offers
@@ -2652,6 +2655,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				pr.SessionToken = in.SessionToken
 				pr.Vertex = in.Vertex
 				pr.Searches = in.Searches
+				pr.ReasoningIncluded = in.ReasoningIncluded
 				pr.PinUpstream = in.PinUpstream
 				pr.Unredacted = in.Unredacted
 				pr.CountFree = in.CountFree
