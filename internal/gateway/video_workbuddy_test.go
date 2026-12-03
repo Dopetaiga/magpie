@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -203,4 +204,54 @@ func TestWorkBuddyVideoRefusals(t *testing.T) {
 func wbVendorID(model, task string) string {
 	b, _ := wbVideoStarted(provider.Provider{Name: "WorkBuddy"}, model, []byte(`{"code":0,"data":{"id":"`+task+`"}}`))
 	return strings.TrimSuffix(strings.TrimPrefix(string(b), `{"task_id":"`), `"}`)
+}
+
+// The reporter's #8851: the official client sends reference_images for
+// minimax-video-h3 and the upstream takes them. A model whose spec gives
+// maxReferenceImages takes them, shaped as the client's {image_url} items
+// with a URL fetched into a data URL; one whose spec gives none (Kling's
+// 0) is still refused before WorkBuddy is asked.
+func TestWorkBuddyVideoTakesReferences(t *testing.T) {
+	st := wbFilming(nil)
+	p := wbSignedIn(t, "workbuddy", st)
+	if _, err := wbImageModelsOf(context.Background(), wbConfigClient, p, true); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	png := "data:image/png;base64,cG5n"
+	img := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 'w', 'i', 'n', 'g'})
+	}))
+	t.Cleanup(img.Close)
+	allowPrivate(t, "127.0.0.1")
+	code, _, raw, _ := request(t, s, http.MethodPost, "/v1/videos", "application/json", `{"model":"workbuddy/minimax-video-h3","prompt":"the two birds","reference_images":["`+png+`","`+img.URL+`/wing.png"]}`)
+	if code != 200 {
+		t.Fatalf("references: %d %s", code, raw)
+	}
+	body, _ := st.got("/v1/videos/generations")
+	refs, _ := body["reference_images"].([]any)
+	if len(refs) != 2 {
+		t.Fatalf("reference_images sent %v", body["reference_images"])
+	}
+	r0, _ := refs[0].(map[string]any)
+	r1, _ := refs[1].(map[string]any)
+	if r0["image_url"] != png {
+		t.Fatalf("a data URL went as it came: %v", refs)
+	}
+	if u, _ := r1["image_url"].(string); !strings.HasPrefix(u, "data:image/") {
+		t.Fatalf("a URL frame wasn't fetched: %q", u)
+	}
+	if _, ok := body["input_reference"]; ok {
+		t.Fatalf("a reference became the first frame: %v", body)
+	}
+
+	// a spec that takes none still refuses, nothing spent
+	code, obj2, raw, _ := request(t, s, http.MethodPost, "/v1/videos", "application/json", `{"model":"workbuddy/kling-video-v3","prompt":"x","reference_images":["`+png+`"]}`)
+	if code != 400 || !strings.Contains(errorOf(obj2), "no reference images") {
+		t.Fatalf("kling: %d %s", code, raw)
+	}
+	if n := st.count("POST /v1/videos/generations"); n != 1 {
+		t.Fatalf("WorkBuddy was asked %d times", n)
+	}
 }

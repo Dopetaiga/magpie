@@ -62,6 +62,9 @@ type wbVideoSpec struct {
 	SupportsFirstFrame  *bool    `json:"supportsFirstFrame"`
 	SupportsLastFrame   *bool    `json:"supportsFirstLastFrame"`
 	LastNeedsFirstFrame bool     `json:"lastFrameRequiresFirstFrame"`
+	// the reference images the video draws its subjects from; 0: none
+	// (wbVideoSpec of minimax-video-h3: 9) (#8851)
+	MaxReferenceImages int `json:"maxReferenceImages"`
 }
 
 // filmsWorkBuddy is whether p is a WorkBuddy plan, whose video models are
@@ -174,8 +177,11 @@ func (s *Server) wbVideoBody(ctx context.Context, model string, m wbImageModel, 
 	if m.Video != nil {
 		spec = *m.Video
 	}
-	if len(f.References) > 0 {
+	if len(f.References) > 0 && spec.MaxReferenceImages <= 0 {
 		return nil, fmt.Errorf("WorkBuddy's %s takes no reference images: send the image the video starts from as input_reference", model)
+	}
+	if len(f.References) > spec.MaxReferenceImages {
+		return nil, fmt.Errorf("WorkBuddy's %s takes %d reference images, not %d", model, spec.MaxReferenceImages, len(f.References))
 	}
 	framed := f.Start != nil || f.End != nil
 	if framed && !m.tagged("image-to-video") {
@@ -321,6 +327,24 @@ func (s *Server) wbVideoBody(ctx context.Context, model string, m wbImageModel, 
 			u = picture{Mime: mt, Data: b}.dataURL()
 		}
 		req[k] = u
+	}
+	// the references the video draws its subjects from, as the client's
+	// own sends them: {image_url} items, a URL fetched into a data URL
+	// (#8851)
+	if len(f.References) > 0 {
+		refs := make([]map[string]any, 0, len(f.References))
+		for _, pic := range f.References {
+			u := pic.dataURL()
+			if pic.URL != "" {
+				b, mt, err := s.fetchPicture(ctx, pic.URL)
+				if err != nil {
+					return nil, err
+				}
+				u = picture{Mime: mt, Data: b}.dataURL()
+			}
+			refs = append(refs, map[string]any{"image_url": u})
+		}
+		req["reference_images"] = refs
 	}
 	req["extra_parameters"] = extra
 	return json.Marshal(req)
