@@ -5680,8 +5680,13 @@ function routingPage(part) {
     // The agent's current sign-in uses its provider's ID; after switching,
     // that same account uses provider@user and the base ID names another.
     // Group accounts by their identity, resolving each try in its own route.
+    // a plan that is only a balance (a wallet plugin's amount, or its
+    // placeholder word) is not one: it changes with every request, and
+    // keying on it split the account per balance (#8829) — the gateway's
+    // tallyKey mirrors balanceWords here
+    const balanceWords = /^(?:-?[$€£¥]\d+(?:\.\d+)?|-?\d+(?:\.\d+)?\s*(?:usd|cny|rmb|eur|jpy|gbp)?|余额|钱包余额|balance)$/i;
     const keyOf = (w) => w.kind === "account" && w.who
-      ? JSON.stringify(w.plan && String(w.plan).trim()
+      ? JSON.stringify(w.plan && String(w.plan).trim() && !balanceWords.test(String(w.plan).trim())
         ? [w.provider, w.who.trim().toLowerCase(), String(w.plan).trim().toLowerCase()] : [w.provider, w.who.trim().toLowerCase()]) : w.id;
     // Live: the day's counts come with the history read the page already
     // asks for (#3351) — the Usage page's own reading of the day, not the

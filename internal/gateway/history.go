@@ -666,12 +666,13 @@ type tallied struct {
 	Tries []Try     `json:"tries"`
 }
 
-// balanceWords is a plan that is only a currency amount — a wallet
-// plugin's balance reported in the plan's place (#8829): the whole string
-// is a minus, a currency sign, digits with or without decimals, and
-// nothing else but an optional currency code after. A plan that names one
-// ($20/mo) has other marks in it and matches none of this.
-var balanceWords = lazyre.New(`(?i)^-?[$€£¥]\d+(\.\d+)?$|^-?\d+(\.\d+)?\s*(usd|cny|rmb|eur|jpy|gbp)?$|^-?\d+(\.\d+)?$`)
+// balanceWords is a plan that is only a balance — a wallet plugin's
+// amount, or its placeholder word for one — reported in the plan's place
+// (#8829): the whole string is an amount with a currency sign or code,
+// or the word the plugin puts there. A plan that names one ($20/mo) has
+// other marks in it. The routing page's keyOf mirrors this (routing
+// client.js), so its live fold keys alike.
+var balanceWords = lazyre.New(`(?i)^-?[$€£¥]\d+(\.\d+)?$|^-?\d+(\.\d+)?\s*(usd|cny|rmb|eur|jpy|gbp)?$|^-?\d+(\.\d+)?$|^余额|^钱包余额$|^balance$`)
 
 // tallyKey is what the page groups an account by: its provider, its user
 // and its plan (two seats of one email on different plans are two

@@ -172,7 +172,7 @@ func TestTallyKeyIgnoresABalance(t *testing.T) {
 	seat := func(plan string) Weighed {
 		return Weighed{ID: "codex", Provider: "codex", Kind: "account", Who: "j@example.com", Plan: plan}
 	}
-	for _, balance := range []string{"$100.12", "¥99.50", "100.00 USD", "$0", "-$3.50"} {
+	for _, balance := range []string{"$100.12", "¥99.50", "100.00 USD", "$0", "-$3.50", "钱包余额"} {
 		if got := tallyKey(seat(balance)); got != tallyKey(seat("")) {
 			t.Errorf("a balance of %q keyed apart from no plan: %s", balance, got)
 		}
