@@ -162,3 +162,25 @@ func TestTallyKeyTellsPlansApart(t *testing.T) {
 		t.Errorf("a plan: %s, want %s", got, want)
 	}
 }
+
+// The reporter's wallet plugin (#8829): a plan that is only a currency
+// amount changes with every request, and keying on it opened a tally per
+// balance. An amount is not a plan; its seat keeps the two-part key, the
+// row still showing the latest weighing's plan. A plan that names one
+// ($20/mo, a 100-credit plan) is still one.
+func TestTallyKeyIgnoresABalance(t *testing.T) {
+	seat := func(plan string) Weighed {
+		return Weighed{ID: "codex", Provider: "codex", Kind: "account", Who: "j@example.com", Plan: plan}
+	}
+	for _, balance := range []string{"$100.12", "¥99.50", "100.00 USD", "$0", "-$3.50"} {
+		if got := tallyKey(seat(balance)); got != tallyKey(seat("")) {
+			t.Errorf("a balance of %q keyed apart from no plan: %s", balance, got)
+		}
+	}
+	if tallyKey(seat("$20/mo")) == tallyKey(seat("")) {
+		t.Error("$20/mo is a plan, keyed with no plan")
+	}
+	if a, b := tallyKey(seat("$20/mo")), tallyKey(seat("prolite")); a == b {
+		t.Errorf("$20/mo and prolite share the key %s", a)
+	}
+}

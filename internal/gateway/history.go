@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/steady"
 	"github.com/yetone/magpie/internal/usage"
@@ -665,14 +666,24 @@ type tallied struct {
 	Tries []Try     `json:"tries"`
 }
 
+// balanceWords is a plan that is only a currency amount — a wallet
+// plugin's balance reported in the plan's place (#8829): the whole string
+// is a minus, a currency sign, digits with or without decimals, and
+// nothing else but an optional currency code after. A plan that names one
+// ($20/mo) has other marks in it and matches none of this.
+var balanceWords = lazyre.New(`(?i)^-?[$€£¥]\d+(\.\d+)?$|^-?\d+(\.\d+)?\s*(usd|cny|rmb|eur|jpy|gbp)?$|^-?\d+(\.\d+)?$`)
+
 // tallyKey is what the page groups an account by: its provider, its user
 // and its plan (two seats of one email on different plans are two
 // accounts, not one), however it is weighed into a request (its sign-in may move); a
-// key or a provider by its own id.
+// key or a provider by its own id. A plan that is only a currency amount
+// (a wallet plugin's balance, #8829) is not a plan: it changes with every
+// request, and keying on it opened a tally per balance. The row still
+// shows the latest weighing's plan (foldTally).
 func tallyKey(w Weighed) string {
 	if w.Kind == "account" && w.Who != "" {
 		k := []string{w.Provider, strings.ToLower(strings.TrimSpace(w.Who))}
-		if plan := strings.ToLower(strings.TrimSpace(w.Plan)); plan != "" {
+		if plan := strings.ToLower(strings.TrimSpace(w.Plan)); plan != "" && !balanceWords.MatchString(plan) {
 			k = append(k, plan) // a plan-less seat keeps the two-part key
 		}
 		b, _ := json.Marshal(k)
