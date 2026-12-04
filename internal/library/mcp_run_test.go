@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -483,5 +484,71 @@ func TestRunDirectServerIsCodexsCommand(t *testing.T) {
 	}
 	if codex := read(t, filepath.Join(h, ".codex/config.toml")); !strings.Contains(codex, RunPath+"cocoindex") {
 		t.Fatalf("cocoindex shared again:\n%s", codex)
+	}
+}
+
+// An MCP env a CLI saved in another process is what the gateway's next
+// session starts the server with (#8950): the snapshot of what a sync
+// here gave is left when the saved library is newer, and the saved
+// servers are given as a sync here would give them — a server the save
+// gives no longer is given no longer.
+func TestRunSeesExternalMCPEnvEdit(t *testing.T) {
+	sandbox(t)
+	resetRuns(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(t)(SaveServer("", Server{Name: "fake", Transport: "stdio", Command: self,
+		Args: []string{"-test.run=^TestFakeRunServer$"},
+		Env:  map[string]string{"TEST_MCP_VALUE": "before"}, Agents: []string{"codex"}}))
+
+	// the snapshot as a sync of its own left it, of the library as it
+	// was saved then
+	mu.Lock()
+	l, err := load()
+	mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := l.server("fake")
+	if saved == nil {
+		t.Fatal("the server isn't saved")
+	}
+	before, _ := specOf(forSerena(npxDirect(saved), "codex"))
+	runs.Lock()
+	runs.given = map[string]runSpec{"fake": before}
+	runs.at = savedAt()
+	runs.Unlock()
+
+	// another process saves an env of its own over the file, without a
+	// sync here: library.json alone moves under the snapshot
+	saved.Env["TEST_MCP_VALUE"] = "after"
+	b, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path(), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, ok := runSpecOf("fake")
+	if !ok || spec.Env["TEST_MCP_VALUE"] != "after" {
+		t.Fatalf("a session after the external save: %+v", spec)
+	}
+	if spec.Command != before.Command || !slices.Equal(spec.Args, before.Args) {
+		t.Fatalf("the rest of the server: %+v", spec)
+	}
+
+	// a server the external save gives no longer is given no longer
+	saved.Agents = nil
+	b, err = json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path(), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := runSpecOf("fake"); ok {
+		t.Fatal("a server saved gone is still given")
 	}
 }

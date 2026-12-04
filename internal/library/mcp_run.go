@@ -102,6 +102,9 @@ var runs struct {
 	sessions map[string]*runSession
 	// given are the servers the last sync gave Codex this way, by name
 	given map[string]runSpec
+	// at is when the saved library was, as given was recorded: the
+	// snapshot is of that save
+	at time.Time
 	// wired is, by agent, whether the last sync gave it servers this way
 	wired map[string]bool
 	// said is what servers said, by their spec: initialize's result for
@@ -186,6 +189,7 @@ func runGiven(given map[string]runSpec) {
 	}
 	runs.Lock()
 	runs.given = given
+	runs.at = savedAt()
 	var stop []*runSession
 	for _, s := range runs.sessions {
 		stop = append(stop, s)
@@ -209,11 +213,25 @@ func runGiven(given map[string]runSpec) {
 // it, or, before a sync has, as the library has it.
 func runSpecOf(name string) (runSpec, bool) {
 	runs.Lock()
-	given := runs.given
+	given, at := runs.given, runs.at
 	runs.Unlock()
 	if given != nil {
-		spec, ok := given[name]
-		return spec, ok
+		if !at.Before(savedAt()) {
+			spec, ok := given[name]
+			return spec, ok
+		}
+		// the saved library is newer than the snapshot: saved by another
+		// process (a CLI's `magpie library mcp set`, #8950), whose sync
+		// this one never saw. Its servers are given as a sync here would
+		// give them; a read that fails leaves the snapshot as it is.
+		if saved, ok := savedRuns(); ok {
+			runGiven(saved)
+			runs.Lock()
+			given = runs.given
+			runs.Unlock()
+			spec, ok := given[name]
+			return spec, ok
+		}
 	}
 	mu.Lock()
 	l, err := load()
@@ -226,6 +244,40 @@ func runSpecOf(name string) (runSpec, bool) {
 		return runSpec{}, false
 	}
 	return specOf(forSerena(npxDirect(s), "codex"))
+}
+
+// savedAt is when library.json was last written: the snapshot runs.given
+// is of a library no newer than it. 0 when there is none.
+func savedAt() time.Time {
+	if fi, err := os.Stat(path()); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
+}
+
+// savedRuns are the servers the saved library gives Codex to run through
+// the gateway, each as the spec it launches with — what a sync here would
+// give, read from the saved file alone. False when it can't be read.
+func savedRuns() (map[string]runSpec, bool) {
+	mu.Lock()
+	l, err := load()
+	mu.Unlock()
+	if err != nil {
+		return nil, false
+	}
+	var given map[string]runSpec
+	for _, s := range l.MCP {
+		if !slices.Contains(s.Agents, "codex") || s.Hub == HubDirect {
+			continue
+		}
+		if spec, ok := specOf(forSerena(npxDirect(s), "codex")); ok {
+			if given == nil {
+				given = map[string]runSpec{}
+			}
+			given[s.Name] = spec
+		}
+	}
+	return given, true
 }
 
 type runSession struct {
