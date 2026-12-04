@@ -344,3 +344,45 @@ func TestNoMoveServerIsWrittenStraight(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The reporter's #8863: Nextcloud refuses a PUT of a .part name with 400
+// — it keeps .part for its own chunked uploads, and its forbidden list
+// can't be turned off. The temporary file's PUT is where that lands, and
+// the 400 went out as the sync's error. The write now falls back as a
+// refused MOVE does: the temp is dropped, the server is remembered as one
+// that can't be moved on, and the write goes straight to the real name.
+func TestTempRefusedIsWrittenStraight(t *testing.T) {
+	fake := &fakeDAV{files: map[string][]byte{}, etags: map[string]string{}, dirs: map[string]bool{"/dav": true}, move: true, partRefused: true}
+	m := &methods{Handler: fake}
+	hs := httptest.NewServer(m)
+	defer hs.Close()
+	bg := context.Background()
+	a := newComputer(t)
+	a.use(t)
+	provider.Save(provider.Provider{ID: "deepseek", Name: "DeepSeek", Chat: "https://api.deepseek.com/v1", Key: "k1"})
+	if err := Configure(Config{URL: hs.URL + "/dav/", User: "me", Password: "pw", Passphrase: "horse", Keys: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Now(bg); err != nil {
+		t.Fatalf("a server refusing .part failed the sync: %v", err)
+	}
+	if m.count("MOVE") != 0 {
+		t.Fatalf("%d MOVEs asked for a first write", m.count("MOVE"))
+	}
+	provider.Save(provider.Provider{ID: "kimi", Name: "Kimi", Chat: "https://example.com/v1", Key: "k"})
+	if err := Now(bg); err != nil {
+		t.Fatalf("a later write: %v", err)
+	}
+	if m.count("MOVE") != 0 || fake.puts != 2 {
+		t.Fatalf("%d MOVEs, %d writes of the backup; want both writes straight", m.count("MOVE"), fake.puts)
+	}
+	if st, _ := os.ReadFile(path("sync-state.json")); !strings.Contains(string(st), `"noMove": true`) {
+		t.Fatalf("the server's refusal wasn't kept: %s", st)
+	}
+	if p := partsOn(fake); len(p) != 0 {
+		t.Fatalf("temporary files left on the server: %v", p)
+	}
+	if got := providerIDs(opened(t, onServer(fake, backupFile))); strings.Join(got, ",") != "deepseek,kimi" {
+		t.Fatalf("the server's file holds %v", got)
+	}
+}

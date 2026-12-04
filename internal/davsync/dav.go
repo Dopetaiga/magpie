@@ -520,6 +520,16 @@ func (d *dav) putMoved(ctx context.Context, data []byte, etag string) (v version
 	tmp := tempName(data)
 	if _, err := d.putAs(ctx, tmp, data, ""); err != nil {
 		d.drop(ctx, tmp)
+		// a server that refuses the temporary name itself — Nextcloud
+		// keeps .part for its own chunked uploads, and its forbidden list
+		// can't be turned off (#8863) — can't be moved on either: the
+		// write goes straight to the real name, as one that refused the
+		// MOVE would
+		var se statusError
+		if errors.As(err, &se) && (se.code == http.StatusBadRequest || se.code == http.StatusForbidden) {
+			d.noMove = true
+			return version{}, false, nil
+		}
 		return version{}, true, err
 	}
 	res, err := d.send(ctx, "MOVE", d.url(folder, tmp), nil, map[string]string{"Destination": real, "Overwrite": "T"})
@@ -626,9 +636,19 @@ func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) 
 		case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict:
 			return version{}, d.nowhere(ctx, res.StatusCode)
 		}
-		return version{}, fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)
+		return version{}, statusError{code: res.StatusCode, err: fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)}
 	}
 }
+
+// statusError is a write the server answered with a status of its own,
+// carried for a caller that acts on which one it was (#8863).
+type statusError struct {
+	code int
+	err  error
+}
+
+func (e statusError) Error() string { return e.err.Error() }
+func (e statusError) Unwrap() error { return e.err }
 
 // check says so when the server kept less than what was sent: relays and
 // tunnels cut long writes short, and the half that lands reads back as

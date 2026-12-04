@@ -55,6 +55,9 @@ type fakeDAV struct {
 	// the file they went to (a temporary file's PUT is none)
 	move, noMove bool
 	moves        int
+	// partRefused: a PUT of a .part name is answered 400, as Nextcloud's
+	// does — it keeps .part for its own chunked uploads (#8863)
+	partRefused bool
 }
 
 func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +108,11 @@ func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		if !f.dirs[urlDir(r.URL.Path)] {
 			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		if f.partRefused && strings.HasSuffix(r.URL.Path, ".part") {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `.part`+" is a forbidden file type.")
 			return
 		}
 		if m := r.Header.Get("If-Match"); m != "" && m != f.etags[r.URL.Path] {
