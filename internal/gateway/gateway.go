@@ -8387,6 +8387,20 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// turn taken off (call_id_marks.go)
 		body = ownCallIDsOut(p, proto, body)
 	case provider.Anthropic:
+		// Anthropic's Messages API needs a reply limit, and a relayed ask
+		// goes as the client wrote it: one naming none — the page's
+		// doesn't (#8937) — was refused by vendors that want the field.
+		// It is given the model's own, as a translated ask is (#1792,
+		// askedOutput), else the flat 16384 the translation falls back to.
+		// A limit the client named, a small one too, goes as it came: a
+		// reply cut at it is then what was asked for (capped).
+		if bodyOutput(proto, body) <= 0 {
+			if n := askedOutput(p, model); n > 0 {
+				body = withFields(body, map[string]any{"max_tokens": n})
+			} else {
+				body = withFields(body, map[string]any{"max_tokens": defaultMaxTokens})
+			}
+		}
 		// what the client holds, taken before the upstream gets its own
 		// call ids back below, and those given back to it (tool_use_ids.go,
 		// #4910)

@@ -106,3 +106,76 @@ func TestAnthropicMaxTokensIsTheModels(t *testing.T) {
 		t.Fatalf("max_tokens %d, thinking %v", got, q["thinking"])
 	}
 }
+
+// A Messages ask relayed as the client wrote it names no reply limit when
+// the page's doesn't (#8937), and Anthropic's API needs one: it is given
+// the model's own, as a translated ask is (#1792), else 16384, and a
+// limit the client named goes as it came.
+func TestAnthropicRelayMaxTokens(t *testing.T) {
+	fresh(t)
+	var mu sync.Mutex
+	var asked map[string]any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q map[string]any
+		b, _ := io.ReadAll(r.Body)
+		json.Unmarshal(b, &q)
+		mu.Lock()
+		asked = q
+		mu.Unlock()
+		if q["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n"+
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(up.Close)
+	const known = "claude-sonnet-4-5"
+	os.MkdirAll(filepath.Dir(catalog.CachePath()), 0o755)
+	if err := os.WriteFile(catalog.CachePath(), []byte(`{"anthropic":{"id":"anthropic","models":{
+		"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","limit":{"context":200000,"output":64000}}}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	catalog.Reset()
+	t.Cleanup(catalog.Reset)
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "k", Models: []string{"set", known, "mystery-9"}, Anthropic: up.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetModelOutput("a/set", 65536); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	maxTokens := func(body string) int {
+		t.Helper()
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		if code, raw := postJSON(t, s, "/v1/messages", body); code != 200 {
+			t.Fatalf("%s: %d %s", body, code, raw)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n, _ := asked["max_tokens"].(float64)
+		return int(n)
+	}
+	for _, c := range []struct {
+		name, body string
+		want       int
+	}{
+		{"the user's Max output", `{"model":"a/set","messages":[{"role":"user","content":"hi"}]}`, 65536},
+		{"the user's, streamed", `{"model":"a/set","stream":true,"messages":[{"role":"user","content":"hi"}]}`, 65536},
+		{"models.dev's", `{"model":"a/` + known + `","messages":[{"role":"user","content":"hi"}]}`, 64000},
+		{"none known", `{"model":"a/mystery-9","messages":[{"role":"user","content":"hi"}]}`, defaultMaxTokens},
+		{"the client's own", `{"model":"a/set","max_tokens":1000,"messages":[{"role":"user","content":"hi"}]}`, 1000},
+	} {
+		if got := maxTokens(c.body); got != c.want {
+			t.Errorf("%s: max_tokens %d, want %d", c.name, got, c.want)
+		}
+	}
+}
