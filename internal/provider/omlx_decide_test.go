@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/yetone/magpie/internal/catalog"
 )
 
 // fakeOMLX answers as oMLX 0.7.1.dev1 does (jundot/omlx server.py,
@@ -111,6 +113,74 @@ func TestOMLXDecisionModels(t *testing.T) {
 	}
 	if got := asked(); !slices.Equal(got, []string{"router"}) {
 		t.Fatalf("asked: %v", got)
+	}
+}
+
+// An oMLX server's status says what its chat models are, too (#8918): a
+// vlm reads images, and the window it serves the model with fills one
+// the chat list left unsaid. A type that says nothing about images keeps
+// the model as the chat list had it.
+func TestOMLXVLMReadsImages(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Write([]byte(`{"object":"list","data":[` +
+				`{"id":"qwen3.8-flash-uncensored","object":"model","owned_by":"omlx"},` +
+				`{"id":"deepseek-v4.1-flash","object":"model","owned_by":"omlx","max_model_len":262144}]}`))
+		case "/v1/models/status":
+			w.Write([]byte(`{"final_ceiling":0,"current_model_memory":0,"model_count":2,"loaded_count":0,"models":[` +
+				`{"id":"qwen3.8-flash-uncensored","model_path":"/m/qwen3.8-flash-uncensored","loaded":false,"engine_type":"batched","model_type":"vlm","config_model_type":"qwen3_5","is_helper":false,"max_context_window":524288,"max_tokens":32768,"is_favorite":false,"is_hidden":false},` +
+				`{"id":"deepseek-v4.1-flash","model_path":"/m/deepseek-v4.1-flash","loaded":false,"engine_type":"batched","model_type":"llm","config_model_type":"deepseek_v4","is_helper":false,"max_context_window":131072,"max_tokens":32768,"is_favorite":false,"is_hidden":false}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	base := srv.URL
+
+	if err := Save(Provider{ID: "omlx", Name: "oMLX", Preset: OMLXPreset,
+		Chat: base + "/v1", Responses: base + "/v1", Anthropic: base}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Find("omlx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	live, _, ok := catalog.Live("omlx")
+	if !ok {
+		t.Fatal("no list saved")
+	}
+	var vlm, llm *catalog.Model
+	for i := range live {
+		switch live[i].ID {
+		case "qwen3.8-flash-uncensored":
+			vlm = &live[i]
+		case "deepseek-v4.1-flash":
+			llm = &live[i]
+		}
+	}
+	if vlm == nil || llm == nil {
+		t.Fatalf("chat models: %+v", live)
+	}
+	if vlm.ImageInput == nil || !*vlm.ImageInput || !vlm.Images {
+		t.Fatalf("a vlm reads images: %+v", vlm)
+	}
+	if vlm.Context != 524288 {
+		t.Fatalf("the window the status serves it with: %d", vlm.Context)
+	}
+	if llm.ImageInput != nil || llm.Images {
+		t.Fatalf("a type that says nothing said images: %+v", llm)
+	}
+	if llm.Context != 131072 {
+		t.Fatalf("the window the status serves the llm with: %d", llm.Context)
 	}
 }
 

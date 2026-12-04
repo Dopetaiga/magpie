@@ -1182,6 +1182,7 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 		parts = sidesOf(sides)
 	}
 	out = p.withOllamaWindows(ctx, base, out)
+	out = p.withOMLXTypes(ctx, out)
 	return fetched{
 		catalog.WithDrawers(p.planModels(out), catalog.PublicDrawers(ctx, base)),
 		base,
