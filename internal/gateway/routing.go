@@ -3044,6 +3044,23 @@ func retryAfterSaid(h http.Header, now time.Time) time.Duration {
 			d = time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond))
 		}
 	}
+	// a vendor that names its wait in a header of its own — DuMate's
+	// Guard-Retry-After-Ms, which resets its window on every refused ask
+	// (#9250) — says it as Retry-After-Ms does: a wait of theirs the seat
+	// never heard rested on the ladder, whose cap sits under the window,
+	// and the seat was refused, and asked, for ever
+	if d <= 0 {
+		for k, vs := range h {
+			if len(vs) == 0 || !strings.HasSuffix(strings.ToLower(k), "retry-after-ms") {
+				continue
+			}
+			if n, err := strconv.ParseFloat(vs[0], 64); err == nil && n > 0 && !math.IsInf(n, 0) {
+				if w := time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond)); w > d {
+					d = w
+				}
+			}
+		}
+	}
 	if v := h.Get("Retry-After"); v != "" && d <= 0 {
 		if n, err := strconv.ParseFloat(v, 64); err == nil {
 			d = time.Duration(n * float64(time.Second))
