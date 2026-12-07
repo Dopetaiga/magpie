@@ -100,11 +100,11 @@ var (
 	effortNamed = lazyre.New(`(?i)reasoning[._ ]?effort`)
 	// effortDenied is a refusal's word for it, in English or Chinese: a
 	// relay's "不支持的 reasoning.effort: 'xhigh'" (@EmotionAurora on X)
-	effortDenied = lazyre.New(`(?i)not supported|unsupported|not available|isn'?t available|not allowed|invalid value|expected one of|must be one of|upgrade|your plan|不支持|不支援|无效|無效|不允许|不允許`)
+	effortDenied = lazyre.New(`(?i)not supported|unsupported|not available|isn'?t available|not allowed|invalid value|expected one of|must be one of|unexpected|upgrade|your plan|不支持|不支援|无效|無效|不允许|不允許`)
 	// supportedAre is where a refusal lists the levels taken, quoted or
 	// not: OpenAI's "Supported values are: 'low' and 'medium'.", a relay's
 	// "(可选: high, low, medium, minimal)", an "expected one of …"
-	supportedAre = lazyre.New(`(?i)(?:supported values are|(?:allowed|valid|supported) values|expected one of|must be one of|可选值?|可選值?|支持的值|允许的值|允許的值)\s*(?:are)?\s*[:：]?\s*([^.)\]}。）\n]*)`)
+	supportedAre = lazyre.New(`(?i)(?:supported (?:values|types) are|(?:allowed|valid|supported) values|expected one of|must be one of|可选值?|可選值?|支持的值|允许的值|允許的值)\s*(?:are)?\s*[:：]?\s*([^.\]}），\n]*)`)
 	levelWord    = lazyre.New(`(?i)\b([a-z]+)\b`)
 )
 

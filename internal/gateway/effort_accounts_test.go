@@ -224,3 +224,22 @@ func TestEffortRefusedWords(t *testing.T) {
 		t.Errorf("expected one of not read: %v %v", takes, ok)
 	}
 }
+
+// tiangonglab's words for the level sent turned away and the levels it
+// takes: "Unexpected reasoning effort max. Supported types are xhigh
+// (default), medium, and low" (0xcjl on #9364, Claude Code headless
+// asking at the max magpie's own list of the model advertised). It is
+// read like any other, and the ask goes again at the nearest listed.
+func TestEffortRefusedUnexpectedTypes(t *testing.T) {
+	body := `{"error":{"message":"tiangonglab: Unexpected reasoning effort max. Supported types are xhigh (default), medium, and low.","type":"invalid_request_error"}}`
+	if takes, ok := effortRefused([]byte(body), "max"); !ok || strings.Join(takes, ",") != "xhigh,medium,low" {
+		t.Fatalf("tiangonglab's refusal of max not read: %v %v", takes, ok)
+	}
+	// and the turn goes again at the nearest the vendor listed
+	s := &Server{}
+	p := provider.Provider{ID: "tg", Name: "Tiangong"}
+	e, ok := s.effortClamp(p, "glm-5.3-flash", "max", 400, []byte(body))
+	if !ok || e != "xhigh" {
+		t.Fatalf("clamped to %q (%v)", e, ok)
+	}
+}
