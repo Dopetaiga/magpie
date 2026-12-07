@@ -357,3 +357,70 @@ func (t *copilotOpaqueTap) keep(c *opaqueChoice) {
 		c.kept[id] = c.opaque
 	}
 }
+
+// withoutForeignOpaque is body for a Claude model of Copilot's, with each
+// assistant message's reasoning_opaque left out: what another of
+// Copilot's models sealed, a Claude model refuses the whole turn over
+// ("Invalid 'signature' in 'thinking' block"; #8963), where its Gemini
+// tiers drop one they can't open and answer 200. What the Claude model
+// itself sealed is given back after (withCopilotOpaque), from the copy
+// kept for its calls.
+func withoutForeignOpaque(p provider.Provider, to provider.Protocol, body []byte) []byte {
+	if !copilotOpaqueOn(p, to) || !provider.ClaudeModel(modelOf(body)) {
+		return body
+	}
+	return withoutMessageFields(body, "reasoning_opaque")
+}
+
+// copilotClaudeCallIDs is body for a Claude model of Copilot's, with each
+// tool call's id, and the tool_call_id answering it, as one of the
+// characters Copilot's Claude models read an id by: an id with another —
+// "|" and "+", a Gemini gateway's thought-signature suffix (#8963) —
+// turns the whole request away ("String should match pattern
+// '^[a-zA-Z0-9_-]+$'"), where the Messages path encodes one
+// (anthropicOutID). Encoded the same words on every request, so the id a
+// client keeps and the one its result answers stay a pair; an id Copilot
+// reads already goes as it came.
+func copilotClaudeCallIDs(p provider.Provider, to provider.Protocol, body []byte) []byte {
+	if to != provider.Chat || !copilotAccount(p) || !provider.ClaudeModel(modelOf(body)) ||
+		!bodyHas(body, `"tool_calls"`) && !bodyHas(body, `"tool_call_id"`) {
+		return body
+	}
+	return editMessages(body, []string{"tool_calls", "tool_call_id"}, func(m map[string]json.RawMessage) bool {
+		changed := false
+		if raw, ok := m["tool_calls"]; ok {
+			var cs []map[string]json.RawMessage
+			if decodeJSON(raw, &cs) == nil {
+				mended := false
+				for i, call := range cs {
+					var id string
+					if decodeJSON(call["id"], &id) != nil || id == "" {
+						continue
+					}
+					if out := safeCallID(anthropicIDMark, id); out != id {
+						if nb, err := marshalPlain(out); err == nil {
+							call["id"] = nb
+							cs[i], mended = call, true
+						}
+					}
+				}
+				if mended {
+					if nb, err := marshalPlain(cs); err == nil {
+						m["tool_calls"], changed = nb, true
+					}
+				}
+			}
+		}
+		if raw, ok := m["tool_call_id"]; ok {
+			var id string
+			if decodeJSON(raw, &id) == nil && id != "" {
+				if out := safeCallID(anthropicIDMark, id); out != id {
+					if nb, err := marshalPlain(out); err == nil {
+						m["tool_call_id"], changed = nb, true
+					}
+				}
+			}
+		}
+		return changed
+	})
+}

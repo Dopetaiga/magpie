@@ -337,3 +337,75 @@ func TestCopilotOpaqueStoreWritesWhole(t *testing.T) {
 		t.Error("an opaque over the bound was kept")
 	}
 }
+
+// A turn relayed to a Claude model of Copilot's carries none of what
+// another of Copilot's models sealed, and its call ids read as Copilot's
+// Claude reads them (#8963): the reasoning_opaque a Gemini tier left on
+// an assistant message is refused whole ("Invalid 'signature' in
+// 'thinking' block", where the Gemini tiers drop one they can't open),
+// and a Gemini gateway's thought-signature call id is refused against
+// `^[a-zA-Z0-9_-]+$`. The ids go as the Messages path writes one, the
+// call and the result that answers it the same words, and an id Copilot
+// reads already as it came; a Gemini tier keeps both as they were.
+func TestCopilotClaudeMendsCallIDsAndReadsNoForeignOpaque(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	copilotAPIFake(t, map[string]string{"claude-opus-5.5": `["/chat/completions"]`, "gemini-4-hydrogen": `["/chat/completions"]`},
+		func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			sent = append(sent, string(b))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"id":"r","model":"`+modelOf(b)+`","usage":{"completion_tokens":1,"prompt_tokens":1,"total_tokens":2}}`)
+		})
+	s := New()
+	foreign := "call_x||thought_signature||QUJDREVG"
+	body := `{"model":"copilot/claude-opus-5.5","stream":false,"messages":[
+	  {"role":"user","content":"go on"},
+	  {"role":"assistant","content":null,"reasoning_opaque":"` + opaqueSeal + `","tool_calls":[
+	    {"id":"` + foreign + `","type":"function","function":{"name":"get_weather","arguments":"{}"}},
+	    {"id":"call_MHxMT2VvRVZXajFQQUtHbGY5cGY","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+	  {"role":"tool","tool_call_id":"` + foreign + `","content":"sunny"}]}`
+	postOpaque(t, s, "/v1/chat/completions", body)
+	mu.Lock()
+	up := sent[len(sent)-1]
+	mu.Unlock()
+	if opaqueOn(up) != "" {
+		t.Error("a Claude model was asked with a reasoning_opaque")
+	}
+	var ids []string
+	for _, m := range gjson.Get(up, "messages").Array() {
+		for _, c := range m.Get("tool_calls").Array() {
+			ids = append(ids, c.Get("id").Str)
+		}
+		if id := m.Get("tool_call_id").Str; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != 4 {
+		t.Fatalf("ids: %v", ids)
+	}
+	if strings.ContainsAny(ids[0], "|+/=") || !strings.HasPrefix(ids[0], "mp_") {
+		t.Errorf("the foreign id as Copilot's Claude reads one: %q", ids[0])
+	}
+	if ids[0] != ids[2] {
+		t.Errorf("the call and its result disagree: %q %q", ids[0], ids[2])
+	}
+	if ids[1] != "call_MHxMT2VvRVZXajFQQUtHbGY5cGY" || ids[3] != ids[1] {
+		t.Errorf("an id Copilot reads already went mended: %v", ids)
+	}
+
+	// a Gemini tier keeps both as they were
+	body = strings.Replace(body, "claude-opus-5.5", "gemini-4-hydrogen", 1)
+	postOpaque(t, s, "/v1/chat/completions", body)
+	mu.Lock()
+	up = sent[len(sent)-1]
+	mu.Unlock()
+	if opaqueOn(up) != opaqueSeal {
+		t.Error("a Gemini tier's own opaque was taken off")
+	}
+	if !strings.Contains(up, foreign) {
+		t.Error("a Gemini tier was asked with a mended id")
+	}
+}

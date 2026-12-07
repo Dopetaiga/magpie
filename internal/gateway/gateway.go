@@ -7553,6 +7553,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// the tool turns' thinking a provider's model asked for before
 	// (thinking_back.go)
 	body = s.withThinkingBack(p, to, body)
+	// a Claude model of Copilot's reads no sealed reasoning but its own,
+	// and none of the ids a Gemini gateway writes (copilot_opaque.go)
+	body = withoutForeignOpaque(p, to, body)
+	body = copilotClaudeCallIDs(p, to, body)
 	// a Copilot account's sealed reasoning back on the tool turns it came
 	// with (copilot_opaque.go)
 	body = withCopilotOpaque(p, to, body)
