@@ -2235,7 +2235,20 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// and no failure is counted, so the next overload rests it as
 			// briefly and its own failures climb as they did
 			d, r.By = overloadRest, "cooldown"
-			if w := retryAfter(header, now); w > 0 {
+			// the wait the error carried in its own headers field — the
+			// ChatGPT backend's server_is_overloaded rides one, "retry-after":
+			// "353", on a seat soft-throttled whose response headers say
+			// nothing (#9332) — is the vendor saying when it is back, and
+			// is heard as a response header's word is when none came: the
+			// seat sits it out instead of stepping back on every
+			// cooldown. A wait the response headers name is held to the
+			// minute as it was; one the body names is held to the hour a
+			// vendor's "try again in" is.
+			if header.Get("Retry-After") == "" && header.Get("Retry-After-Ms") == "" {
+				if w := carriedRetryAfter(body, now); w > 0 {
+					d, r.By = min(w, longestWait), "retry-after"
+				}
+			} else if w := retryAfter(header, now); w > 0 {
 				d, r.By = min(w, overloadRestMost), "retry-after"
 			}
 			break
@@ -3517,4 +3530,42 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		sort.SliceStable(cs, func(i, j int) bool { return keyFit(cs[i].p, cs[i].model, from) < keyFit(cs[j].p, cs[j].model, from) })
 	}
 	return cs, wg
+}
+
+// carriedRetryAfter is the wait an error body names in its own headers
+// field — the ChatGPT backend's server_is_overloaded rides "headers":
+// {"retry-after":"353","retry-after-ms":"353000"} on a seat soft-
+// throttled (#9332) — in seconds, or milliseconds where only those are
+// said. 0 when the body carries none.
+func carriedRetryAfter(body []byte, now time.Time) time.Duration {
+	var v struct {
+		Headers struct {
+			RetryAfter   any `json:"retry-after"`
+			RetryAfterMs any `json:"retry-after-ms"`
+			GuardRetryMs any `json:"guard-retry-after-ms"`
+		} `json:"headers"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return 0
+	}
+	if n, ok := v.Headers.RetryAfterMs.(float64); ok && n > 0 && !math.IsInf(n, 0) {
+		return time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond))
+	}
+	if n, ok := v.Headers.RetryAfter.(float64); ok && n > 0 {
+		return time.Duration(n * float64(time.Second))
+	}
+	if s, ok := v.Headers.RetryAfter.(string); ok {
+		if n, err := strconv.ParseFloat(s, 64); err == nil && n > 0 {
+			return time.Duration(n * float64(time.Second))
+		}
+		if t, err := http.ParseTime(s); err == nil {
+			return t.Sub(now)
+		}
+	}
+	if s, ok := v.Headers.RetryAfterMs.(string); ok {
+		if n, err := strconv.ParseFloat(s, 64); err == nil && n > 0 && !math.IsInf(n, 0) {
+			return time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond))
+		}
+	}
+	return 0
 }
