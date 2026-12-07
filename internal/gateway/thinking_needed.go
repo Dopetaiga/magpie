@@ -110,3 +110,27 @@ func (s *Server) refuseEnabledThinking(p provider.Provider, errBody, body []byte
 	s.markUnfit(p.ID, adaptiveNeeded(m), provider.Anthropic)
 	return true
 }
+
+// strictThinkingOff is how unfit remembers an upstream that turned the
+// thinking field magpie adds away without saying anything of thinking
+// (strictThinkingOffRefusal): it takes no field magpie knows.
+func strictThinkingOff(model string) string { return "thinking strict\x00" + model }
+
+// strictThinkingOffRefusal is a 400 that refuses the request itself —
+// its messages, its body — rather than a field of it: the words name no
+// field (a refusal that names one, its tools, its max_tokens, is that
+// field's, read where it is), and say the whole was unsupported or
+// invalid. bailucode's "Unsupported Messages request" (#9342) is one;
+// Kimi's "tool use is not supported by this model" is not, its field
+// being named.
+var strictThinkingOffRefusal = lazyre.New(`(?i)\b(?:messages?|request|body|payload)\b(?:\s+(?:is|are|was|were)\s+)?(?:\s+)?(?:unsupported|not supported|invalid)\b|\b(?:unsupported|invalid)\s+(?:messages?|request|body|payload)\b`)
+
+// thinkingOffOnly says the refusal b is one of those: nothing in it names
+// thinking, so no matcher above read it, and the words say the request
+// was refused as a whole.
+func thinkingOffOnly(b []byte) bool {
+	w := wordsOf(b)
+	return strictThinkingOffRefusal.Match(w) &&
+		!alwaysThinks.Match(w) && !mandatoryReasoning.Match(b) && !thinkingOffRefused.Match(w) &&
+		!thinkingNeededRefusal.Match(w) && !asksBetweenTools.Match(b)
+}

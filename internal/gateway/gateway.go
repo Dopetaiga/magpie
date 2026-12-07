@@ -8752,7 +8752,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			// turns the whole request away for (#1611)
 			body = withThinkingOnToolTurns(body)
 		}
-		if !anthropicModel.MatchString(model) && !provider.Reasonless(p.ID, model) {
+		if !anthropicModel.MatchString(model) && !provider.Reasonless(p.ID, model) && s.fits(p.ID, strictThinkingOff(model), proto) {
+			// a model that turned the field away without saying anything
+			// of thinking (#9342) is asked as the client sent it, from
+			// the start
 			body = thinkingOffUnlessAsked(body)
 			// Claude Code's auto mode classifier, on a vendor's model that
 			// may think whatever it is told (#250); a Claude model's request
@@ -9402,6 +9405,21 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			s.markThinkingNeeded(p, proto, model, upstream)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+			}
+		} else if nb, ok := withoutThinkingOff(body); ok && thinkingOffOnly(b) {
+			// the thinking off magpie itself adds (thinkingOffUnlessAsked)
+			// turned away with words that say nothing of thinking at all —
+			// bailucode's "Unsupported Messages request" (#9342). It is
+			// magpie's field, not the client's ask: the request goes again
+			// as the client sent it, and the model is remembered as one to
+			// leave the field off from the start only where that answered —
+			// the words name no field, and a refusal of another kind may
+			// still be about one.
+			if res2, err2 := s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err2 != nil {
+				return writeError(w, proto, 502, nameOnce(p, err2.Error())), err2.Error(), true
+			} else if res2.StatusCode < 400 {
+				s.markUnfit(p.ID, strictThinkingOff(model), proto)
+				res = res2
 			}
 		} else if nb, ok := withoutSampling(body); ok && samplingDeprecated.Match(b) {
 			// a Claude by a name samplingAsTaken doesn't know refusing
