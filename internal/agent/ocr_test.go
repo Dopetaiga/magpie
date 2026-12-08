@@ -173,3 +173,49 @@ func TestOCRNotOurs(t *testing.T) {
 		}
 	}
 }
+
+// npm's shim pair for a global install is no symlink and lives in the
+// node installation's bin folder, whose name says nothing of the package
+// (#9457): the .cmd runs the package's script through
+// `%dp0%\node_modules\…`, the extensionless one through
+// `$basedir/node_modules/…`, and a shim that names it that way is Open
+// Code Review's; one without the line is still turned away.
+func TestOCRNotOursShim(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ocr")
+	cmd := bin + ".cmd"
+	oursh := `@ECHO off
+GOTO start
+:start
+SETLOCAL
+CALL :find_dp0
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\node_modules\@alibaba-group\open-code-review\bin\ocr.js" %*`
+	ours := "#!/bin/sh\nbasedir=$(dirname \"$0\")\nexec node  \"$basedir/node_modules/@alibaba-group/open-code-review/bin/ocr.js\" \"$@\""
+	for _, c := range []struct{ path, text string }{
+		{cmd, oursh},
+		{bin, ours},
+	} {
+		if err := os.WriteFile(c.path, []byte(c.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if ocrNotOurs(c.path) {
+			t.Errorf("%s: npm's shim of the package turned away", c.path)
+		}
+	}
+	// an ocr with no such line stays other programs'
+	other := filepath.Join(dir, "ocr2")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\nexec something-else\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !ocrNotOurs(other) {
+		t.Error("an ocr that names no package is taken for Open Code Review")
+	}
+	if !ocrNotOurs("/usr/bin/ocr") {
+		t.Error("/usr/bin/ocr with no file beside it is taken for Open Code Review")
+	}
+}

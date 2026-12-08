@@ -22,6 +22,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -200,12 +201,23 @@ func ocrIn(at place) *Agent {
 	})
 }
 
-// ocrNotOurs turns away an `ocr` command that isn't Open Code Review's:
-// one under no folder named for it.
 func ocrNotOurs(bin string) bool {
 	for _, p := range []string{bin, evalLink(bin)} {
 		s := strings.ToLower(filepath.ToSlash(p))
 		if strings.Contains(s, "open-code-review") || strings.Contains(s, "opencodereview") {
+			return false
+		}
+	}
+	// npm's shim pair for a global install is no symlink and lives in the
+	// node installation's bin folder, whose name says nothing of the
+	// package (#9457): the .cmd runs the package's script through
+	// `%dp0%\node_modules\...`, the extensionless one through
+	// `$basedir/node_modules/...`. A shim that names the package that way
+	// is its; an ocr with no such line is still other programs'.
+	if b, err := os.ReadFile(bin); err == nil {
+		if strings.Contains(strings.ToLower(string(b)), "node_modules") &&
+			(strings.Contains(strings.ToLower(string(b)), "open-code-review") ||
+				strings.Contains(strings.ToLower(string(b)), "opencodereview")) {
 			return false
 		}
 	}
