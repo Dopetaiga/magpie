@@ -2833,6 +2833,11 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 		// xAI's own API checks the tools and messages counted as it
 		// checks a turn's (xai_body.go, #3392)
 		counted := xaiBody(c.p, provider.Anthropic, rewriteModel(body, provider.UpstreamNameAsIn(wires(), c.p.ID, model, c.p.SentIDAt(model, sentEffortIf(c.p, model, provider.Anthropic, body)))))
+		if c.p.VendorHost() != "api.anthropic.com" {
+			// counted as the turn will be sent: the MCP connector's
+			// blocks told in words there too (#9469, mcp_blocks.go)
+			counted = mcpBlocksOut(counted)
+		}
 		// its calls' ids as the turn's go (call_id_marks.go)
 		counted = ownCallIDsOut(c.p, provider.Anthropic, counted)
 		// asked in Messages as it came, with the agent's own Accept
@@ -8731,6 +8736,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// call naming no function, and its answer, first
 		// (nameless_calls.go, #7565)
 		body = toolBlocksPaired(namelessBlocksOut(body))
+		if p.VendorHost() != "api.anthropic.com" {
+			// the MCP connector's blocks are Anthropic's own API's to
+			// take, and one in the history turns every later turn of the
+			// session away at a relay that has none of them (#9469,
+			// mcp_blocks.go): another target is told of them in words
+			body = mcpBlocksOut(body)
+		}
 		// Claude Code's advisor, named by magpie's id (advisor.go); its
 		// calls' usage rows go by that id (advisorRows)
 		advisor = advisorKeyModel(advisorNamed(r, advisorAsked(provider.Anthropic, body)))
