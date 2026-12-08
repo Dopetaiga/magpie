@@ -45,6 +45,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/steady"
 )
 
 // Dir is the folder artifacts are kept in; a variable for tests.
@@ -548,7 +549,7 @@ func PublishPage(p Publish) (*Artifact, error) {
 	if size > MaxVersion {
 		return nil, refuse(ErrTooLarge, fmt.Errorf("the version would be %d bytes; the most is %d", size, MaxVersion))
 	}
-	if err := os.Rename(tmp, versionDir(a.ID, n)); err != nil {
+	if err := steady.Rename(tmp, versionDir(a.ID, n)); err != nil {
 		return nil, err
 	}
 	done = true
