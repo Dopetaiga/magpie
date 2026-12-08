@@ -232,7 +232,12 @@ type subscriptionRun struct {
 	safeguardBeta string
 	// guard is the file the interactive mode's tap reads its safeguards
 	// and effort from on each request (claudetui.GuardEnv); "" with none
-	guard       string
+	guard string
+	// tapWarned: the run whose guard never goes live has been said once —
+	// a Claude Code that takes no --preload never puts the guard file's
+	// per-turn safeguards and effort in (#9445); the ones it started
+	// with hold
+	tapWarned   bool
 	clientMarks bool
 	lean        bool // started with leanSystem as its system prompt
 	// appended: started with the caller's instructions after Claude
@@ -1889,6 +1894,10 @@ func (r *subscriptionRun) setSafeguards(req *Request) error {
 		// cache again, and one message of xybio's spent a Pro account's
 		// 5-hour window. Such a run goes on with what it started with
 		// unless a part that says what the user allows changed.
+		if !r.tapWarned {
+			r.tapWarned = true
+			log.Printf("claude: %s runs a Claude Code that loads no --preload (BUN_OPTIONS ignored, 2.1.339's AOT build, #9445): per-turn safeguards and effort are not put in, and the ones it started with hold", r.model)
+		}
 		if bytes.Equal(safeguardsKept(r.safeguards), safeguardsKept(req.Safeguards)) {
 			return nil
 		}

@@ -233,6 +233,19 @@ func Run(args []string) error {
 	}
 	s.emit(map[string]any{"type": "system", "subtype": "init", "session_id": s.sid})
 	go s.tail(from)
+	// a Claude Code whose Bun takes no --preload (2.1.339's AOT build
+	// ignores BUN_OPTIONS, #9445) loads nothing the tap gives it, and
+	// nothing else says so: its replies are told whole, as a run without
+	// a tap's are, and the guard file's per-turn safeguards and effort
+	// are never put in. Said once here, tapWait after it was ready, so
+	// the run's log names what the run is missing — the safeguards it
+	// started with (CLAUDE_CODE_EXTRA_BODY, startRun) are its own still.
+	go func() {
+		time.Sleep(tapWait)
+		if s.tap.missing() {
+			fmt.Fprintf(os.Stderr, "claude-tui: this Claude Code loads no --preload (BUN_OPTIONS ignored): replies are told whole, and per-turn safeguards and effort are not put in; the safeguards it started with still hold\n")
+		}
+	}()
 	if err := s.take(in); err != nil {
 		// a message Claude Code didn't take, or its end mid-turn: said
 		// on the line magpie logs, as fail's are, with the screen whole

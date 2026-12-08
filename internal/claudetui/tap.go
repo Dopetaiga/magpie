@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,6 +72,12 @@ type tap struct {
 	part []byte
 	// on: tap.js was loaded and taps Claude Code's requests
 	on bool
+	// saw: tap.js said anything at all — it writes {"tap":"on"} or
+	// {"tap":"none"} as it loads. A file with nothing in it after
+	// tapWait is a Claude Code that never loaded the preload, one whose
+	// Bun takes no --preload (2.1.339's AOT build, #9445): nothing is
+	// tapped, and nothing says so unless the run does
+	saw atomic.Bool
 	// open are the streams going, by tap.js's number: the id of the
 	// message each is, once its message_start comes
 	open    map[int]*tapStream
@@ -181,6 +188,7 @@ func (t *tap) line(b []byte) {
 	}
 	switch {
 	case l.Tap != "":
+		t.saw.Store(true)
 		t.on = l.Tap == "on"
 	case l.Open:
 		t.open[l.S] = &tapStream{limits: rateLimitInfo(l.Headers)}
@@ -356,4 +364,13 @@ func rateLimitInfo(h map[string]string) json.RawMessage {
 	}
 	b, _ := json.Marshal(info)
 	return b
+}
+
+// missing says whether the preload was never loaded: tap.js writes
+// {"tap":"on"} or {"tap":"none"} as it loads, so a tap whose file holds
+// nothing after tapWait is one a Claude Code that takes no --preload
+// never ran (2.1.339's AOT build ignores BUN_OPTIONS, #9445). No tap
+// asked for is not a missing one.
+func (t *tap) missing() bool {
+	return t != nil && !t.saw.Load()
 }

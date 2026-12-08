@@ -415,3 +415,30 @@ func TestTapTellsEachWindowsStatus(t *testing.T) {
 		t.Fatalf("told %v, want %s", got, want)
 	}
 }
+
+// A tap whose file holds nothing was never loaded: tap.js says {"tap":"on"}
+// or {"tap":"none"} as it loads, so nothing in the file is a Claude Code
+// that takes no --preload (2.1.339's AOT build, #9445), and the run's
+// missing() says so; one that said anything, on or none, is not missing.
+func TestTapMissingSaysSo(t *testing.T) {
+	l := &lines{}
+	tp, write := testTap(t, l)
+	if !tp.missing() {
+		t.Fatal("a tap with nothing in its file is not missing")
+	}
+	write(`{"tap":"none"}`)
+	tp.read()
+	if tp.missing() {
+		t.Fatal("a tap that said it can't tap is missing")
+	}
+	write(`{"tap":"on"}`)
+	tp.read()
+	if tp.missing() || !tp.on {
+		t.Fatalf("on: missing=%v on=%v", tp.missing(), tp.on)
+	}
+	// and no tap asked for is not a missing one
+	var none *tap
+	if none.missing() {
+		t.Fatal("no tap at all reads as missing")
+	}
+}
