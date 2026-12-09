@@ -548,6 +548,9 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 	r = responseInstructions(r)
 	ag := agent == "antigravity"
 	vx := agent == "vertex"
+	// the Gemini API itself: a custom provider's /v1beta, the same shape
+	// Vertex AI speaks, holds a response turn to the same rule (#9551)
+	ga := agent == "gemini"
 	at := "" // the level the id says it thinks at
 	if ag {
 		if _, l, ok := antigravityBaseOf(sent); ok {
@@ -704,12 +707,13 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 				switch {
 				case part["functionResponse"] != nil:
 					tools = append(tools, part)
-				case toolImage[i] && !vx:
+				case toolImage[i] && !(vx || ga):
 					tools = append(tools, part)
 				case toolImage[i]:
 					// Vertex AI turns a response turn with an image in
 					// it away the same way (Codex's view_image: "Viewed
-					// an image", then the 400; Voo_Ler on X): the image
+					// an image", then the 400; Voo_Ler on X), and so do
+					// the Gemini API's own relays (#9551): the image
 					// goes in the user turn after the response
 					images = append(images, part)
 				default:
