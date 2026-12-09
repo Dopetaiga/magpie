@@ -115,6 +115,38 @@ func scan(body []byte) (signed, args, defs []string) {
 				visit(join(path, k), k, c)
 			}
 		case []any:
+			if key == "content" || key == "parts" {
+				// a turn a vendor sealed: the text beside its signed
+				// thinking is checked against what the vendor wrote too
+				// (anthropic-genai-bridge: "Signed GenAI history no
+				// longer matches its text Part boundaries", #9566), so
+				// the turn's own text and thinking go back as written.
+				// A tool call in the same turn keeps its own masking,
+				// and a turn that carries no sealed block is unaffected
+				holds := false
+				for _, c := range x {
+					if m, ok := c.(map[string]any); ok && sealed(m) {
+						holds = true
+						break
+					}
+				}
+				if holds {
+					for i, c := range x {
+						m, ok := c.(map[string]any)
+						if !ok || sealed(m) {
+							continue
+						}
+						// Anthropic's text and thinking name their type;
+						// Gemini's text part is the text alone
+						t, _ := m["type"].(string)
+						_, hasText := m["text"]
+						if t != "text" && t != "thinking" && !(t == "" && hasText) {
+							continue
+						}
+						signed = append(signed, join(path, strconv.Itoa(i)))
+					}
+				}
+			}
 			for i, c := range x {
 				visit(join(path, strconv.Itoa(i)), key, c)
 			}
