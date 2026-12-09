@@ -109,12 +109,28 @@ func searchAsFunctionIn(body []byte, inPlace bool) ([]byte, bool) {
 		out := items[:0:0]
 		for _, it := range items {
 			im, _ := it.(map[string]any)
+			// a server-hosted search (execution server, or none) the
+			// upstream ran itself names its items with id and carries no
+			// call_id: they are its own shape already, and rewritten with
+			// the call_id they never had every turn replaying them was
+			// turned away (#9599). Only a client's own items, the ones
+			// the search became a function for, are rewritten.
+			client := func(im map[string]any) bool {
+				cid, _ := im["call_id"].(string)
+				return cid != ""
+			}
 			switch im["type"] {
 			case "tool_search_call":
+				if !client(im) {
+					break
+				}
 				history = true
 				args, _ := json.Marshal(im["arguments"])
 				it = map[string]any{"type": "function_call", "call_id": im["call_id"], "name": toolSearch, "arguments": string(args)}
 			case "tool_search_output":
+				if !client(im) {
+					break
+				}
 				history = true
 				found, _ := im["tools"].([]any)
 				var named []rTool
