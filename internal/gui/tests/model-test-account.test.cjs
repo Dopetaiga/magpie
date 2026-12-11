@@ -121,10 +121,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await search.fill("PAR");
       assert.deepEqual(await matches.allTextContents(), ["Spare"]);
       for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
-        for (const key of ["ArrowDown", "ArrowUp", "Escape", "Enter"]) {
-          await search.dispatchEvent("keydown", { key, ...ime });
-          assert.ok(await pick.isVisible(), `composing ${key} keeps the picker open`);
-          assert.ok(await search.evaluate((q) => q === document.activeElement), `composing ${key} keeps search focus`);
+        for (const stroke of [{ key: "ArrowDown" }, { key: "ArrowUp" }, { key: "Escape" }, { key: "Enter" }, { key: "k", ctrlKey: true }, { key: "k", metaKey: true }]) {
+          const native = await search.evaluate((q, init) => q.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })), { ...ime, ...stroke });
+          assert.ok(native, `composing ${stroke.key} keeps the default action`);
+          assert.ok(await pick.isVisible(), `composing ${stroke.key} keeps the picker open`);
+          assert.ok(await search.evaluate((q) => q === document.activeElement), `composing ${stroke.key} keeps search focus`);
         }
         assert.equal(tests.length, 0);
       }

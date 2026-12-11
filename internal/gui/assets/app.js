@@ -15587,7 +15587,10 @@ function closeProtoMenu() {
 // and left its open menu on the screen).
 addEventListener("keydown", (e) => {
   // Let the input method handle its keys before the menu or editor sees them.
-  if (protoMenu && (e.isComposing || e.keyCode === 229) && e.target.matches?.(".sc-q")) { e.stopPropagation(); return; }
+  if ((e.isComposing || e.keyCode === 229) && e.target.matches?.(".model-account-menu .sc-q")) {
+    e.stopImmediatePropagation();
+    return;
+  }
   const [close, at] = e.key !== "Escape" ? [] : pick ? [closePicker, pick.anchor] : protoMenu ? [closeProtoMenu, protoMenu.anchor]
     : agentMenu ? [closeAgentMenu, agentMenu.anchor] : agentModels ? [closeAgentModels, agentModels.anchor] : [];
   if (!close) return;
