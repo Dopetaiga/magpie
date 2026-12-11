@@ -2211,8 +2211,8 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .sess-menu .pm-name, .sess-menu .pm-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop.proto-menu.sess-menu { width: 340px; padding-top: 0; display: block; background: var(--card); }
 .sess-menu .sc-top { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--card); }
-.sess-menu .sc-q { display: block; width: 100%; box-sizing: border-box; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--pill); color: var(--fg); font: inherit; font-size: 12.5px; outline: none; }
-.sess-menu .sc-q:focus { border-color: var(--accent, var(--fg)); }
+:is(.sess-menu, .model-account-menu) .sc-q { display: block; width: 100%; box-sizing: border-box; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--pill); color: var(--fg); font: inherit; font-size: 12.5px; outline: none; }
+:is(.sess-menu, .model-account-menu) .sc-q:focus { border-color: var(--accent, var(--fg)); }
 .sess-menu .sc-list { display: grid; gap: 1px; }
 .sess-menu .sc-none, .sess-menu .sc-more { padding: 8px 8px 6px; font-size: 11px; color: var(--muted); }
 .sess-chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: -2px 0 8px; }
@@ -3897,7 +3897,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* the test's account menu: its accounts shown from its head, where one
    looks for them hidden (niuniu_8964 on X), not on hover alone */
 .model-account-menu .pm-head { display: flex; align-items: center; gap: 6px; }
-.model-account-menu.sess-menu { scroll-padding-top: 38px; } /* the sticky search field and its padding */
+.model-account-menu .pm-name { overflow-wrap: anywhere; }
 .model-account-menu .pm-head > .acct-eye { margin: -2px -4px -2px auto; opacity: 1; }
 .proto-menu .pm-item { display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 6px 8px 7px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: default; outline: none; }
 .proto-menu .pm-item:hover, .proto-menu .pm-item:focus { background: var(--pill); }

@@ -18,7 +18,7 @@ const base = { icon: "generic", responses: "", anthropic: "", catalog: "", agent
 // Spare is off (tmr11235 again: test a key before turning it on, since on it
 // takes requests at once): listed after those on, marked Off
 const PICKS = [{ id: "k1", name: "Work" }, { id: "k3", name: "Weekend work" },
-  ...Array.from({ length: 7 }, (_, i) => ({ id: "extra-" + i, name: "Key " + i })),
+  ...Array.from({ length: 7 }, (_, i) => ({ id: "extra-" + i, name: "West region continuous integration and release account " + i })),
   { id: "k2", name: "Spare", note: "Off" }];
 const relay = { ...base, id: "relay", name: "Relay", chat: "https://relay.example.com/v1",
   models: [{ id: "gpt-5.5", name: "gpt-5.5", on: true }], testPicks: PICKS };
@@ -98,6 +98,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const search = pick.getByRole("textbox", { name: prompt, exact: true });
       assert.equal(await search.getAttribute("placeholder"), prompt);
       const matches = pick.locator(".pm-item:visible .pm-name");
+      assert.ok(await pick.getByText(PICKS[2].name, { exact: true }).evaluate((n) =>
+        n.offsetHeight > parseFloat(getComputedStyle(n).lineHeight)), "long names wrap to show their suffix");
       await search.press("ArrowUp");
       assert.ok(await pick.evaluate((m) => m.scrollTop > 0), "the last account is scrolled into view");
       for (const { name } of [...PICKS].reverse()) {
@@ -105,7 +107,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await row.locator(".pm-name").textContent(), name);
         assert.ok(await row.evaluate((b) => {
           const r = b.getBoundingClientRect();
-          return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.x + r.width / 2, y)));
         }), `focused account is visible: ${name}`);
         if (name !== PICKS[0].name) await page.keyboard.press("ArrowUp");
       }
@@ -119,8 +121,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await search.fill("PAR");
       assert.deepEqual(await matches.allTextContents(), ["Spare"]);
       for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
-        await search.dispatchEvent("keydown", { key: "Enter", ...ime });
-        assert.ok(await pick.isVisible(), "confirming an IME candidate keeps the picker open");
+        for (const key of ["ArrowDown", "ArrowUp", "Escape", "Enter"]) {
+          await search.dispatchEvent("keydown", { key, ...ime });
+          assert.ok(await pick.isVisible(), `composing ${key} keeps the picker open`);
+          assert.ok(await search.evaluate((q) => q === document.activeElement), `composing ${key} keeps search focus`);
+        }
         assert.equal(tests.length, 0);
       }
       await search.press("Enter");

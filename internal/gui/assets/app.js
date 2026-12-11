@@ -11748,7 +11748,7 @@ function renderModels(p) {
         if (p.testPicks) acts.push({ name: "Test on account…", icon: PLAY_ICON, tip: t("Pick the account or key the test is sent to"), run: () => {
           const search = p.testPicks.length > 9 ? "Find an account" : "";
           openProtoMenu(c, p.testPicks.map((k) => ({ v: k.id, literalName: true, ...k })), null, (v) => testOne(id, "", v),
-            "Account to test", search ? "model-account-menu sess-menu" : "model-account-menu", "left", false, search, true);
+            "Account to test", "model-account-menu", "left", false, search, true);
           // hidden accounts shown from the menu itself (niuniu_8964 on X):
           // as each account's own eye shows it, till the window closes
           protoMenu.box.querySelector(".pm-head").append(hideAccounts.eye(p.testPicks.flatMap((k) => [k.id, k.name]), p.id));
@@ -15586,6 +15586,8 @@ function closeProtoMenu() {
 // was added first (zhangwj9991 on X: the Library's dialog closed on Escape
 // and left its open menu on the screen).
 addEventListener("keydown", (e) => {
+  // Let the input method handle its keys before the menu or editor sees them.
+  if (protoMenu && (e.isComposing || e.keyCode === 229) && e.target.matches?.(".sc-q")) { e.stopPropagation(); return; }
   const [close, at] = e.key !== "Escape" ? [] : pick ? [closePicker, pick.anchor] : protoMenu ? [closeProtoMenu, protoMenu.anchor]
     : agentMenu ? [closeAgentMenu, agentMenu.anchor] : agentModels ? [closeAgentModels, agentModels.anchor] : [];
   if (!close) return;
@@ -15730,7 +15732,6 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       stepFocus(e, shown, i);
     } else if (filter && e.key === "Enter" && document.activeElement === filter) {
-      if (e.isComposing || e.keyCode === 229) return; // the input method is accepting a candidate
       const first = shown.find((b) => !opts[items.indexOf(b)].always && !opts[items.indexOf(b)].group);
       if (first) { e.preventDefault(); first.click(); }
     } else if (filter && (e.key === "Home" || e.key === "End") && i >= 0) {
