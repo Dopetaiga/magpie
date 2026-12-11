@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blang/semver"
 )
 
 // Version is what the CLI at bin says its version is: the version in the
@@ -90,16 +93,69 @@ func npmVersion(real string) string {
 			return ""
 		}
 		if filepath.Base(up) == "node_modules" || strings.HasPrefix(filepath.Base(up), "@") && filepath.Base(filepath.Dir(up)) == "node_modules" {
-			var p struct {
-				Version string `json:"version"`
-			}
 			b, err := os.ReadFile(filepath.Join(d, "package.json"))
-			if err != nil || json.Unmarshal(b, &p) != nil {
+			if err != nil {
+				return ""
+			}
+			if filepath.Base(real) == "codex.exe" && len(b) <= codexManifestLimit {
+				var child struct{ Name, Version string }
+				if json.Unmarshal(b, &child) == nil {
+					if child.Name == codexPackage {
+						return codexWrapperVersion(real, d, child.Version)
+					}
+					return child.Version
+				}
+			}
+			var p struct{ Version string }
+			if json.Unmarshal(b, &p) != nil {
 				return ""
 			}
 			return p.Version
 		}
 	}
+}
+
+const codexPackage = "@openai/codex"
+const codexManifestLimit = 64 << 10
+
+// Codex's Windows binary is in an npm alias whose own version includes
+// the platform (#9792). Keep the nearest version unless the wrapper owns it.
+func codexWrapperVersion(real, dir, nearest string) string {
+	alias := filepath.Base(dir)
+	var target string
+	switch alias {
+	case "codex-win32-x64":
+		target = "x86_64-pc-windows-msvc"
+	case "codex-win32-arm64":
+		target = "aarch64-pc-windows-msvc"
+	default:
+		return nearest
+	}
+	root, ok := strings.CutSuffix(filepath.ToSlash(dir), "/node_modules/@openai/"+alias)
+	if !ok || !strings.HasSuffix(root, "/node_modules/"+codexPackage) || real != filepath.Join(dir, "vendor", target, "bin", "codex.exe") {
+		return nearest
+	}
+	if _, err := semver.Parse(nearest); err != nil {
+		return nearest
+	}
+	f, err := os.Open(filepath.Join(root, "package.json"))
+	if err != nil {
+		return nearest
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, codexManifestLimit+1))
+	var wrapper struct {
+		Name, Version        string
+		OptionalDependencies map[string]string
+	}
+	if err != nil || len(b) > codexManifestLimit || json.Unmarshal(b, &wrapper) != nil || wrapper.Name != codexPackage ||
+		wrapper.OptionalDependencies["@openai/"+alias] != "npm:"+codexPackage+"@"+nearest {
+		return nearest
+	}
+	if _, err := semver.Parse(wrapper.Version); err != nil {
+		return nearest
+	}
+	return wrapper.Version
 }
 
 // shimVersion is the version of the npm package a shim at real starts, ""

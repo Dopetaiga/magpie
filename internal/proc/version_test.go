@@ -2,6 +2,7 @@ package proc
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,74 @@ import (
 
 	"github.com/yetone/magpie/internal/testenv"
 )
+
+func TestVersionOfCodexNpmBinary(t *testing.T) {
+	old := runVersion
+	t.Cleanup(func() { runVersion = old })
+	const pkg = "@openai/codex"
+	const x64 = "0.177.0-win32-x64"
+	wrapper := func(version, platform, target string) string {
+		return fmt.Sprintf(`{"name":"@openai/codex","version":%q,"optionalDependencies":{"@openai/codex-win32-%s":%q}}`, version, platform, target)
+	}
+	release := wrapper("0.177.0", "x64", "npm:@openai/codex@"+x64)
+	for _, tc := range []struct {
+		name, folder, binary, childName, childVersion, parent, want string
+	}{
+		{"x64", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, release, "0.177.0"},
+		{"arm64 prerelease", "codex-win32-arm64", "aarch64-pc-windows-msvc/bin/codex.exe", pkg, "0.178.0-alpha.1-win32-arm64",
+			wrapper("0.178.0-alpha.1", "arm64", "npm:@openai/codex@0.178.0-alpha.1-win32-arm64"), "0.178.0-alpha.1"},
+		{"no wrapper", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, "", x64},
+		{"broken JSON", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, "{", x64},
+		{"invalid version", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, wrapper("invalid", "x64", "npm:@openai/codex@"+x64), x64},
+		{"different wrapper", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, strings.Replace(release, pkg, "@other/tool", 1), x64},
+		{"different alias", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, wrapper("0.177.0", "x64", "npm:@other/tool@"+x64), x64},
+		{"different alias version", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, wrapper("0.177.0", "x64", "npm:@openai/codex@older"), x64},
+		{"range in both manifests", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, "^0.177.0", wrapper("0.177.0", "x64", "npm:@openai/codex@^0.177.0"), "^0.177.0"},
+		{"different target", "codex-win32-x64", "aarch64-pc-windows-msvc/bin/codex.exe", pkg, x64, release, x64},
+		{"oversize wrapper", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, release + strings.Repeat(" ", 64<<10), x64},
+		{"different child", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", "@other/tool", x64, release, x64},
+		{"different dependency", "some-tool", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, release, x64},
+		{"intervening package", "other/node_modules/@openai/codex-win32-x64", "x86_64-pc-windows-msvc/bin/codex.exe", pkg, x64, release, x64},
+		{"different binary", "codex-win32-x64", "x86_64-pc-windows-msvc/bin/helper.exe", pkg, x64, release, x64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runVersion = func(bin string) (string, error) {
+				t.Errorf("ran %s instead of reading npm metadata", bin)
+				return "", nil
+			}
+			root := filepath.Join(t.TempDir(), "node_modules", "@openai", "codex")
+			child := filepath.Join(root, "node_modules", "@openai", tc.folder)
+			bin := filepath.Join(child, "vendor", filepath.FromSlash(tc.binary))
+			if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path, data string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(bin, "")
+			manifest := filepath.Join(child, "package.json")
+			body := fmt.Sprintf(`{"name":%q,"version":%q}`, tc.childName, tc.childVersion)
+			write(manifest, body)
+			if tc.parent != "" {
+				write(filepath.Join(root, "package.json"), tc.parent)
+			}
+			if v, p := Version(bin), PackageVersion(bin); v != tc.want || p != tc.want {
+				t.Errorf("Version = %q, PackageVersion = %q; want %q", v, p, tc.want)
+			}
+			if tc.want != tc.childVersion {
+				t.Run("oversize child keeps its version", func(t *testing.T) {
+					write(manifest, body+strings.Repeat(" ", 64<<10))
+					if v, p := Version(bin), PackageVersion(bin); v != tc.childVersion || p != tc.childVersion {
+						t.Errorf("Version = %q, PackageVersion = %q; want %q", v, p, tc.childVersion)
+					}
+				})
+			}
+		})
+	}
+}
 
 // A CLI is asked its version once per binary: one that fails to run (macOS
 // stopping it as malware, #864) isn't started again until it changes, one

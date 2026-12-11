@@ -43,6 +43,62 @@ func TestNewerVersions(t *testing.T) {
 	}
 }
 
+func TestCodexNpmWrapperUpdate(t *testing.T) {
+	prefix := t.TempDir()
+	modules := filepath.Join(prefix, "node_modules")
+	if runtime.GOOS == "windows" {
+		file(t, filepath.Join(prefix, "npm.cmd"), "")
+	} else {
+		modules = filepath.Join(prefix, "lib", "node_modules")
+		file(t, filepath.Join(prefix, "bin", "npm"), "")
+	}
+	wrapper := filepath.Join(modules, "@openai", "codex")
+	platform := filepath.Join(wrapper, "node_modules", "@openai", "codex-win32-x64")
+	manifest := filepath.Join(wrapper, "package.json")
+	body := `{"name":"@openai/codex","version":"0.177.0","optionalDependencies":{"@openai/codex-win32-x64":"npm:@openai/codex@0.177.0-win32-x64"}}`
+	file(t, manifest, body)
+	file(t, filepath.Join(platform, "package.json"), `{"name":"@openai/codex","version":"0.177.0-win32-x64"}`)
+	bin := file(t, filepath.Join(platform, "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe"), "")
+	t.Setenv("PATH", filepath.Dir(bin))
+	a := &Agent{ID: "codex", Bin: "codex.exe"}
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATHEXT", ".EXE;.CMD")
+		a.Bin = "codex"
+	}
+	for _, tc := range []struct {
+		latest string
+		update bool
+	}{{"0.177.0", false}, {"0.178.0", true}} {
+		t.Run(tc.latest, func(t *testing.T) {
+			reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/@openai/codex/latest" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Write([]byte(`{"version":"` + tc.latest + `"}`))
+			}))
+			t.Cleanup(reg.Close)
+			useRegistry(t, reg.URL)
+			latests.forget("npm:@openai/codex")
+			t.Cleanup(func() { latests.forget("npm:@openai/codex") })
+			c, ok := a.CLI()
+			if !ok || c.Path != bin || c.Via != "npm" || c.Latest != tc.latest || c.Version != "0.177.0" || c.Update != tc.update {
+				t.Fatalf("CLI() = %+v, %v; want installed 0.177.0, latest %s, update %v", c, ok, tc.latest, tc.update)
+			}
+		})
+	}
+	// A manifest-only edit leaves installedVersion's binary stamp unchanged.
+	file(t, manifest, strings.Replace(body, `"0.177.0"`, `"0.177.1"`, 1))
+	if got := a.InstalledVersion(); got != "0.177.0" {
+		t.Errorf("cached installed version after changing only package.json = %q", got)
+	}
+	real, _ := throughShim(bin)
+	versions.forget(real)
+	if got := a.InstalledVersion(); got != "0.177.1" {
+		t.Errorf("fresh installed version after changing only package.json = %q", got)
+	}
+}
+
 // InstalledVersion asks the CLI on PATH itself (the library tells Pi 0.99's
 // own MCP by it), again once the binary changes, and "" when there is none.
 func TestInstalledVersion(t *testing.T) {
