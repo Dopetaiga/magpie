@@ -17,12 +17,15 @@ const base = { icon: "generic", responses: "", anthropic: "", catalog: "", agent
   key: { set: true, masked: "sk-…one" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "" };
 // Spare is off (tmr11235 again: test a key before turning it on, since on it
 // takes requests at once): listed after those on, marked Off
-const PICKS = [{ id: "k1", name: "Work" }, { id: "k2", name: "Spare", note: "Off" }];
+const PICKS = [{ id: "k1", name: "Work" }, { id: "k3", name: "Weekend work" },
+  ...Array.from({ length: 7 }, (_, i) => ({ id: "extra-" + i, name: "Key " + i })),
+  { id: "k2", name: "Spare", note: "Off" }];
 const relay = { ...base, id: "relay", name: "Relay", chat: "https://relay.example.com/v1",
   models: [{ id: "gpt-5.5", name: "gpt-5.5", on: true }], testPicks: PICKS };
-// tmr11235's: ChatGPT API signed in under two ChatGPT accounts, both on
+const accounts = ["a@mmuu.mom", "b@tirol.url", ...Array.from({ length: 7 }, (_, i) => `acct${i}@example.com`)];
+// ChatGPT API signed in under nine accounts, just below the search threshold
 const gpt = { ...base, id: "chatgpt-api", name: "ChatGPT API", chat: "", responses: "https://api.openai.com/v1", key: { set: false, masked: "" },
-  models: [{ id: "gpt-6.1-sol", name: "gpt-6.1-sol", on: true }], testPicks: [{ id: "a@mmuu.mom", name: "a@mmuu.mom" }, { id: "b@tirol.url", name: "b@tirol.url" }] };
+  models: [{ id: "gpt-6.1-sol", name: "gpt-6.1-sol", on: true }], testPicks: accounts.map((id) => ({ id, name: id })) };
 const plain = { ...base, id: "plain", name: "Plain", chat: "https://plain.example.com/v1",
   models: [{ id: "model-p", name: "model-p", on: true }] };
 
@@ -54,7 +57,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     test(`${engine} ${lang}: a model is tested on the account picked`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
       t.after(() => browser.close());
-      const page = await (await browser.newContext({ viewport: { width: 420, height: 900 }, reducedMotion: "reduce" })).newPage();
+      const page = await (await browser.newContext({ viewport: { width: 420, height: 500 }, reducedMotion: "reduce" })).newPage();
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       const errors = [], tests = [];
@@ -64,7 +67,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const tr = (k, vars = {}) => page.evaluate(([k, vars]) => t(k, vars), [k, vars]);
       if (lang !== "en") {
         const missing = await page.evaluate(([lang, keys]) => keys.filter((k) => !I18N[lang]?.[k]), [lang,
-          ["Test on account…", "Pick the account or key the test is sent to", "Account to test"]]);
+          ["Test on account…", "Pick the account or key the test is sent to", "Account to test", "Find an account"]]);
         assert.deepEqual(missing, [], `every string has its ${lang}`);
       }
       const menu = page.locator(".pop.row-menu");
@@ -87,11 +90,40 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await pick.waitFor();
       assert.equal(await page.locator(".editor select").count(), 0, "no native select");
       assert.equal(await pick.locator(".pm-head").textContent(), await tr("Account to test"));
-      assert.deepEqual(await pick.locator(".pm-name").allTextContents(), ["Work", "Spare"]);
-      assert.deepEqual(await pick.locator(".pm-note").allTextContents(), ["", await tr("Off")], "the key off is marked so");
+      assert.deepEqual(await pick.locator(".pm-name").allTextContents(), PICKS.map((k) => k.name));
+      assert.equal(await pick.locator(".pm-item").last().locator(".pm-note").textContent(), await tr("Off"));
       const box = await pick.boundingBox();
       assert(box.x >= 0 && box.x + box.width <= 420, `the menu fits: ${JSON.stringify(box)}`);
-      await pick.locator(".pm-item", { hasText: "Spare" }).click();
+      const prompt = await tr("Find an account");
+      const search = pick.getByRole("textbox", { name: prompt, exact: true });
+      assert.equal(await search.getAttribute("placeholder"), prompt);
+      const matches = pick.locator(".pm-item:visible .pm-name");
+      await search.press("ArrowUp");
+      assert.ok(await pick.evaluate((m) => m.scrollTop > 0), "the last account is scrolled into view");
+      for (const { name } of [...PICKS].reverse()) {
+        const row = pick.locator(".pm-item:focus");
+        assert.equal(await row.locator(".pm-name").textContent(), name);
+        assert.ok(await row.evaluate((b) => {
+          const r = b.getBoundingClientRect();
+          return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }), `focused account is visible: ${name}`);
+        if (name !== PICKS[0].name) await page.keyboard.press("ArrowUp");
+      }
+      for (const query of [await tr("Off"), "no such key"]) {
+        await search.fill(query);
+        assert.deepEqual(await matches.allTextContents(), []);
+        await search.press("Enter");
+        assert.ok(await pick.isVisible());
+        assert.equal(tests.length, 0);
+      }
+      await search.fill("PAR");
+      assert.deepEqual(await matches.allTextContents(), ["Spare"]);
+      for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+        await search.dispatchEvent("keydown", { key: "Enter", ...ime });
+        assert.ok(await pick.isVisible(), "confirming an IME candidate keeps the picker open");
+        assert.equal(tests.length, 0);
+      }
+      await search.press("Enter");
       for (let i = 0; i < 60 && !tests.length; i++) await page.waitForTimeout(50);
       assert.deepEqual(tests.map((b) => ({ id: b.id, test: b.test, account: b.account })), [{ id: "relay", test: ["gpt-5.5"], account: "k2" }]);
       await chip.locator(".tdot.ok").waitFor();
@@ -106,18 +138,26 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(tests[1].account, undefined, "a plain test names no account");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent.endsWith(" · Work"));
 
-      // two ChatGPT sign-ins of the ChatGPT API offer it too
-      await page.goto("http://magpie.test/?view=providers");
+      await rightClick(chip);
+      await entry.click();
+      await search.fill("OrK");
+      assert.deepEqual(await matches.allTextContents(), ["Work", "Weekend work"]);
+      await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/provider/test") && r.request().method() === "POST"), search.press("Enter")]);
+      assert.deepEqual(tests.map((b) => b.account), ["k2", undefined, "k1"]);
+
+      // nine sign-ins have the same action and need no search field
+      await page.locator(".editor .bar .ed-cancel").click();
       await page.locator(".row.provider", { hasText: "ChatGPT API" }).click();
       const sol = page.locator(".editor .mchips .mchip", { hasText: "gpt-6.1-sol" });
       await sol.waitFor();
       await rightClick(sol);
       await menu.getByRole("menuitem", { name: new RegExp("^" + (await tr("Test on account…")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).click();
-      assert.deepEqual(await page.locator(".pop.proto-menu .pm-name").allTextContents(), ["a@mmuu.mom", "b@tirol.url"]);
+      assert.deepEqual(await pick.locator(".pm-name").allTextContents(), accounts);
+      assert.equal(await pick.locator("input").count(), 0);
       await page.keyboard.press("Escape");
 
       // a provider with one account has no such entry
-      await page.goto("http://magpie.test/?view=providers");
+      await page.locator(".editor .bar .ed-cancel").click();
       await page.locator(".row.provider", { hasText: "Plain" }).click();
       const other = page.locator(".editor .mchips .mchip", { hasText: "model-p" });
       await other.waitFor();

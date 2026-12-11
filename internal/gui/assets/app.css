@@ -3897,6 +3897,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* the test's account menu: its accounts shown from its head, where one
    looks for them hidden (niuniu_8964 on X), not on hover alone */
 .model-account-menu .pm-head { display: flex; align-items: center; gap: 6px; }
+.model-account-menu.sess-menu { scroll-padding-top: 38px; } /* the sticky search field and its padding */
 .model-account-menu .pm-head > .acct-eye { margin: -2px -4px -2px auto; opacity: 1; }
 .proto-menu .pm-item { display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 6px 8px 7px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: default; outline: none; }
 .proto-menu .pm-item:hover, .proto-menu .pm-item:focus { background: var(--pill); }

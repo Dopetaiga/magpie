@@ -11746,7 +11746,9 @@ function renderModels(p) {
           acts.push({ name, icon: PLAY_ICON, off: !!why, why, tip: t("Asked as {agent} asks, for a relay that serves only {agent}", { agent }), run: () => testOne(id, as) });
         }
         if (p.testPicks) acts.push({ name: "Test on account…", icon: PLAY_ICON, tip: t("Pick the account or key the test is sent to"), run: () => {
-          openProtoMenu(c, p.testPicks.map((k) => ({ v: k.id, literalName: true, ...k })), null, (v) => testOne(id, "", v), "Account to test", "model-account-menu");
+          const search = p.testPicks.length > 9 ? "Find an account" : "";
+          openProtoMenu(c, p.testPicks.map((k) => ({ v: k.id, literalName: true, ...k })), null, (v) => testOne(id, "", v),
+            "Account to test", search ? "model-account-menu sess-menu" : "model-account-menu", "left", false, search, true);
           // hidden accounts shown from the menu itself (niuniu_8964 on X):
           // as each account's own eye shows it, till the window closes
           protoMenu.box.querySelector(".pm-head").append(hideAccounts.eye(p.testPicks.flatMap((k) => [k.id, k.name]), p.id));
@@ -15640,7 +15642,7 @@ function menuOpener(b) {
   b.setAttribute("aria-haspopup", "menu");
   b.setAttribute("aria-expanded", "false");
 }
-function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key speaks", cls = "", align = "left", live = false, search = "") {
+function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key speaks", cls = "", align = "left", live = false, search = "", shownNames = false) {
   closeProtoMenu();
   const multi = Array.isArray(value), go = multi && opts.some((o) => o.go);
   let picked = multi ? [...value] : null;
@@ -15700,9 +15702,17 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   bareTicks(box, items);
   if (filter) filter.oninput = () => {
     const q = filter.value.trim().toLocaleLowerCase();
-    items.forEach((b, i) => { if (!opts[i].group) b.hidden = !opts[i].always && !(opts[i].name + " " + (opts[i].find || "")).toLocaleLowerCase().includes(q); });
+    items.forEach((b, i) => {
+      const o = opts[i];
+      if (o.group) return;
+      const words = shownNames ? b.querySelector(".pm-name").textContent : o.name + " " + (o.find || "");
+      b.hidden = !o.always && !words.toLocaleLowerCase().includes(q);
+    });
     items.forEach((b, i) => { if (opts[i].group) b.hidden = !opts[i].group.some((v) => items.some((m, j) => opts[j].v === v && !m.hidden)); });
   };
+  // Masking replaces the name's text. Reapply a search already in the box.
+  if (filter && shownNames) new MutationObserver(() => { if (filter.value) filter.oninput(); })
+    .observe(box, { subtree: true, childList: true, characterData: true });
   document.body.append(box);
   placeMenu(box, anchor, align);
   anchor.classList.add("open");
@@ -15720,6 +15730,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       stepFocus(e, shown, i);
     } else if (filter && e.key === "Enter" && document.activeElement === filter) {
+      if (e.isComposing || e.keyCode === 229) return; // the input method is accepting a candidate
       const first = shown.find((b) => !opts[items.indexOf(b)].always && !opts[items.indexOf(b)].group);
       if (first) { e.preventDefault(); first.click(); }
     } else if (filter && (e.key === "Home" || e.key === "End") && i >= 0) {

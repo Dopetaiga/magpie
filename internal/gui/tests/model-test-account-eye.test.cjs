@@ -16,13 +16,16 @@ const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
 const A = "a@mmuu.mom", B = "b@tirol.url", C = "c@corp.example";
+const users = [A, B, ...Array.from({ length: 7 }, (_, i) => `seat${i}@example.com`), C];
+const alias = "spare@lab.example";
+const displayNames = users.map((u) => u === C ? alias : u);
 const login = (user, on = true) => ({ user, plan: "Max", on, active: user === A });
 const claude = { icon: "claude", chat: "", responses: "", anthropic: "https://api.anthropic.com", catalog: "", agents: [], fallback: [], headers: {},
   key: { set: false, masked: "" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "",
-  id: "claude", name: "Claude Code",
-  account: { agent: "claude", agentName: "Claude Code", user: A, plan: "Max", logins: [login(A), login(B), login(C, false)] },
+  id: "claude", name: "Claude Code", accountNames: { [C]: alias },
+  account: { agent: "claude", agentName: "Claude Code", user: A, plan: "Max", logins: users.map((u) => login(u, u !== C)) },
   models: [{ id: "claude-opus-5", name: "claude-opus-5", on: true }],
-  testPicks: [{ id: A, name: A }, { id: B, name: B }, { id: C, name: C, note: "Off" }] };
+  testPicks: users.map((u, i) => ({ id: u, name: displayNames[i], note: u === C ? "Off" : "" })) };
 
 function serve(lang, tests) {
   const providers = { providers: [claude], presets: [], excluded: [], gateway: { running: true, window: true } };
@@ -91,8 +94,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       }
       let pick = await pickMenu(page);
       const names = () => pick.locator(".pm-name").allTextContents();
-      await page.waitForFunction(() => document.querySelectorAll(".model-account-menu .pm-name .pii").length === 3);
-      for (const n of await names()) assert(![A, B, C].includes(n), `hidden at first: ${n}`);
+      await page.waitForFunction((n) => document.querySelectorAll(".model-account-menu .pm-name .pii").length === n, users.length);
+      for (const n of await names()) assert(!displayNames.includes(n), `hidden at first: ${n}`);
 
       // the eye: in the head, at its right end, in sight without a hover
       const head = pick.locator(".pm-head");
@@ -110,10 +113,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (process.env.ARTIFACT_DIR && engine === "chromium" && lang === "zh") await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, "test-account-eye-hidden.png") });
 
       // pressed: the menu stays open and its accounts show; the switch stays on
+      const search = pick.getByRole("textbox");
+      const matches = pick.locator(".pm-item:visible .pm-name");
+      const maskedB = (await names())[1];
+      await search.fill(maskedB);
+      assert.deepEqual(await matches.allTextContents(), [maskedB], "the name on screen is searchable");
+      await search.fill(B);
+      assert.deepEqual(await matches.allTextContents(), [], "a hidden name cannot be found");
+      await search.press("Enter");
+      assert.ok(await pick.isVisible());
       await eye.click();
       await settle(page);
       assert.ok(await pick.isVisible(), "the menu stays open");
-      assert.deepEqual(await names(), [A, B, C], "the accounts show");
+      assert.deepEqual(await names(), displayNames, "the accounts show");
+      assert.deepEqual(await matches.allTextContents(), [B], "the same query now finds the revealed name");
       assert.equal(await eye.getAttribute("aria-pressed"), "true");
       assert.equal(await eye.getAttribute("title"), await tr("Hide these accounts"));
       assert.equal(await page.evaluate(() => localStorage.getItem("magpie.maskEmails")), "1", "Hide accounts is still on");
@@ -121,7 +134,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (process.env.ARTIFACT_DIR && engine === "chromium" && lang === "zh") await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, "test-account-eye-shown.png") });
 
       // and a pick still tests that one
-      await pick.locator(".pm-item", { hasText: B }).click();
+      await search.press("Enter");
       for (let i = 0; i < 60 && !tests.length; i++) await page.waitForTimeout(50);
       assert.deepEqual(tests.map((b) => ({ id: b.id, test: b.test, account: b.account })), [{ id: "claude", test: ["claude-opus-5"], account: B }]);
       await page.locator(".editor .mchips .mchip .tdot.ok").waitFor();
@@ -131,19 +144,33 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // again, hidden again
       pick = await pickMenu(page);
       await settle(page);
-      assert.deepEqual(await names(), [A, B, C], "still shown in the window");
+      assert.deepEqual(await names(), displayNames, "still shown in the window");
       assert.equal(await pick.locator(".pm-head .acct-eye").getAttribute("aria-pressed"), "true");
+      await search.fill(B);
+      assert.deepEqual(await matches.allTextContents(), [B]);
       await pick.locator(".pm-head .acct-eye").click();
-      await page.waitForFunction(() => document.querySelectorAll(".model-account-menu .pm-name .pii").length === 3);
-      for (const n of await names()) assert(![A, B, C].includes(n), `hidden again: ${n}`);
+      await page.waitForFunction((n) => document.querySelectorAll(".model-account-menu .pm-name .pii").length === n, users.length);
+      assert.equal(await search.inputValue(), B);
+      assert.deepEqual(await matches.allTextContents(), [], "hiding the name removes its match");
+      await search.press("Enter");
+      assert.ok(await pick.isVisible());
+      assert.equal(tests.length, 1);
+      for (const n of await names()) assert(!displayNames.includes(n), `hidden again: ${n}`);
       assert.equal(await pick.locator(".pm-head .acct-eye").getAttribute("aria-pressed"), "false");
       assert.equal(await page.locator("select").count(), 0, "no native select");
 
       // Hide accounts off: nothing hidden, no eye
       const plain = await open(false);
       pick = await pickMenu(plain);
-      assert.deepEqual(await pick.locator(".pm-name").allTextContents(), [A, B, C]);
+      assert.deepEqual(await pick.locator(".pm-name").allTextContents(), displayNames);
       assert.equal(await pick.locator(".pm-head .acct-eye").isVisible(), false, "no eye while nothing is hidden");
+      const plainSearch = pick.getByRole("textbox");
+      await plainSearch.fill(C);
+      assert.deepEqual(await pick.locator(".pm-item:visible .pm-name").allTextContents(), [], "the original ID is not a search alias");
+      await plainSearch.fill("spare@lab");
+      assert.deepEqual(await pick.locator(".pm-item:visible .pm-name").allTextContents(), [alias]);
+      await Promise.all([plain.waitForResponse((r) => r.url().endsWith("/api/provider/test")), pick.getByText(alias, { exact: true }).click()]);
+      assert.deepEqual(tests.map((b) => b.account), [B, C], "the renamed Off account is tested by ID");
       assert.deepEqual(errors, []);
     });
   }
