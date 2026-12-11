@@ -267,6 +267,11 @@ Usage rows and aggregates use `Record.Decode` and `DecodeOf` in
 `decodeOf` in [`plugins/routing/client.js`](../../internal/gui/assets/plugins/routing/client.js); Usage
 rows use `ledDecode` in [`plugins/usage/page.js`](../../internal/gui/assets/plugins/usage/page.js).
 
+In a native Gemini stream, an event with nonempty `executableCode.code`
+counts toward flow and sets TTFT if it carries the first content. When
+code precedes ordinary text, the first-text clock starts with that text.
+A code-only reply has a TTFT and leaves the first-text time unset.
+
 A reply's speed counts all its output tokens as the vendor's usage counts
 them, reasoning and tool-call arguments included (Archivemylife on X), from
 its first output of any kind to its end: the earlier of its first content

@@ -614,7 +614,7 @@ func timingParts(ev []byte) (content, text, reasoning, hidden bool, said int) {
 				if len(p) < 2 || p[0] != '{' {
 					return true
 				}
-				var txtRaw, thoughtRaw, fcRaw []byte
+				var txtRaw, thoughtRaw, fcRaw, codeRaw []byte
 				eachMember(p, func(k, v []byte) bool {
 					switch {
 					case keyIs(k, "text"):
@@ -623,6 +623,8 @@ func timingParts(ev []byte) (content, text, reasoning, hidden bool, said int) {
 						thoughtRaw = v
 					case keyIs(k, "functionCall"):
 						fcRaw = v
+					case keyIs(k, "executableCode"):
+						codeRaw = memberOrNil(v, "code")
 					}
 					return true
 				})
@@ -632,7 +634,7 @@ func timingParts(ev []byte) (content, text, reasoning, hidden bool, said int) {
 				case tl > 0 && !thought:
 					early = true
 					return false
-				case tl > 0, filled(fcRaw):
+				case tl > 0, filled(fcRaw), jsonStringNonEmpty(codeRaw):
 					content = true
 					reasoning = reasoning || thought && tl > 0
 					if thought {

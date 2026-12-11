@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -292,6 +293,10 @@ func TestFirstTokenKinds(t *testing.T) {
 		{`data: {"type":"response.output_text.delta","delta":""}`, false, false},
 		{`data: {"candidates":[{"content":{"parts":[{"text":"hm","thought":true}]}}]}`, true, false},
 		{`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"ls"}}]}}]}`, true, false},
+		{`data: {"candidates":[{"content":{"parts":[{"executableCode":{"code":""}}]}}]}`, false, false},
+		{`data: {"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON"}}]}}]}`, false, false},
+		{`data: {"candidates":[{"content":{"parts":[{"executableCode":{"code":42}}]}}]}`, false, false},
+		{`data: {"candidates":[{"content":{"parts":[{"executableCode":{"code":"42"}},{"text":"done"}]}}]}`, true, true},
 		{`data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}`, true, true},
 		{`: keep-alive`, false, false},
 		{`data: [DONE]`, false, false},
@@ -317,6 +322,30 @@ func TestFirstTokenKinds(t *testing.T) {
 	j.see([]byte(`{"choices":[{"message":{"content":"hi"}}]}` + "\n\n"))
 	if first, _ := j.ms(); first != 0 || !j.off {
 		t.Errorf("json: %+v", j)
+	}
+}
+
+func TestGeminiCodeBeforeFirstText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := firstToken{start: time.Now()}
+		time.Sleep(100 * time.Millisecond)
+		f.see([]byte(`data: {"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"42"}}]}}]}` + "\n\n"))
+		if first, text := f.ms(); first != 100 || text != 0 {
+			t.Fatalf("after code: first content %d ms, first text %d ms", first, text)
+		}
+		time.Sleep(150 * time.Millisecond)
+		f.see([]byte(`data: {"candidates":[{"content":{"parts":[{"text":"done"}]}}]}` + "\n\n"))
+		if first, text := f.ms(); first != 100 || text != 250 {
+			t.Errorf("after text: first content %d ms, first text %d ms", first, text)
+		}
+	})
+}
+
+func TestGeminiThoughtAfterCode(t *testing.T) {
+	ev := []byte(`data: {"candidates":[{"content":{"parts":[{"executableCode":{"code":"42"}},{"text":"hm","thought":true}]}}]}`)
+	content, text, reasoning, _, said := timingParts(ev)
+	if !content || text || !reasoning || said != len("hm") {
+		t.Errorf("content %t, text %t, reasoning %t, reasoning bytes %d", content, text, reasoning, said)
 	}
 }
 
