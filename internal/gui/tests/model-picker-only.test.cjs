@@ -20,6 +20,7 @@ const assets = path.resolve(__dirname, "../assets");
 // menus that name models and aren't a choice of a model to use, each with
 // why; matched by file and a string the call holds
 const KEPT = [
+  ["plugins/gateway/keys.js", 'gatewayKeyAction("kinds-key"', "whether the key lists chat models alone or image and video models too"],
   ["plugins/gateway/keys.js", '"Models this key may use"', "the models, providers' every model, accounts, groups and re: patterns a gateway key is held to: an access list, several at once; moving it onto the shared picker is #2496"],
   ["plugins/gateway/keys.js", '"Models this limit counts"', "the models a key's limit counts, All models and providers' wildcards among them: a scope, several at once"],
   ["quotagroups.js", '"Models"', "the models a custom provider's quota group counts, All models and several at once: a scope, not a model to use"],
