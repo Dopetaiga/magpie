@@ -111,10 +111,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.mouse.up();
         };
 
-        // the row says it can be picked up; a finger on it still scrolls,
-        // and the number takes a finger's drag
+        // Windows keeps the user's arrow. Elsewhere the row shows a grab
+        // hand. A finger on the row still scrolls, and the number takes a drag.
+        const win = await page.evaluate(() => document.documentElement.classList.contains("win"));
         const look = (sel) => row("two").locator(sel).first().evaluate((e) => { const s = getComputedStyle(e); return s.cursor + " " + s.touchAction; });
-        assert.equal(await look(":scope"), "grab pan-y");
+        assert.equal(await look(":scope"), win ? "default pan-y" : "grab pan-y");
         assert.match(await look(".rt-mhandle"), /none$/);
         assert.match(await look(".n > span"), /^auto /, "the name keeps the text cursor");
 
