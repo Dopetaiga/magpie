@@ -20,6 +20,7 @@ func TestUnsupportedThinkingType(t *testing.T) {
 	const title = `{"model":"relay/m1","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`
 	const none = `{"model":"relay/m1","stream":true,"input":"hi","reasoning":{"effort":"none"}}`
 	const keyed = `{"model":"relay/m1","stream":true,"input":"hi","reasoning":{"effort":"none"},"prompt_cache_key":"thread-A"}`
+	withImage := strings.Replace(keyed, `"input"`, `"tools":[{"type":"namespace","name":"image_gen","tools":[{"type":"function","name":"imagegen"}]}],"input"`, 1)
 	const enabled = `{"model":"relay/m1","max_tokens":8192,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"hi"}]}`
 	const adaptive = `{"model":"relay/m1","max_tokens":8192,"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}]}`
 	vendor := thinkingTypeVendor{status: 400, message: refusal}
@@ -85,17 +86,40 @@ func TestUnsupportedThinkingType(t *testing.T) {
 			ask(route.request, 200, "disabled")
 		})
 	}
-	t.Run("forced disabled with cache key", func(t *testing.T) {
-		ask := vendor.serve(t, "/v1/responses")
-		withExtraBody(t, "relay", `{"!thinking":{"type":"disabled"}}`)
-		ask(keyed, 400, "disabled")
-		withExtraBody(t, "relay", "null")
-		ask(keyed, 200, "disabled")
-	})
+	for _, c := range []struct {
+		name, request, sent string
+		status              int
+	}{
+		{"422 with cache key", keyed, "disabled", 422},
+		{"high with cache key", strings.Replace(keyed, "none", "high", 1), "enabled/24000", 400},
+		{"422 with image tool", withImage, "disabled", 422},
+		{"high with image tool", strings.Replace(withImage, "none", "high", 1), "enabled/24000", 400},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ask := thinkingTypeVendor{status: c.status, message: refusal}.serve(t, "/v1/responses")
+			ask(c.request, c.status, c.sent)
+			ask(withImage, 200, "disabled")
+			ask(strings.Replace(withImage, "relay/m1", "relay/m2", 1), 200, "disabled")
+		})
+	}
+	for _, c := range []struct{ name, request string }{
+		{"with cache key", keyed},
+		{"with image tool", withImage},
+	} {
+		t.Run("forced disabled "+c.name, func(t *testing.T) {
+			ask := vendor.serve(t, "/v1/responses")
+			withExtraBody(t, "relay", `{"!thinking":{"type":"disabled"}}`)
+			ask(c.request, 400, "disabled")
+			withExtraBody(t, "relay", "null")
+			ask(c.request, 200, "disabled")
+			ask(strings.Replace(c.request, "relay/m1", "relay/m2", 1), 200, "disabled")
+		})
+	}
 	for _, c := range []struct{ name, path, request, fallback string }{
 		{"messages", "/v1/messages", title, ""},
 		{"responses", "/v1/responses", none, "enabled/4096"},
 		{"with cache key", "/v1/responses", keyed, "enabled/4096"},
+		{"with image tool", "/v1/responses", withImage, "enabled/4096"},
 	} {
 		t.Run("retry failed/"+c.name, func(t *testing.T) {
 			v := vendor
@@ -103,6 +127,7 @@ func TestUnsupportedThinkingType(t *testing.T) {
 			ask := v.serve(t, c.path)
 			ask(c.request, 400, "disabled", c.fallback)
 			ask(c.request, 200, c.fallback)
+			ask(strings.Replace(c.request, "relay/m1", "relay/m2", 1), 200, "disabled")
 		})
 	}
 	for _, c := range []struct{ name, path, request string }{
@@ -169,6 +194,24 @@ func TestUnsupportedThinkingType(t *testing.T) {
 	}
 }
 
+// An account can retain settings it doesn't send. The stored !thinking
+// must block a retry only when it would put disabled back on the wire.
+func TestUnsupportedThinkingTypeAccountOverride(t *testing.T) {
+	body := []byte(`{"thinking":{"type":"disabled"}}`)
+	refusal := []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"unsupported thinking.type"}}`)
+	for _, agent := range []string{"copilot", "codex"} {
+		p := provider.Provider{
+			Account:   &provider.Account{Agent: agent},
+			ExtraBody: provider.ExtraBody{"!thinking": []byte(`{"type":"disabled"}`)},
+		}
+		ctx := withWireAt(t.Context(), &wireAt{sentDisabled: true})
+		again, retry := retryWithoutThinkingOff(ctx, p, body, refusal)
+		if retry != (agent == "copilot") || retry && gjson.GetBytes(p.WithExtraBody(again, provider.Conversation{}), "thinking").Exists() {
+			t.Errorf("%s: retry %v with %s", agent, retry, again)
+		}
+	}
+}
+
 type thinkingTypeVendor struct {
 	status              int
 	message, retryError string
@@ -219,6 +262,9 @@ func (v thinkingTypeVendor) serve(t *testing.T, path string) func(string, int, .
 		defer rec.mu.Unlock()
 		var sent []string
 		for _, ask := range rec.got[before:] {
+			if hasImageTool(request) && !hasImageTool(string(ask.body)) {
+				t.Errorf("lost the image tool: %s", ask.body)
+			}
 			if gjson.GetBytes(ask.body, "prompt_cache_key").Exists() {
 				t.Errorf("Messages got a prompt cache key: %s", ask.body)
 			}

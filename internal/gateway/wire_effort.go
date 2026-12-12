@@ -50,17 +50,16 @@ func withWireAt(ctx context.Context, w *wireAt) context.Context {
 	return context.WithValue(ctx, wireAtKey{}, w)
 }
 
+func unsupportedThinkingType(b []byte) bool {
+	return strings.EqualFold(strings.TrimSpace(provider.VendorWords(b)), "unsupported thinking.type")
+}
+
 // A 400 naming only thinking.type (#9833) refuses disabled only when
 // that is what went out. thinkingOffAsTaken or a provider's extra fields
 // can replace it, and a side call has no record of the body sent.
-func refusesDisabledType(ctx context.Context, b []byte) bool {
+func canDropDisabled(ctx context.Context, p provider.Provider) bool {
 	w, _ := ctx.Value(wireAtKey{}).(*wireAt)
-	return w != nil && w.sentDisabled && strings.EqualFold(strings.TrimSpace(provider.VendorWords(b)), "unsupported thinking.type")
-}
-
-func forcesThinking(p provider.Provider) bool {
-	_, forced := p.ExtraBody["!thinking"]
-	return forced
+	return w != nil && w.sentDisabled && !p.ForcesThinking()
 }
 
 // A reply limit too small for a budget, between_tools on an older
@@ -77,7 +76,7 @@ func omitRefusedDisabled(ctx context.Context, body []byte) []byte {
 }
 
 func retryWithoutThinkingOff(ctx context.Context, p provider.Provider, body, refusal []byte) ([]byte, bool) {
-	drop := !forcesThinking(p) && refusesDisabledType(ctx, refusal)
+	drop := canDropDisabled(ctx, p) && unsupportedThinkingType(refusal)
 	if nb, ok := withoutThinkingOff(body); ok {
 		return nb, drop || refusesThinkingOff(refusal)
 	}

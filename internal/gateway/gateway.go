@@ -8099,7 +8099,7 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 	}
 	if to == provider.Anthropic {
 		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
-			at.omitDisabled = !forcesThinking(p) && !s.fits(p.ID, offRefused(model), to)
+			at.omitDisabled = !s.fits(p.ID, offRefused(model), to) && !p.ForcesThinking()
 		}
 		// the thinking each try sent, for a refusal to be read against
 		// (thinking_bound.go)
@@ -8772,7 +8772,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		res = streamedWhole(to, res)
 	}
 	if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
-		// A refusal may name only the field (refusesDisabledType).
+		// A refusal may name only the field (canDropDisabled).
 		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
 			at.sentDisabled = topGet(body, "thinking").Get("type").String() == "disabled"
 		}
@@ -10887,9 +10887,8 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 	web := req.WebSearch
 	// the cache key was left out to see if it was what the upstream refused
 	dropped := false
-	// Messages never carried the client's cache key. Dropping it after
-	// a thinking.type refusal would repeat that try or its failed retry.
-	disabledRefused := false
+	// Messages was asked again after it refused thinking.type (#9833).
+	retriedDisabled := false
 	// the conversation's cache key given a provider that may need one when
 	// the client named none (ownCacheKey); "" once it was left out for a
 	// refusal
@@ -11345,12 +11344,20 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			}
 			continue
 		}
-		if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
-			firstRefusal := !disabledRefused && refusesDisabledType(ctx, b)
-			if firstRefusal {
-				disabledRefused = true
+		if to == provider.Anthropic && badRequest(res.StatusCode) {
+			// A refusal naming thinking.type or a failed retry is the
+			// answer. Dropping the image tool or a cache key Messages
+			// never carried can hide it and teach the wrong refusal.
+			if retriedDisabled {
+				return res, to, nil
 			}
-			if req.ThinkOff && refusesThinkingOff(b) || firstRefusal && !forcesThinking(p) {
+			if unsupportedThinkingType(b) {
+				if res.StatusCode != http.StatusBadRequest || !canDropDisabled(ctx, p) {
+					return res, to, nil
+				}
+				retriedDisabled = true
+			}
+			if retriedDisabled || res.StatusCode == http.StatusBadRequest && req.ThinkOff && refusesThinkingOff(b) {
 				// A model that always thinks (GLM-5.3, #699) is asked at
 				// its least for an explicit off (#1636). If only a default
 				// or a small reply limit turned it off, keep the request.
@@ -11601,8 +11608,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		// magpie's own key is what a refusal is about only when it says so:
 		// another 400 is not asked again for it
 		ownKeyKept := ownKey != "" && req.CacheKey == ownKey && !refusesField(res.StatusCode, b, cacheKeyField)
-		keepKey := ownKeyKept || to == provider.Anthropic && disabledRefused
-		if req.CacheKey != "" && !keepKey && badRequest(res.StatusCode) && !wrongEndpoint(res.StatusCode, b) && !provider.CopilotRefusal(b) {
+		if req.CacheKey != "" && !ownKeyKept && badRequest(res.StatusCode) && !wrongEndpoint(res.StatusCode, b) && !provider.CopilotRefusal(b) {
 			// a vendor that turns away fields it doesn't know is asked again
 			// without the cache key, and not sent it again once that works —
 			// at once when its error names the key; not every error does

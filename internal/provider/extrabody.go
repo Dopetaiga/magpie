@@ -189,6 +189,20 @@ func (p Provider) WithExtraBody(body []byte, c Conversation) []byte {
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
 
+// ForcesThinking says WithExtraBody overrides the request's thinking.
+// A signed-in account can keep fields it doesn't send.
+func (p Provider) ForcesThinking() bool {
+	if _, takes := p.extraBodyTakes(); !takes {
+		return false
+	}
+	for k := range p.ExtraBody {
+		if name, forced := extraName(k); forced && name == "thinking" {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtraTier is the service_tier the provider's extra body asks for, and
 // whether it is forced ("!service_tier"); "" when it names none, or not as
 // a string. A group's member, or an agent's pick, sent fast on the
