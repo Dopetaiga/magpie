@@ -67,6 +67,9 @@ window.drawHookFold = function (about, s) {
     tok.className = "words update-hook-token";
     tok.setAttribute("aria-label", t("Token (optional)"));
     const ok = el("button", "text", t("Save"));
+    // Hold the fields together. After a refusal, pressing Save again
+    // shrinks the button and can pull the page a pixel with it (#9150).
+    ok.dataset.unrolls = "";
     ok.onclick = () => {
       const hook = addr.value.trim();
       if (!hook) return addr.focus(NO_SCROLL);

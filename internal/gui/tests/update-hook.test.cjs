@@ -30,7 +30,7 @@ function server(lang, ctl) {
     if (url.pathname === "/api/settings") return json(settings());
     if (url.pathname === "/api/settings/update-hook") {
       const body = req.postDataJSON();
-      ctl.posts.push(["hook", body]);
+      ctl.posts.push([req.method(), body]);
       if (body.hook && !/^https?:\/\//.test(body.hook)) return json({ error: "an update webhook is an http:// or https:// address, like http://watchtower:8080/v1/update" }, 400);
       ctl.host = body.hook ? new URL(body.hook).host : "";
       ctl.token = !!body.hook && !!body.token;
@@ -52,7 +52,11 @@ function server(lang, ctl) {
   };
 }
 
-const scrolls = (page) => page.evaluate(() => [window.scrollY, document.scrollingElement.scrollTop, ...[...document.querySelectorAll(".view")].map((v) => v.scrollTop)].join(","));
+const scrolls = (page) => page.evaluate(() => ({
+  window: window.scrollY, document: document.scrollingElement.scrollTop,
+  ...Object.fromEntries([...document.querySelectorAll(".view")].map((v) => [v.id, v.scrollTop])),
+}));
+const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 // the reader's own scroll, a wheel: the page holds its scroll against one
 // a script makes (scrollOnPurpose)
 async function inView(page, loc) {
@@ -66,17 +70,38 @@ async function inView(page, loc) {
   }
   await page.waitForTimeout(250);
 }
-// Playwright's own scroll to the target is not the page's: it is done,
-// and settled, before the scroll is taken. still: what must stay where it
-// is on screen, when the page may grow above it (a refusal's longer line
-// over the field typed in), which the browser's scroll anchoring holds
-async function click(page, loc, still) {
+async function click(page, loc, shown) {
   await inView(page, loc);
-  const before = still ? (await still.boundingBox()).y : await scrolls(page);
+  const before = await scrolls(page);
   await loc.click();
-  await page.waitForTimeout(150);
-  if (still) assert.ok(Math.abs((await still.boundingBox()).y - before) < 1, "the click moved the field");
-  else assert.equal(await scrolls(page), before, "the click must not scroll the page");
+  if (shown) { await shown.waitFor(); await frames(page); }
+  else await page.waitForTimeout(150);
+  assert.deepEqual(await scrolls(page), before, "the click must not scroll the page");
+}
+
+// The refusal can grow above the address. On the next press, hold Save
+// down across frames so the page sees the button shrink (#9150). Advanced
+// is drawn anew on success, so find it again where the reader left it.
+async function saveAgain(page, save, summary, saved) {
+  await inView(page, save);
+  const place = async () => {
+    const advanced = await summary.evaluate((s) => {
+      const b = s.getBoundingClientRect();
+      return s.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) ? b.y : null;
+    });
+    assert.notEqual(advanced, null, "Advanced must be in sight");
+    return { ...await scrolls(page), advanced };
+  };
+  const before = await place();
+  await save.hover();
+  await page.mouse.down();
+  await frames(page);
+  const pressed = await place();
+  await page.mouse.up();
+  await saved.waitFor();
+  await frames(page);
+  assert.deepEqual(pressed, before, "pressing Save moved the page");
+  assert.deepEqual(await place(), before, "saving moved the page");
 }
 
 async function open(browser, lang, ctl, errors, width) {
@@ -158,11 +183,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await fold.waitFor();
         assert.equal(await fold.evaluate((d) => d.open), false, "folded at first");
         assert.equal(await fold.evaluate((d) => d.previousElementSibling?.id), "about", "under the page's list");
-        await click(page, fold.locator("summary"));
+        const summary = fold.locator("summary");
+        await click(page, summary);
         const row = fold.locator(".row.update-hook-row");
         assert.equal((await row.locator(".name").innerText()).trim(), await says(page, lang, "Update webhook"));
         await row.locator(".sub", { hasText: await says(page, lang, "Update asks it to update this container, as Watchtower's /v1/update does") }).waitFor();
-        await click(page, row.getByRole("button", { name: await says(page, lang, "Set up"), exact: true }));
+        const setup = row.getByRole("button", { name: await says(page, lang, "Set up"), exact: true });
+        await click(page, setup);
         const addr = row.locator("input.update-hook-input"), tok = row.locator("input.update-hook-token");
         await addr.waitFor();
         assert.equal(await tok.getAttribute("type"), "password");
@@ -170,20 +197,26 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await addr.getAttribute("aria-label"), await says(page, lang, "Webhook address"));
         const save = row.getByRole("button", { name: await says(page, lang, "Save"), exact: true });
         // a bad address: refused, and why, in the page's language
-        await addr.fill("watchtower:8080/v1/update");
-        await click(page, save, addr);
+        const bad = { hook: "watchtower:8080/v1/update", token: "" };
+        const good = { hook: "http://watchtower:8080/v1/update", token: "s3cr3t-token" };
+        await addr.fill(bad.hook);
+        await inView(page, save);
+        const y = (await addr.boundingBox()).y;
+        await save.click();
         await row.locator(".sub.err", { hasText: await says(page, lang, "an update webhook is an http:// or https:// address, like http://watchtower:8080/v1/update") }).waitFor();
+        await frames(page);
+        assert.ok(Math.abs((await addr.boundingBox()).y - y) < 1, "the click moved the field");
+        assert.deepEqual(ctl.posts, [["POST", bad]]);
         if (process.env.ARTIFACT_DIR) {
           await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
           await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${lang}-${width}-update-hook-edit.png`), fullPage: true });
         }
-        await addr.fill("http://watchtower:8080/v1/update");
-        await tok.fill("s3cr3t-token");
-        await click(page, save);
-        assert.deepEqual(ctl.posts.at(-1), ["hook", { hook: "http://watchtower:8080/v1/update", token: "s3cr3t-token" }]);
+        await addr.fill(good.hook);
+        await tok.fill(good.token);
+        const code = row.locator("code", { hasText: HOST });
+        await saveAgain(page, save, summary, code);
+        assert.deepEqual(ctl.posts, [["POST", bad], ["POST", good]]);
         // shown by its host, never the address or token
-        const code = page.locator(".update-hook-fold .update-hook-row code");
-        await code.waitFor();
         assert.equal((await code.innerText()).trim(), HOST + " · " + await says(page, lang, "with a token"));
         assert.equal(await page.evaluate(() => document.body.innerHTML.includes("s3cr3t")), false);
         assert.equal(await page.locator(".update-hook-fold").evaluate((d) => d.open), true, "stays open after the save");
@@ -191,9 +224,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(over <= 0, `the page scrolls sideways by ${over}px`);
         assert.equal(await page.locator("#setPage-about select").count(), 0, "no native select");
         if (process.env.ARTIFACT_DIR) await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${lang}-${width}-update-hook-set.png`), fullPage: true });
-        await click(page, page.locator(".update-hook-fold .update-hook-row").getByRole("button", { name: await says(page, lang, "Remove"), exact: true }));
-        assert.deepEqual(ctl.posts.at(-1), ["hook", { hook: "" }]);
-        await page.locator(".update-hook-fold .update-hook-row").getByRole("button", { name: await says(page, lang, "Set up"), exact: true }).waitFor();
+        await click(page, row.getByRole("button", { name: await says(page, lang, "Remove"), exact: true }), setup);
+        assert.deepEqual(ctl.posts, [["POST", bad], ["POST", good], ["POST", { hook: "" }]]);
         assert.deepEqual(errors, []);
         await page.context().close();
       });
