@@ -44,9 +44,9 @@ var (
 	// login. Keep its origin for signed text as long as values keeps the
 	// stand-in. Like values, this is in memory only and guarded by mu.
 	customNames = map[string]bool{}
-	// Where a SECRET lost to another kind, keep its actual placeholder
-	// by the winner's. Only signed text needs the other identity.
-	otherSecrets = map[string]string{}
+	// The losing secret placeholders for the same value, by the
+	// winner's placeholder. Only signed text needs the other kinds.
+	otherSecrets = map[string][]string{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -71,19 +71,20 @@ func addKnown(p, v string) {
 	head := v[:minKnown]
 	for i, k := range known[head] {
 		if k.v == v {
-			// The same placeholder wins in any order. A secret can lose
-			// first to a host and then to a login. Carry it through both.
+			// The same placeholder wins in any order. Carry the losers
+			// over if the winner changes, then keep this pair's loser.
+			winner, loser := k.p, p
 			if p < k.p {
-				if secret := k.secretPlaceholder(); secret != "" {
+				winner, loser = p, k.p
+				if others := otherSecrets[k.p]; len(others) > 0 {
+					otherSecrets[p] = others
 					delete(otherSecrets, k.p)
-					if kind != "SECRET" {
-						otherSecrets[p] = secret
-					}
 				}
 				known[head][i] = knownValue{v, p, kind}
 				knownGen.Add(1)
-			} else if kind == "SECRET" && k.kind != "SECRET" {
-				otherSecrets[k.p] = p
+			}
+			if winner != loser && secretKind(kindOf(loser)) {
+				otherSecrets[winner] = append(otherSecrets[winner], loser)
 			}
 			return
 		}
@@ -92,15 +93,6 @@ func addKnown(p, v string) {
 	g := gram(v, 0)
 	knownBits[g/64] |= 1 << (g % 64)
 	knownGen.Add(1)
-}
-
-// secretPlaceholder is the independent SECRET for this value, whether
-// it won or lost to the current kind. Called with mu held.
-func (k knownValue) secretPlaceholder() string {
-	if k.kind == "SECRET" {
-		return k.p
-	}
-	return otherSecrets[k.p]
 }
 
 // reindexKnown makes known again from values, after some were let go;
@@ -112,7 +104,7 @@ func reindexKnown() {
 		}
 	}
 	known = map[string][]knownValue{}
-	otherSecrets = map[string]string{}
+	otherSecrets = map[string][]string{}
 	knownBits = [1 << 14]uint64{}
 	knownGen.Add(1)
 	for p, v := range values {
@@ -128,22 +120,30 @@ func noteCustomName(p, v string) {
 	}
 }
 
-// Check the suffix by itself with an empty prefix, or the original
-// name with the part that a masked word took from the start.
-func knownName(prefix, v string) (custom, secret bool) {
+// Append the independent kinds for the suffix by itself or the
+// original name with the part that a masked word took from the start.
+// Only the custom USERNAME rule can teach a name as a secret.
+func knownName(prefix, v string, secrets []string) (bool, []string) {
 	if len(prefix)+len(v) < minKnown {
-		return false, false
+		return false, secrets
 	}
 	mu.RLock()
 	defer mu.RUnlock()
 	s := prefix + v
 	for _, k := range known[s[:minKnown]] {
 		if k.v == s {
-			p := k.secretPlaceholder()
-			return customNames[k.p], p != "" && values[p] == s
+			if secretKind(k.kind) && values[k.p] == s {
+				secrets = append(secrets, k.kind)
+			}
+			for _, p := range otherSecrets[k.p] {
+				if values[p] == s {
+					secrets = append(secrets, kindOf(p))
+				}
+			}
+			return customNames[k.p], secrets
 		}
 	}
-	return false, false
+	return false, secrets
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
@@ -197,6 +197,15 @@ func (o Options) coversKind(kind string) bool {
 		}
 	}
 	return false
+}
+
+func secretKind(kind string) bool {
+	_, personal := kindCats[kind]
+	return kind != "" && kind != "TERM" && !personal
+}
+
+func (o Options) masksSecret(kind string) bool {
+	return o.Secrets && secretKind(kind) && o.Actions[kind] != Warn
 }
 
 // A value the model alone found is known at the score it had: it is
@@ -335,20 +344,13 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	if o.signed == nil && !h.hasRule && !freshLogin {
 		return false, false
 	}
-	if _, personal := kindCats[known]; known != "" && !personal && o.Actions[known] != Warn {
-		return true, false
-	}
-	complete, secret := knownName("", value)
+	var buf [4]string
+	complete, live := knownName("", value, buf[:0])
 	var clipped bool
 	if prefix != "" {
-		var whole bool
-		clipped, whole = knownName(prefix, value)
-		secret = secret || whole
+		clipped, live = knownName(prefix, value, live)
 	}
-	// A tool's key can protect a login even with no custom rules.
-	// Only the signed pass needs that evidence after a restart.
-	tool := o.signed != nil && o.Actions["SECRET"] != Warn
-	if !h.hasRule && !tool && (!freshLogin || secret || complete || clipped) {
+	if o.signed == nil && !h.hasRule && (len(live) != 0 || complete || clipped) {
 		return complete || clipped, complete
 	}
 	// As for sentKnown, editing the rule doesn't change a known value.
@@ -362,31 +364,36 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	binary.LittleEndian.PutUint64(b[16:], uint64(found[0].start))
 	binary.LittleEndian.PutUint64(b[24:], uint64(cut))
 	binary.LittleEndian.PutUint64(b[32:], uint64(found[0].end))
-	recorded := func(origin byte, record bool) bool {
+	originKey := func(origin byte) sentKey {
 		b[len(b)-1] = origin
 		k := sha256.Sum256(b[:])
-		return nameRecorded(sentKey(k[:16]), record)
+		return sentKey(k[:16])
 	}
-	// Replay this exact substitution only. It can't teach a new secret
-	// or take the place of the login's own history.
-	protect = tool && recorded('t', secret)
+	var independent bool
+	if o.signed != nil {
+		protect, independent = o.replaySecrets(originKey('t'), cut, found[0].end, known, live)
+	}
 	if h.hasRule {
-		if recorded('s', complete) {
+		if nameRecorded(originKey('s'), complete) {
 			return true, true
 		}
-		if prefix != "" && recorded('c', clipped) {
+		if prefix != "" && nameRecorded(originKey('c'), clipped) {
 			// Only the longer value is a secret. Don't teach its tail.
 			return true, false
 		}
-	} else if protect || complete || clipped {
+	} else if complete || clipped {
 		return true, complete
 	}
-	if login && !recorded('u', h.fresh) {
+	if independent {
+		// A known source set to Warn isn't an ambiguous old login.
+		return protect, false
+	}
+	if login && !nameRecorded(originKey('u'), h.fresh) {
 		// The same known login can have concealed a tool key in an
 		// older memo. Keep its substitution without teaching a secret.
-		return true, false
+		return h.hasRule || o.masksSecret("SECRET"), false
 	}
-	return protect, false
+	return false, false
 }
 
 // found starts with the winning span, before pastUsers shortened it.
@@ -403,22 +410,69 @@ func knownKindAt(found []span) string {
 	return ""
 }
 
-// Each confirmed origin uses one key with no places in the existing
-// memo, aged out like any other text. A later secret wins over a login.
+// An origin ages out like any other text. Called with sentMemo held.
+func nameOrigin(k sentKey) ([]sentPlace, bool) {
+	if pl, ok := sentMemo.cur.get(k); ok {
+		return pl, true
+	}
+	pl, ok := sentMemo.old.get(k)
+	if ok {
+		sentAdd(k, pl)
+	}
+	return pl, ok
+}
+
 func nameRecorded(k sentKey, record bool) bool {
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
-	if _, ok := sentMemo.cur.get(k); ok {
-		return true
-	}
-	if _, ok := sentMemo.old.get(k); ok {
-		sentAdd(k, nil)
+	if _, ok := nameOrigin(k); ok {
 		return true
 	}
 	if record && sentAdd(k, nil) {
 		sentChanged(k)
 	}
 	return record
+}
+
+// A saved known match already gives its own kind. Keep only additional
+// independent kinds for this exact substitution, so each one's current
+// action applies after restart. These places never enter ordinary matching.
+func (o Options) replaySecrets(k sentKey, start, end int, known string, live []string) (protect, independent bool) {
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	pl, ok := nameOrigin(k)
+	if !ok && len(live) == 0 {
+		return o.masksSecret(known), secretKind(known)
+	}
+	var buf [4]string
+	kinds := buf[:0]
+	if ok && len(pl) == 0 {
+		// The original tool-only record.
+		kinds = append(kinds, "SECRET")
+	}
+	for _, p := range pl {
+		kinds = append(kinds, sentNames.list[p.kind])
+	}
+	saved := len(kinds)
+	for _, kind := range live {
+		if kind != known && o.masksSecret(kind) && !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	if len(kinds) > saved {
+		var sp []span
+		if len(kinds) != 1 || kinds[0] != "SECRET" {
+			for _, kind := range kinds {
+				sp = append(sp, span{start: start, end: end, kind: kind, by: ByKnown})
+			}
+		}
+		if places, ok := sentPlaces(sp); ok && sentAdd(k, places) {
+			sentChanged(k)
+		}
+	}
+	// A live kind set to Warn still identifies the source, even when
+	// there was no earlier signed request and nothing was recorded.
+	return o.masksSecret(known) || slices.ContainsFunc(kinds, o.masksSecret), true
 }
 
 // standsAlone says s[a:b] is the known value itself, not a piece of a
@@ -499,7 +553,7 @@ func standsAlone(kind, s string, a, b int) bool {
 const sentEntries = 1 << 17 // a text's model finds and its known values are two
 
 // Distinct keys for model matches, known matches and the origins of
-// masked names. Only the first two ever supply spans.
+// masked names. Only the first two supply spans to ordinary matching.
 const (
 	sentModel byte = iota + 1
 	sentKnown
