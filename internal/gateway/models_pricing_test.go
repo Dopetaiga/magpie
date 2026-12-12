@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -63,27 +64,38 @@ func TestModelsListPricing(t *testing.T) {
 		json.Unmarshal(m["id"], &id)
 		byID[id] = m
 	}
+	checkPricing := func(name string, raw json.RawMessage, want map[string]string) {
+		t.Helper()
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Errorf("%s pricing %s: %v", name, raw, err)
+		} else if !maps.Equal(got, want) {
+			t.Errorf("%s pricing = %v, want %v", name, got, want)
+		}
+	}
 	// #9619: the hour's own price, even when it differs from twice the input.
-	const want = `{"completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375","input_cache_write_1h":"0.000007","prompt":"0.000003"}`
+	want := map[string]string{
+		"prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003",
+		"input_cache_write": "0.00000375", "input_cache_write_1h": "0.000007",
+	}
 	priced, ok := byID["a/claude-sonnet-4-5"]
 	if !ok {
 		t.Fatalf("a/claude-sonnet-4-5 isn't listed: %v", byID)
 	}
-	if got := string(priced["pricing"]); got != want {
-		t.Errorf("a/claude-sonnet-4-5's pricing is %s, want %s", got, want)
-	}
+	checkPricing("a/claude-sonnet-4-5", priced["pricing"], want)
 	if _, ok := priced["magpie_price"]; ok {
 		t.Error("magpie_price told to a list that didn't ask for it")
 	}
 	// The catalog supplies the missing hourly rate for Claude alone.
-	for id, price := range map[string]string{
-		"a/claude-opus-5-5": `{"completion":"0.00002","input_cache_read":"0.0000002","input_cache_write":"0.000005","input_cache_write_1h":"0.000008","prompt":"0.000004"}`,
-		"a/other-9":         `{"completion":"0.000015","input_cache_write":"0.00000375","prompt":"0.000003"}`,
-		"a/free-9":          `{"completion":"0","prompt":"0"}`,
+	for id, price := range map[string]map[string]string{
+		"a/claude-opus-5-5": {
+			"prompt": "0.000004", "completion": "0.00002", "input_cache_read": "0.0000002",
+			"input_cache_write": "0.000005", "input_cache_write_1h": "0.000008",
+		},
+		"a/other-9": {"prompt": "0.000003", "completion": "0.000015", "input_cache_write": "0.00000375"},
+		"a/free-9":  {"prompt": "0", "completion": "0"},
 	} {
-		if got := string(byID[id]["pricing"]); got != price {
-			t.Errorf("%s pricing = %s, want %s", id, got, price)
-		}
+		checkPricing(id, byID[id]["pricing"], price)
 	}
 	unpriced, ok := byID["a/mystery-9"]
 	if !ok {
@@ -96,9 +108,7 @@ func TestModelsListPricing(t *testing.T) {
 	// the model asked for alone says the same
 	var one map[string]json.RawMessage
 	json.Unmarshal(get("/v1/models/a/claude-sonnet-4-5", here), &one)
-	if got := string(one["pricing"]); got != want {
-		t.Errorf("GET /v1/models/a/claude-sonnet-4-5's pricing is %s, want %s", got, want)
-	}
+	checkPricing("GET /v1/models/a/claude-sonnet-4-5", one["pricing"], want)
 	one = nil
 	json.Unmarshal(get("/v1/models/a/mystery-9", here), &one)
 	if len(one) == 0 {
@@ -129,15 +139,17 @@ func TestModelsListPricing(t *testing.T) {
 func TestOpenRouterPricingCacheWrites(t *testing.T) {
 	for _, tc := range []struct {
 		price catalog.Price
-		want  string
+		want  map[string]string
 	}{
-		{catalog.Price{CacheWrite1h: 7}, `{"completion":"0","input_cache_write_1h":"0.000007","prompt":"0"}`},
-		{catalog.Price{CacheWrite: 2, CacheWrite1h: -1}, `{"completion":"0","input_cache_write":"0.000002","prompt":"0"}`},
-		{catalog.Price{Input: 3, Tiers: []catalog.Tier{{Above: 200000, CacheWrite1h: 7}}}, `{"completion":"0","prompt":"0.000003"}`},
+		{catalog.Price{CacheWrite1h: 7},
+			map[string]string{"prompt": "0", "completion": "0", "input_cache_write_1h": "0.000007"}},
+		{catalog.Price{CacheWrite: 2, CacheWrite1h: -1},
+			map[string]string{"prompt": "0", "completion": "0", "input_cache_write": "0.000002"}},
+		{catalog.Price{Input: 3, Tiers: []catalog.Tier{{Above: 200000, CacheWrite1h: 7}}},
+			map[string]string{"prompt": "0.000003", "completion": "0"}},
 	} {
-		got, _ := json.Marshal(catalog.OpenRouterPricing(tc.price))
-		if string(got) != tc.want {
-			t.Errorf("OpenRouterPricing(%+v) = %s, want %s", tc.price, got, tc.want)
+		if got := catalog.OpenRouterPricing(tc.price); !maps.Equal(got, tc.want) {
+			t.Errorf("OpenRouterPricing(%+v) = %v, want %v", tc.price, got, tc.want)
 		}
 	}
 }
@@ -152,8 +164,7 @@ func TestPerToken(t *testing.T) {
 		}
 	}
 	// a user's free price is known: both parts there, at 0
-	got, _ := json.Marshal(catalog.OpenRouterPricing(catalog.Price{}))
-	if string(got) != `{"completion":"0","prompt":"0"}` {
-		t.Errorf("a free model's pricing: %s", got)
+	if got := catalog.OpenRouterPricing(catalog.Price{}); !maps.Equal(got, map[string]string{"prompt": "0", "completion": "0"}) {
+		t.Errorf("a free model's pricing: %v", got)
 	}
 }
