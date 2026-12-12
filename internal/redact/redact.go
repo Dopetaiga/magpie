@@ -1333,7 +1333,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		}
 	}
 	found = append(found, ruleSpans(s, o)...)
-	var knownSecrets map[[2]int]string
+	var history nameHistory
 	// after the rules', so where a rule finds the same value it keeps the
 	// kind it has always had
 	if o.sent {
@@ -1342,9 +1342,11 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
 		learnLate(raw, now, kept, o)
 		found = append(found, kept...)
-		known, secrets := replayKnown(s, o)
+		known := sentSpans(sentKnown, s, o, func() []span {
+			history.fresh = true
+			return knownSpans(s, o)
+		})
 		found = append(found, known...)
-		knownSecrets = secrets
 	} else {
 		found = append(found, modelSpans(raw, o)...) // the model was asked about raw
 		found = append(found, knownSpans(s, o)...)
@@ -1356,7 +1358,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
-	return applyWithKnown(raw, found, put, o, knownSecrets)
+	return applyWithKnown(raw, found, put, o, &history)
 }
 
 // ruleSpans are what the rules, magpie's and the user's own, find in s,
@@ -2004,7 +2006,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	return applyWithKnown(s, found, put, o, nil)
 }
 
-func applyWithKnown(s string, found []span, put func(kind, v string) string, o Options, knownSecrets map[[2]int]string) (string, int) {
+func applyWithKnown(s string, found []span, put func(kind, v string) string, o Options, history *nameHistory) (string, int) {
 	if len(found) == 0 {
 		return s, 0
 	}
@@ -2046,7 +2048,7 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 	nextBy := "" // the finder of the value that ends at next
 	warnEnd := 0 // the end of the value warned of before
 	warnBy := "" // the finder of that value
-	for _, f := range found {
+	for i, f := range found {
 		start := f.start
 		act := o.Actions[f.kind]
 		if act != Warn && act != Block {
@@ -2109,27 +2111,28 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 		if o.escaped {
 			value = unescapedValue(v)
 		}
-		origin := knownSecrets[[2]int{start, f.end}]
+		login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown)
+		var prefix string
+		var confirmed bool
+		if login {
+			prefix = s[start:f.start]
+			if o.escaped && prefix != "" {
+				prefix = unescapedValue(prefix)
+			}
+			if history != nil {
+				var protect bool
+				protect, confirmed = history.origin(s, o, found[i:], f.start, prefix, value)
+				login = !protect
+			}
+		}
 		// Remember only a confirmed secret, never a guess about an old
 		// memo or a suffix that wasn't itself the known value.
-		if o.sent && f.kind == "USERNAME" && (f.by == ByYours || origin == sentCustom && start == f.start) {
+		if o.sent && f.kind == "USERNAME" && (confirmed || f.by == ByYours && start == f.start) {
 			h.Placeholder = userStandIn(value, true)
 		} else {
 			h.Placeholder = put(f.kind, value)
 		}
-		if o.signed != nil {
-			prefix := s[start:f.start]
-			if o.escaped && prefix != "" {
-				prefix = unescapedValue(prefix)
-			}
-			// A home rule wins a tie with a known match. Either can be
-			// a value a user's secret rule masked before.
-			login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown)
-			if login && o.Secrets && (origin != "" || knownCustomName(prefix, value)) {
-				login = false
-			}
-			o.signed.add(value, h.Placeholder, login, prefix)
-		}
+		o.signed.add(value, h.Placeholder, login, prefix)
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {

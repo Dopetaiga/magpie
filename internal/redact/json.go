@@ -1724,7 +1724,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		// masked in another conversation (13800138000 is in many), and
 		// masked, its text would no longer match its signature
 		ko := Options{Secrets: o.Secrets, Route: o.Route}
-		known, _ := replayKnown(t, ko)
+		known := sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) })
 		t, n := apply(t, known, o.put(), o)
 		total += n
 		return t
@@ -1771,6 +1771,9 @@ type signedNames struct {
 // the space doesn't end the name. A login line can look like an
 // assignment in code. Ask the same rules that took the name originally.
 func (n *signedNames) matches(s string, a, b int) bool {
+	if b < len(s) && s[b] == '@' && !notPackagePin(s, a, b) {
+		return false
+	}
 	slash := func(c byte) bool { return c == '/' || c == '\\' }
 	dir := a > 0 && slash(s[a-1])
 	if dir && b < len(s) && slash(s[b]) {
@@ -1795,12 +1798,21 @@ func (n *signedNames) matches(s string, a, b int) bool {
 }
 
 func signedLogins(s string) []span {
-	if !strings.ContainsAny(s, `/\=:`) && !strings.Contains(s, "：") && !strings.Contains(s, "User") {
+	if !strings.ContainsAny(s, `/\=:@`) && !strings.Contains(s, "：") && !strings.Contains(s, "User") {
 		return nil
 	}
 	var logins []span
 	lower := lowerASCII(s)
 	for _, r := range moreRules {
+		if g := slices.Index(r.groups, "USERNAME"); g >= 0 && containsAny(s, r.markers) {
+			for _, m := range r.matches(s, lower) {
+				a, b := m[2*g+2], m[2*g+3]
+				if a >= 0 && r.takes(s, a, b, r.groupOK[g]) {
+					logins = append(logins, span{start: a, end: b, kind: r.groups[g]})
+				}
+			}
+			continue
+		}
 		if r.kind != "USERNAME" || !containsAny(lower, r.fold) {
 			continue
 		}

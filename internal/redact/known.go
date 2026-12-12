@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"hash"
 	"math"
 	"slices"
@@ -106,8 +107,8 @@ func noteCustomName(p, v string) {
 	}
 }
 
-// A word can take the start of a name. Either the original name or
-// the suffix that actually went to the vendor can be a known secret.
+// Check the suffix by itself with an empty prefix, or the original
+// name with the part that a masked word took from the start.
 func knownCustomName(prefix, v string) bool {
 	if len(prefix)+len(v) < minKnown {
 		return false
@@ -117,17 +118,13 @@ func knownCustomName(prefix, v string) bool {
 	if len(customNames) == 0 {
 		return false
 	}
-	custom := func(s string) bool {
-		if len(s) >= minKnown {
-			for _, k := range known[s[:minKnown]] {
-				if k.v == s {
-					return customNames[k.p]
-				}
-			}
+	s := prefix + v
+	for _, k := range known[s[:minKnown]] {
+		if k.v == s {
+			return customNames[k.p]
 		}
-		return false
 	}
-	return custom(v) || prefix != "" && custom(prefix+v)
+	return false
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
@@ -282,67 +279,104 @@ func knownSpans(s string, o Options) []span {
 			best = &known[s[i:i+minKnown]][j]
 		}
 		if best != nil && i+len(best.v) > end {
-			by := ByKnown
-			if o.sent && o.Secrets && best.kind == "USERNAME" && customNames[best.p] {
-				by = sentCustom
-			}
-			out = append(out, span{i, i + len(best.v), best.kind, by, 0, false})
+			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false})
 			end = i + len(best.v)
 		}
 	}
 	return out
 }
 
-// A known USERNAME can be a login or a user's secret. The turn that
-// taught it may be gone after a restart. knownSpans reads the origin
-// with mu held. The memo uses its existing finder slot for that origin.
-const (
-	sentLogin  = "login"
-	sentCustom = "key"
-)
+// A name may have no known span (user = alice, or just the suffix
+// after a masked word), or one from before a secret rule took it.
+// Remember only the origin of a substitution, never a span to apply.
+// Hash each text at most once here, however many names it has.
+type nameHistory struct {
+	text                    sentKey
+	fresh, checked, hasRule bool
+}
 
-// replayKnown puts ByKnown back before filtering, sorting or reporting
-// a hit. A rule can win a tie with a known span, so keep the secret's
-// original bounds until apply knows what actually went out.
-func replayKnown(s string, o Options) ([]span, map[[2]int]string) {
-	var checked, hasRule bool
-	usernameRule := func() bool {
-		if !checked && o.Secrets && len(o.Rules) != 0 {
-			checked = true
-			hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
-		}
-		return hasRule
+// protect lets the substitution repeat inside a word in signed text.
+// Only a confirmed secret can teach another turn to do the same.
+func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix, value string) (protect, confirmed bool) {
+	if !o.sent || !o.Personal || !o.Secrets || len(prefix)+len(value) < minKnown || o.signed == nil && len(o.Rules) == 0 {
+		return false, false
 	}
-	found := sentSpans(sentKnown, s, o, func() []span {
-		sp := knownSpans(s, o)
-		// Only a rule with the same kind makes a login ambiguous.
-		for i, f := range sp {
-			if f.kind == "USERNAME" && f.by == ByKnown && usernameRule() {
-				sp[i].by = sentLogin
-			}
-		}
-		return sp
-	})
-	var secrets map[[2]int]string
-	for i, f := range found {
-		if f.by == sentLogin || f.by == sentCustom {
-			found[i].by = ByKnown
-		}
-		if !o.Secrets || f.kind != "USERNAME" {
-			continue
-		}
-		// An older memo didn't say which. Keep the old substitution
-		// if a working secret rule of that name could have made it.
-		legacy := f.by == ByKnown && o.signed != nil && usernameRule()
-		if f.by != sentCustom && !legacy {
-			continue
-		}
-		if secrets == nil {
-			secrets = make(map[[2]int]string)
-		}
-		secrets[[2]int{f.start, f.end}] = f.by
+	// A home rule can win a tie with a known secret. Keep the ordinary
+	// winner and its hit, but let its stand-in protect the secret too.
+	known := knownKindAt(found)
+	if _, personal := kindCats[known]; known != "" && !personal && o.Actions[known] != Warn {
+		return true, false
 	}
-	return found, secrets
+	complete := knownCustomName("", value)
+	clipped := prefix != "" && !complete && knownCustomName(prefix, value)
+	if !h.checked {
+		h.hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
+		if h.hasRule {
+			h.text = sentHash(sentNamesMasked, s, o)
+		}
+		h.checked = true
+	}
+	if !h.hasRule {
+		return complete || clipped, complete
+	}
+	// As for sentKnown, editing the rule doesn't change a known value.
+	// The keyed text binds Route, Secrets, Personal and Kinds. Include both
+	// starts so a cropped value never vouches for another substitution.
+	var b [16 + 3*8 + 1]byte
+	copy(b[:], h.text[:])
+	binary.LittleEndian.PutUint64(b[16:], uint64(found[0].start))
+	binary.LittleEndian.PutUint64(b[24:], uint64(cut))
+	binary.LittleEndian.PutUint64(b[32:], uint64(found[0].end))
+	recorded := func(origin byte, record bool) bool {
+		b[len(b)-1] = origin
+		k := sha256.Sum256(b[:])
+		return nameRecorded(sentKey(k[:16]), record)
+	}
+	if recorded('s', complete) {
+		return true, true
+	}
+	if prefix != "" && recorded('c', clipped) {
+		// Only the longer value is a secret. Don't teach its tail.
+		return true, false
+	}
+	if known == "USERNAME" && !recorded('u', h.fresh) {
+		// An older memo didn't distinguish a login from a secret.
+		// Keep its old substitution without learning a new origin.
+		return true, false
+	}
+	return false, false
+}
+
+// found starts with the winning span, before pastUsers shortened it.
+func knownKindAt(found []span) string {
+	first := found[0]
+	for _, f := range found {
+		if f.start != first.start || f.end != first.end {
+			break
+		}
+		if f.by == ByKnown {
+			return f.kind
+		}
+	}
+	return ""
+}
+
+// Each confirmed origin uses one key with no places in the existing
+// memo, aged out like any other text. A later secret wins over a login.
+func nameRecorded(k sentKey, record bool) bool {
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	if _, ok := sentMemo.cur.get(k); ok {
+		return true
+	}
+	if _, ok := sentMemo.old.get(k); ok {
+		sentAdd(k, nil)
+		return true
+	}
+	if record && sentAdd(k, nil) {
+		sentChanged(k)
+	}
+	return record
 }
 
 // standsAlone says s[a:b] is the known value itself, not a piece of a
@@ -422,11 +456,12 @@ func standsAlone(kind, s string, a, b int) bool {
 // model itself) is another text.
 const sentEntries = 1 << 17 // a text's model finds and its known values are two
 
-// What sentSpans remembers of a text: the model's finds in it, or the
-// known values in it.
+// Distinct keys for model matches, known matches and the origins of
+// masked names. Only the first two ever supply spans.
 const (
 	sentModel byte = iota + 1
 	sentKnown
+	sentNamesMasked
 )
 
 var sentMemo struct {
@@ -621,22 +656,7 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 		// finds now, wherever it goes
 		return find()
 	}
-	curKey := key()
-	ph, _ := sentHMACPool.Get().(*pooledHMAC)
-	if ph == nil || !bytes.Equal(ph.key, curKey) {
-		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
-	} else {
-		ph.h.Reset()
-	}
-	var hdr [256]byte
-	ph.h.Write(appendSentHeader(hdr[:0], what, o))
-	if len(s) > 0 {
-		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
-	}
-	var k [32]byte
-	ph.h.Sum(k[:0])
-	sentHMACPool.Put(ph)
-	sk := sentKey(k[:16])
+	sk := sentHash(what, s, o)
 	sentMemo.Lock()
 	loadSent()
 	pl, ok := sentMemo.cur.get(sk)
@@ -660,6 +680,25 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 	}
 	sentMemo.Unlock()
 	return sp
+}
+
+func sentHash(what byte, s string, o Options) sentKey {
+	curKey := key()
+	ph, _ := sentHMACPool.Get().(*pooledHMAC)
+	if ph == nil || !bytes.Equal(ph.key, curKey) {
+		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
+	} else {
+		ph.h.Reset()
+	}
+	var hdr [256]byte
+	ph.h.Write(appendSentHeader(hdr[:0], what, o))
+	if len(s) > 0 {
+		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
+	}
+	var k [32]byte
+	ph.h.Sum(k[:0])
+	sentHMACPool.Put(ph)
+	return sentKey(k[:16])
 }
 
 // sentAdd is called with sentMemo held. Two generations, as scrubMemo

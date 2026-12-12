@@ -113,6 +113,19 @@ func TestSignedUserNameKnownFromSecretRule(t *testing.T) {
 	checkSignedHistory(t, o, use, strings.Replace(use, "developer", standInOf("developer"), 2))
 }
 
+func TestSignedUserNameInPrompt(t *testing.T) {
+	o := Options{Personal: true, Kinds: map[string]bool{"userhost": true}}
+	const request = `{"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":[{"type":"thinking","thinking":"%s","signature":"Eqk1"}]}]}`
+	for _, label := range []string{"PS1 = ", "Shell prompt = "} {
+		prompt := label + "alice@box17:~$"
+		masked := label + standInOf("alice") + "@" + tag("HOSTNAME", "box17") + ":~$"
+		checkSigned(t, o, fmt.Sprintf(request, prompt, prompt), fmt.Sprintf(request, masked, masked))
+		for _, code := range []string{"x = alice", "alice@4.0.0:", label + "alice@4.0.0:~$"} {
+			checkSigned(t, o, fmt.Sprintf(request, prompt, code), fmt.Sprintf(request, masked, code))
+		}
+	}
+}
+
 func TestSignedUserNameWithSecretsOff(t *testing.T) {
 	Forget()
 	defer Forget()
@@ -125,6 +138,223 @@ func TestSignedUserNameWithSecretsOff(t *testing.T) {
 	for _, plain := range []string{"plain developer", "/home/developer/src"} {
 		body := `{"messages":[{"role":"user","content":"` + plain + `"},{"role":"assistant","content":[{"type":"thinking","thinking":"developer self.developer developer_dir","signature":"Eqk1"}]}]}`
 		checkSignedHistory(t, o, body, strings.Replace(body, "developer", f, 2))
+	}
+}
+
+func signedMemoDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	mu.Lock()
+	oldKey, oldPath := keyOf, keyPath
+	mu.Unlock()
+	t.Cleanup(func() {
+		FlushSent()
+		SetSentPath("")
+		Forget()
+		mu.Lock()
+		keyOf, keyPath = oldKey, oldPath
+		mu.Unlock()
+	})
+	restartRedact(t, dir)
+	return dir
+}
+
+// The known matcher can have passed over a login (or just its suffix)
+// or remembered it before a custom rule masked it as a secret.
+func TestSignedUserNameMissingOrigin(t *testing.T) {
+	const value = "v7QkAb12"
+	const ref = `{"messages":[{"role":"user","content":"ref=v7QkAb12"}]}`
+	const home = `{"messages":[{"role":"user","content":"/home/v7QkAb12/src"}]}`
+	const plain = `{"messages":[{"role":"user","content":"plain v7QkAb12"}]}`
+	const request = `{"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=%s_suffix","signature":"Eqk1"}]}]}`
+	for _, text := range []string{"/home/bv7QkAb12/src", "user = v7QkAb12", "/home/v7QkAb12 (owner)", "plain v7QkAb12"} {
+		for _, secret := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/secret=%t", text, secret), func(t *testing.T) {
+				dir := signedMemoDir(t)
+				o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true, "userhost": true}, Route: "demo-anthropic",
+					Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+				f := standInOf(value)
+				if !secret || text == "plain "+value {
+					checkSignedHistory(t, o, home, strings.ReplaceAll(home, value, f))
+				}
+				if text == "plain "+value {
+					checkSignedHistory(t, o, plain, strings.ReplaceAll(plain, value, f))
+				}
+				signed := value
+				if secret {
+					checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, value, f))
+					signed = f
+				}
+				masked := strings.Replace(text, value, f, 1)
+				if strings.HasPrefix(text, "/home/b") {
+					o.Words = []string{"/home/b"}
+					masked = strings.Replace(masked, "/home/b", tag("TERM", "/home/b"), 1)
+				}
+				body := fmt.Sprintf(request, text, value)
+				want := fmt.Sprintf(request, masked, signed)
+				checkSignedHistory(t, o, body, want)
+				restartRedact(t, dir)
+				checkSignedHistory(t, o, body, want)
+				if knownCustomName("", value) != secret {
+					t.Error("replay lost the origin of the complete value")
+				}
+				if secret && strings.HasPrefix(text, "/home/b") {
+					next := fmt.Sprintf(request, "next "+value, value)
+					checkSignedHistory(t, o, next, strings.ReplaceAll(next, value, f))
+				}
+			})
+		}
+	}
+}
+
+func TestSignedUserNameClippedRule(t *testing.T) {
+	Forget()
+	defer Forget()
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Words: []string{"ref=b"},
+		Rules: []Rule{{Kind: "username", Regex: `ref=(bdeveloper)`}}}
+	const ref = `{"messages":[{"role":"user","content":"ref=bdeveloper"}]}`
+	f := standInOf("developer")
+	checkSignedHistory(t, o, ref, strings.Replace(ref, "ref=bdeveloper", tag("TERM", "ref=b")+f, 1))
+	// Only bdeveloper matched the secret rule. Don't teach its tail.
+	const body = `{"messages":[{"role":"user","content":"/home/developer/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"self.developer","signature":"Eqk1"}]}]}`
+	checkSignedHistory(t, o, body, strings.Replace(body, "developer", f, 1))
+}
+
+func TestSignedUserNameMixedOrigins(t *testing.T) {
+	dir := signedMemoDir(t)
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"userhost": true}, Route: "demo",
+		Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+	const ref = `{"messages":[{"role":"user","content":"ref=v7QkAb12"}]}`
+	const body = `{"messages":[{"role":"user","content":"user = v7QkAb12\nuser = developer"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=v7QkAb12_suffix self.developer","signature":"Eqk1"}]}]}`
+	f := standInOf("v7QkAb12")
+	plain := strings.Replace(body, "developer", standInOf("developer"), 1)
+	login := strings.Replace(plain, "v7QkAb12", f, 1)
+	want := strings.ReplaceAll(plain, "v7QkAb12", f)
+	checkSignedHistory(t, o, body, login)
+	// The original and both transformed strings can all have memo
+	// entries. An ordinary Secrets-only text can supply one of them.
+	Mask("ref="+f+"_suffix self."+standInOf("developer"), Options{Secrets: true, Route: o.Route})
+	checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, "v7QkAb12", f))
+	checkSignedHistory(t, o, body, want)
+	restartRedact(t, dir)
+	other := o
+	other.Route = "other"
+	checkSignedHistory(t, other, body, login)
+	other = o
+	other.Kinds = map[string]bool{"userhost": true, "home": true}
+	checkSignedHistory(t, other, body, login)
+	off := o
+	off.Secrets = false
+	checkSignedHistory(t, off, body, login)
+	// The memo covers the enabled kinds. It doesn't bind a known value
+	// to the spelling of the rule which first masked it.
+	other = o
+	for _, rules := range [][]Rule{nil, {{Kind: "other", Regex: "ref=(.+)"}}, {{Kind: "username", Regex: "("}}} {
+		other.Rules = rules
+		checkSignedHistory(t, other, body, login)
+	}
+	other.Rules = []Rule{{Kind: "USERNAME", Regex: "token=(.+)"}}
+	checkSignedHistory(t, other, body, want)
+	other.Rules = nil
+	checkSignedHistory(t, other, body, want) // still known in this process
+	restartRedact(t, dir)
+	checkSignedHistory(t, o, body, want)
+	Forget()
+	checkSignedHistory(t, o, body, login)
+}
+
+// Every new text here has one sentKnown entry. Only a confirmed secret
+// or a fresh known login under a working rule needs an extra key.
+func TestSignedUserNameOriginCost(t *testing.T) {
+	Forget()
+	defer Forget()
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"userhost": true},
+		Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+	size := func() int {
+		sentMemo.Lock()
+		defer sentMemo.Unlock()
+		return len(sentMemo.cur.texts)
+	}
+	check := func(text string, entries int) {
+		t.Helper()
+		before := size()
+		Mask(text, o)
+		if n := size() - before; n != entries {
+			t.Errorf("%s added %d entries, want %d", text, n, entries)
+		}
+	}
+	check("user = developer", 1)
+	check("plain developer", 2)
+	check("plain developer", 0)
+	check("ref=v7QkAb12", 1)
+	check("user = v7QkAb12", 2)
+	check("user = v7QkAb12", 0)
+	o.Actions = map[string]string{"USERNAME": Warn}
+	check("warn developer", 1)
+	o.Actions = nil
+	o.Secrets = false
+	check("off developer", 1)
+	o.Secrets = true
+	o.Rules = []Rule{{Kind: "username", Regex: "("}}
+	check("invalid developer", 1)
+	o.Rules = nil
+	check("ordinary developer", 1)
+
+	// One clipped range can acquire three distinct origins in turn.
+	Forget()
+	o.Words = []string{"plain b"}
+	o.Rules = []Rule{{Kind: "username", Regex: `ref=(b?v7QkAb12)`}}
+	check("user = bv7QkAb12", 1)
+	check("plain bv7QkAb12", 2) // fresh known login
+	check("ref=bv7QkAb12", 1)
+	check("plain bv7QkAb12", 1) // whole name is a secret
+	check("ref=v7QkAb12", 1)
+	check("plain bv7QkAb12", 1) // suffix itself is a secret
+	check("plain bv7QkAb12", 0)
+}
+
+func TestSignedUserNameOriginEviction(t *testing.T) {
+	dir := signedMemoDir(t)
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo",
+		Rules: []Rule{{Kind: "username", Regex: `ref=(bv7QkAb12)`}}, Words: []string{"/home/b"}}
+	const body = `{"messages":[{"role":"user","content":"/home/bv7QkAb12/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=v7QkAb12_suffix","signature":"Eqk1"}]}]}`
+	f := standInOf("v7QkAb12")
+	plain := strings.Replace(body, "/home/bv7QkAb12", tag("TERM", "/home/b")+f, 1)
+	Mask("ref=bv7QkAb12", o)
+	checkSignedHistory(t, o, body, strings.Replace(plain, "v7QkAb12", f, 1))
+	restartRedact(t, dir)
+	checkSignedHistory(t, o, body, strings.Replace(plain, "v7QkAb12", f, 1))
+	if knownCustomName("", "v7QkAb12") {
+		t.Fatal("learned a fragment as a secret")
+	}
+	// Let both generations turn over. No separate index holds the proof.
+	sentMemo.Lock()
+	for i := range 2 * sentEntries {
+		sentAdd(sentKeyOf(i), nil)
+	}
+	sentMemo.Unlock()
+	checkSignedHistory(t, o, body, plain)
+}
+
+func TestSignedUserNameKnownFromTool(t *testing.T) {
+	dir := signedMemoDir(t)
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
+	const tool = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"login","input":{"api_key":"buildbot"}}]}]}`
+	const body = `{"messages":[{"role":"user","content":"/home/buildbot/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=buildbot_suffix","signature":"Eqk1"}]}]}`
+	checkSignedHistory(t, o, tool, strings.ReplaceAll(tool, "buildbot", tag("SECRET", "buildbot")))
+	for i := 0; i < 2; i++ {
+		var hits []Hit
+		o.Seen = func(h Hit) { hits = append(hits, h) }
+		checkSignedHistory(t, o, body, strings.ReplaceAll(body, "buildbot", standInOf("buildbot")))
+		if len(hits) != 1 || hits[0].By != ByRule || hits[0].Kind != "USERNAME" {
+			t.Errorf("home no longer won the tie: %+v", hits)
+		}
+		if knownCustomName("", "buildbot") {
+			t.Fatal("tool secret learned as a custom rule")
+		}
+		if i == 0 {
+			restartRedact(t, dir)
+		}
 	}
 }
 
@@ -146,19 +376,7 @@ func TestSignedUserNameAfterRestart(t *testing.T) {
 		{"legacy without rule", "", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			mu.Lock()
-			oldKey, oldPath := keyOf, keyPath
-			mu.Unlock()
-			t.Cleanup(func() {
-				FlushSent()
-				SetSentPath("")
-				Forget()
-				mu.Lock()
-				keyOf, keyPath = oldKey, oldPath
-				mu.Unlock()
-			})
-			restartRedact(t, dir)
+			dir := signedMemoDir(t)
 			o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo-anthropic",
 				Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
 			f := standInOf(value)
@@ -176,6 +394,13 @@ func TestSignedUserNameAfterRestart(t *testing.T) {
 				})
 			}
 			restartRedact(t, dir)
+			known := sentSpans(sentKnown, plain, o, func() []span {
+				t.Fatal("lost the original known match")
+				return nil
+			})
+			if len(known) != 1 || known[0].by != ByKnown || known[0].score != 0 {
+				t.Fatalf("changed the known match: %+v", known)
+			}
 			var hits []Hit
 			o.Seen = func(h Hit) { hits = append(hits, h) }
 			checkSignedHistory(t, o, body, want)
@@ -227,17 +452,17 @@ func TestSignedUserNameCollision(t *testing.T) {
 	}
 }
 
-// The signed pass normally looks up only secrets. Even a memo with
-// a login there must not expose an internal finder in a warning.
+// The signed pass looks up only secrets. Its warnings still name
+// the finder of a known value.
 func TestSignedKnownFinder(t *testing.T) {
 	Forget()
 	defer Forget()
 	var hits []Hit
-	o := Options{Secrets: true, Actions: map[string]string{"USERNAME": Warn},
+	o := Options{Secrets: true, Actions: map[string]string{"SECRET": Warn},
 		Seen: func(h Hit) { hits = append(hits, h) }}
 	const text = "developer"
 	sentSpans(sentKnown, text, o, func() []span {
-		return []span{{start: 0, end: len(text), kind: "USERNAME", by: sentCustom}}
+		return []span{{start: 0, end: len(text), kind: "SECRET", by: ByKnown}}
 	})
 	const body = `{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"developer","signature":"Eqk1"}]}]}`
 	checkSignedHistory(t, o, body, body)
