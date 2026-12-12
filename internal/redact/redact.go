@@ -2033,6 +2033,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	warnEnd := 0 // the end of the value warned of before
 	warnBy := "" // the finder of that value
 	for _, f := range found {
+		start := f.start
 		act := o.Actions[f.kind]
 		if act != Warn && act != Block {
 			act = ""
@@ -2095,7 +2096,19 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			value = unescapedValue(v)
 		}
 		h.Placeholder = put(f.kind, value)
-		o.signed.add(value, h.Placeholder, f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown))
+		if o.sent && f.kind == "USERNAME" && f.by == ByYours {
+			noteCustomName(h.Placeholder, value)
+		}
+		if o.signed != nil {
+			prefix := s[start:f.start]
+			if o.escaped && prefix != "" {
+				prefix = unescapedValue(prefix)
+			}
+			// A home rule wins a tie with a known match. Either can be
+			// a value a user's secret rule masked before.
+			login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown) && !knownCustomName(prefix+value)
+			o.signed.add(value, h.Placeholder, login, prefix)
+		}
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {

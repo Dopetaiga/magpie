@@ -1673,7 +1673,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
 			p := put("SECRET", s)
-			o.signed.add(s, p, false)
+			o.signed.add(s, p, false, "")
 			total++
 			return p
 		}
@@ -1736,10 +1736,13 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 // A name can also be a secret, even one the user called USERNAME.
 // Keep the first substitution, and the first unrestricted one for
 // places where the name doesn't fit.
-type signedValues map[string]struct{ name, other string }
+type signedValues map[string]struct {
+	name, other string
+	prefixes    []string // the part of a name already masked by an overlapping word or rule
+}
 
-func (v signedValues) add(value, placeholder string, name bool) {
-	if v == nil {
+func (v signedValues) add(value, placeholder string, name bool, prefix string) {
+	if v == nil || value == "" {
 		return
 	}
 	p := v[value]
@@ -1748,6 +1751,9 @@ func (v signedValues) add(value, placeholder string, name bool) {
 	}
 	if name {
 		p.name = placeholder
+		if !slices.Contains(p.prefixes, prefix) {
+			p.prefixes = append(p.prefixes, prefix)
+		}
 	} else {
 		p.other = placeholder
 	}
@@ -1756,12 +1762,13 @@ func (v signedValues) add(value, placeholder string, name bool) {
 
 type signedNames struct {
 	checked bool
-	homes   []span
+	logins  []span
 }
 
 // A home folder gives the name's exact bounds. In C:\Users\w (home)
 // the parentheses don't make w a function, and in C:\Users\w Smith\src
-// the space doesn't end the name. Only a name masked elsewhere can match.
+// the space doesn't end the name. A login line can look like an
+// assignment in code. Ask the same rules that took the name originally.
 func (n *signedNames) matches(s string, a, b int) bool {
 	slash := func(c byte) bool { return c == '/' || c == '\\' }
 	dir := a > 0 && slash(s[a-1])
@@ -1769,39 +1776,40 @@ func (n *signedNames) matches(s string, a, b int) bool {
 		return true
 	}
 	alone := nameAlone(s, a, b) && wholeWord(s, a, b)
-	if !alone && !dir {
+	if !alone && !dir && !strings.HasSuffix(strings.TrimRight(s[:a], " \t"), "=") {
 		return false
 	}
 	if !n.checked {
-		n.homes, n.checked = signedHomes(s), true
+		n.logins, n.checked = signedLogins(s), true
 	}
-	for len(n.homes) > 0 && n.homes[0].end <= a {
-		n.homes = n.homes[1:]
+	i, _ := slices.BinarySearchFunc(n.logins, a, func(f span, pos int) int { return f.start - pos })
+	if i > 0 && n.logins[i-1].end > a {
+		return false
 	}
-	if len(n.homes) > 0 && n.homes[0].start < b {
-		return n.homes[0].start == a && n.homes[0].end == b
+	if i < len(n.logins) && n.logins[i].start < b {
+		return n.logins[i].start == a && n.logins[i].end == b
 	}
 	return alone
 }
 
-func signedHomes(s string) []span {
-	if !strings.ContainsAny(s, `/\`) {
+func signedLogins(s string) []span {
+	if !strings.ContainsAny(s, `/\=`) {
 		return nil
 	}
-	var homes []span
+	var logins []span
 	lower := lowerASCII(s)
 	for _, r := range moreRules {
-		if r.cat != "home" {
+		if r.kind != "USERNAME" || !containsAny(lower, r.fold) {
 			continue
 		}
 		for _, m := range r.matches(s, lower) {
 			if a, b, ok := r.value(s, m); ok {
-				homes = append(homes, span{start: a, end: b})
+				logins = append(logins, span{start: a, end: b})
 			}
 		}
 	}
-	slices.SortFunc(homes, func(a, b span) int { return a.start - b.start })
-	return homes
+	slices.SortFunc(logins, func(a, b span) int { return a.start - b.start })
+	return logins
 }
 
 // replacerOf puts back what the vendor saw, the first match and at that
@@ -1844,8 +1852,17 @@ func replacerOf(seen signedValues) func(string) string {
 				end := i + size
 				p := seen[s[i:end]]
 				put := p.other
-				if p.name != "" && names.matches(s, i, end) {
-					put = p.name
+				for _, prefix := range p.prefixes {
+					// pastUsers left only a suffix to replace. Check the
+					// whole name where the earlier mask took its start.
+					a := i - len(prefix)
+					if prefix != "" && (a < 0 || a >= last || s[a:i] != prefix) {
+						continue
+					}
+					if names.matches(s, a, end) {
+						put = p.name
+						break
+					}
 				}
 				if put == "" {
 					continue

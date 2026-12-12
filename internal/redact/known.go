@@ -39,6 +39,10 @@ var (
 	// known are the values matched as known, by their first minKnown
 	// bytes; guarded by mu, as values is
 	known = map[string][]knownValue{}
+	// A secret rule named USERNAME makes the same stand-in as a real
+	// login. Keep its origin for signed text as long as values keeps the
+	// stand-in. Like values, this is in memory only and guarded by mu.
+	customNames = map[string]bool{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -81,12 +85,49 @@ func addKnown(p, v string) {
 // reindexKnown makes known again from values, after some were let go;
 // called with mu held.
 func reindexKnown() {
+	for p := range customNames {
+		if _, ok := values[p]; !ok {
+			delete(customNames, p)
+		}
+	}
 	known = map[string][]knownValue{}
 	knownBits = [1 << 14]uint64{}
 	knownGen.Add(1)
 	for p, v := range values {
 		addKnown(p, v)
 	}
+}
+
+// noteCustomName remembers only a value actually masked by a user's
+// rule. Finding it later in a home folder doesn't erase its origin.
+func noteCustomName(p, v string) {
+	if len(v) < minKnown {
+		return
+	}
+	mu.Lock()
+	if values[p] == v {
+		customNames[p] = true
+	}
+	mu.Unlock()
+}
+
+// knownCustomName checks the whole known value, even when pastUsers
+// left only a suffix to send under a different stand-in.
+func knownCustomName(v string) bool {
+	if len(v) < minKnown {
+		return false
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	if len(customNames) == 0 {
+		return false
+	}
+	for _, k := range known[v[:minKnown]] {
+		if k.v == v {
+			return customNames[k.p]
+		}
+	}
+	return false
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
