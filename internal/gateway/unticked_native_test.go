@@ -410,3 +410,68 @@ func TestUntickedCodexSubagent(t *testing.T) {
 		t.Fatalf("moved: %d %s, upstream %+v", rec.Code, rec.Body, got)
 	}
 }
+
+// Codex resumes a subagent on the lead's model. The gateway remembers
+// the spawn model even if the first request for it was refused.
+func TestUntickedCodexResume(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		spares  []string
+		allowed bool
+	}{
+		{"sign-in/refused", nil, false},
+		{"sign-in/unticked-later", nil, true},
+		{"spare/refused", []string{"spare@example.com"}, false},
+		{"spare/unticked-later", []string{"spare@example.com"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			up := codexWithPicks(t, c.spares...)
+			s := New()
+			const lead, spawn = "gpt-6-astra", "gpt-5.5"
+			pick := func(models ...string) {
+				t.Helper()
+				if err := provider.SetModels("codex", models); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rec := codexThreadAsks(s, lead, "root-1", ""); rec.Code != 200 {
+				t.Fatalf("lead: %d %s", rec.Code, rec.Body)
+			}
+			worker := func(model string) *httptest.ResponseRecorder {
+				return codexThreadAsks(s, model, "worker-1", "root-1")
+			}
+			refused := func(model string) {
+				t.Helper()
+				n, calls, rows := len(up.asked()), len(s.Recent()), len(usage.Load(time.Time{}))
+				checkUnticked(t, worker(model), "codex/"+spawn)
+				if got := up.asked(); len(got) != n {
+					t.Fatalf("sent unticked: %+v", got[n:])
+				}
+				if len(c.spares) == 0 && (len(s.Recent()) != calls || len(usage.Load(time.Time{})) != rows) {
+					t.Fatalf("direct refusal recorded: calls %+v, usage %+v", s.Recent(), usage.Load(time.Time{}))
+				}
+			}
+			if c.allowed {
+				pick(lead, spawn)
+				if rec := worker(spawn); rec.Code != 200 {
+					t.Fatalf("spawn: %d %s", rec.Code, rec.Body)
+				}
+				pick(lead)
+			} else {
+				refused(spawn)
+			}
+			refused(lead)
+			// A configured move that couldn't be made keeps the restored model.
+			if err := provider.SetCodexSubagentModel("codex/gpt-9"); err != nil {
+				t.Fatal(err)
+			}
+			refused(lead)
+			pick(lead, spawn)
+			n := len(up.asked())
+			rec := worker(lead)
+			if got := up.asked(); rec.Code != 200 || len(got) != n+1 || got[n].uri != CodexPath+"/responses" || modelOf([]byte(got[n].body)) != spawn {
+				t.Fatalf("ticked again: %d %s, upstream %+v", rec.Code, rec.Body, got)
+			}
+		})
+	}
+}

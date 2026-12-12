@@ -4959,13 +4959,18 @@ a fifth that Claude Code asked for (JackyFill on X).
   another account) check the writer, the key's accounts and any
   applicable usage cap first. As for a disabled model, the
   direct refusal writes no usage row. Routed turns still go through
-  `serve`. A user-set move takes precedence. These picks do not apply
-  to requests relayed with Codex's own OpenAI API key. The model list
+  `serve`. When Codex resumes a subagent on its lead's model,
+  [`codexResumeTo`](../../internal/gateway/codex_resume.go) restores the
+  spawn model. That model must still be ticked, even if its first
+  request was refused. A user-set move takes precedence only when it
+  takes effect. These picks do not apply to requests relayed with
+  Codex's own OpenAI API key. The model list
   still uses `CodexNativePicked` and `codexNativeOff` and keeps hidden jobs.
 - Tests: `TestUntickedModelNotServed`, `TestUntickedLeavesTheRest`,
   `TestUntickedServedOnceTicked`, `TestUntickedResolves`,
   `TestUntickedTierStandInServed`, `TestUntickedNativeConversations`,
-  `TestUntickedCodexTurns`, `TestUntickedCodexCompact`, and #3911's
+  `TestUntickedCodexTurns`, `TestUntickedCodexCompact`,
+  `TestUntickedCodexResume`, and #3911's
   `TestUncheckedModelNamedDirectlyStillServed` (a model with no box).
 
 ## Model ids without the provider

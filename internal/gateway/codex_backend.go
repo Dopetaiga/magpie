@@ -132,12 +132,12 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// follow (codexFollowTo)
 		meta := requestSessionMetadata(r.Header, body)
 		kind := requestCallKind(r.Header, meta)
-		asked := model
 		// a subagent resume_agent brought back on its lead's model goes
 		// back on the one it was spawned with (codexResumeTo)
 		if to := s.codexResumeTo(r, agentOf(r), kind, model, meta); to != "" {
 			body, model = withModel(body, to), to
 		}
+		asked := model // the restored model still needs to be ticked
 		s.codexLeads.saw(r, kind, model)
 		// a thread's title, where Settings sends it (#705) — the request
 		// still on Codex's own model, through its sign-in, when it says
@@ -388,8 +388,8 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 }
 
 // Only a direct request on the ChatGPT model asked for takes the
-// provider's picks here. A subagent put on its lead's model can end
-// up back on the name it asked for after codexResumeTo (#9249).
+// provider's picks here. A user-set move takes precedence, even when
+// it puts a resumed subagent back on the name Codex sent (#9249).
 func refuseUntickedCodex(w http.ResponseWriter, r *http.Request, asked, model string) bool {
 	if apiKey(r.Header) || asked != model || subagentPickOf(r).Moved() {
 		return false
