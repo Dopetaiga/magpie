@@ -126,6 +126,8 @@ func TestResponsesAudioSources(t *testing.T) {
 		{`"audio_url":"https://example.invalid/a.wav","input_audio":{"data":"AAAA"}`, "", ""},
 		{`"audio_url":"AAAA"`, "", ""},
 		{`"audio_url":"data:audio/wav;base64,"`, "", ""},
+		{`"audio_url":"data:audio/wav;base64,=="`, "", ""},
+		{`"audio_url":"data:audio/wav;base64, =\r\n= ","input_audio":{"data":"AAAA"}`, "", ""},
 		{`"audio_url":"data:audio/wav;base64,data:audio/wav;base64,AAAA"`, "", ""},
 		{`"audio_url":"data:audio/wav,AAAA"`, "", ""},
 		{`"audio_url":"data:audio/;base64,AAAA"`, "", ""},
@@ -143,6 +145,9 @@ func TestResponsesAudioSources(t *testing.T) {
 		{`"input_audio":{"data":"AAAA","format":42}`, "", ""},
 		{`"input_audio":{"data":123}`, "", ""},
 		{`"input_audio":{"data":""}`, "", ""},
+		{`"input_audio":{"data":"="}`, "", ""},
+		{`"input_audio":{"data":"===="}`, "", ""},
+		{`"input_audio":{"data":"\t= \n=\u00a0="}`, "", ""},
 		{`"input_audio":[]`, "", ""},
 	} {
 		part := `{"type":"input_audio",` + tc.fields + `}`

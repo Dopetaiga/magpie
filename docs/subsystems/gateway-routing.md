@@ -4363,6 +4363,7 @@ Chat's nested `input_audio.data` even when the reference is unusable.
 Null counts as absent. Nested data takes its type from `format` (WAV by
 default, `audioType`) or from its own data URL. In either field a data
 URL needs an audio type, the `;base64` marker and a nonempty payload.
+Whitespace and `=` padding alone count as empty in both fields.
 The gateway never fetches a recording. It skips empty recordings,
 non-audio types and payloads containing a colon. A payload starting
 with `//` can be an MP3. The check ignores surrounding whitespace and

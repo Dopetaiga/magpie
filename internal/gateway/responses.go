@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/claudeseal"
@@ -1527,9 +1528,11 @@ func responsesAudio(url, id, nested json.RawMessage, share jsonShare) (Part, boo
 		inline := imagePart(data)
 		data, mt = inline.Data, inline.MediaType
 	}
-	// A URL (including a second data: prefix) cannot be the recording.
 	s := strings.TrimSpace(data)
-	if s == "" || strings.Contains(s, ":") {
+	// Padding alone can't start a turn or supply a recording. Check before
+	// stdBase64, which only the full reader calls.
+	hasData := strings.ContainsFunc(s, func(r rune) bool { return r != '=' && !unicode.IsSpace(r) })
+	if !hasData || strings.Contains(s, ":") {
 		return Part{}, false
 	}
 	// A network path starts with //, but so can an MP3 in standard
