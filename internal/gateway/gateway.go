@@ -8098,6 +8098,9 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		return res, err
 	}
 	if to == provider.Anthropic {
+		if p.ExtraBody["thinking"] != nil && !s.fits(p.ID, offRefused(model), to) {
+			p = withoutDisabledDefault(p)
+		}
 		// the thinking each try sent, for a refusal to be read against
 		// (thinking_bound.go)
 		ctx = withThinkingSent(ctx)
@@ -8766,9 +8769,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		res = streamedWhole(to, res)
 	}
 	if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
-		// A refusal may name only the field (refusesSentThinkingOff).
+		// A refusal may name only the field (refusesDisabledType).
 		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
-			at.thinkingDisabled = topGet(body, "thinking").Get("type").String() == "disabled"
+			_, forced := p.ExtraBody["!thinking"]
+			at.canDropDisabled = !forced && topGet(body, "thinking").Get("type").String() == "disabled"
 		}
 	}
 	return res, nil
@@ -9243,9 +9247,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			// a model that refused thinking turned off before (below):
 			// left to the model from the start, not refused again on
 			// every request (auto mode's classifier asks on every action)
-			if nb, ok := withoutThinkingOff(body); ok {
-				body = nb
-			}
+			body = leaveThinkingToModel(body)
 		}
 		if !s.fits(p.ID, thinkingNeeded(model), proto) {
 			// a model whose upstream said thinking must be enabled (below):
@@ -9908,7 +9910,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
 			}
-		} else if nb, ok := withoutThinkingOff(body); ok && refusesSentThinkingOff(r.Context(), b) {
+		} else if nb, ok := retryWithoutThinkingOff(r.Context(), body, b); ok {
 			s.markUnfit(p.ID, offRefused(model), proto)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
@@ -11336,7 +11338,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			}
 			continue
 		}
-		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && refusesSentThinkingOff(ctx, b) {
+		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && (refusesThinkingOff(b) || refusesDisabledType(ctx, b)) {
 			// a vendor's model that always thinks (GLM-5.3, #699) refuses
 			// the thinking off a client asked for (#1636): asked again
 			// thinking at its least, as it was before, and so from then on
