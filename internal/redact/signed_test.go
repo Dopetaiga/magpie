@@ -263,8 +263,8 @@ func TestSignedUserNameMixedOrigins(t *testing.T) {
 	checkSignedHistory(t, o, body, login)
 }
 
-// Every new text here has one sentKnown entry. Only a confirmed secret
-// or a fresh known login under a working rule needs an extra key.
+// Each new ordinary text has one sentKnown entry. A confirmed secret
+// or a fresh known login under a working rule can need an extra key.
 func TestSignedUserNameOriginCost(t *testing.T) {
 	Forget()
 	defer Forget()
@@ -311,6 +311,38 @@ func TestSignedUserNameOriginCost(t *testing.T) {
 	check("ref=v7QkAb12", 1)
 	check("plain bv7QkAb12", 1) // suffix itself is a secret
 	check("plain bv7QkAb12", 0)
+
+	// An independent tool secret can add one more origin. The signed
+	// text here has already gone with exactly the same replacement.
+	body := strings.Replace(homeLogin, "/home/buildbot/src", "plain bv7QkAb12", 1)
+	body = strings.Replace(body, "buildbot", "v7QkAb12", 1)
+	MaskJSON([]byte(body), o)
+	MaskJSON([]byte(strings.Replace(toolLogin, "buildbot", "v7QkAb12", 1)), o)
+	before := size()
+	MaskJSON([]byte(body), o)
+	MaskJSON([]byte(body), o)
+	if n := size() - before; n != 1 {
+		t.Errorf("independent secret added %d entries, want one", n)
+	}
+
+	// With no custom rules, a login by itself only costs the usual
+	// sentKnown entry. Reusing the same signed text isolates that cost.
+	Forget()
+	o = Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
+	MaskJSON([]byte(homeLogin), o)
+	before = size()
+	MaskJSON([]byte(strings.Replace(homeLogin, "src", "docs", 1)), o)
+	if n := size() - before; n != 1 {
+		t.Errorf("ordinary login added %d entries, want one", n)
+	}
+	MaskJSON([]byte(toolLogin), o)
+	check("/home/buildbot/unsigned", 1)
+	MaskJSON([]byte(homeLogin), o)
+	before = size()
+	MaskJSON([]byte(strings.Replace(homeLogin, "src", "docs", 1)), o)
+	if n := size() - before; n != 1 {
+		t.Errorf("cached login with a new tool secret added %d entries, want one", n)
+	}
 }
 
 func TestSignedUserNameOriginEviction(t *testing.T) {
@@ -327,20 +359,193 @@ func TestSignedUserNameOriginEviction(t *testing.T) {
 	if custom, _ := knownName("", "v7QkAb12"); custom {
 		t.Fatal("learned a fragment as a secret")
 	}
-	// Let both generations turn over. No separate index holds the proof.
+	expireSentNames()
+	checkSignedHistory(t, o, body, plain)
+}
+
+// Let both generations turn over. No separate index holds the proof.
+func expireSentNames() {
 	sentMemo.Lock()
 	for i := range 2 * sentEntries {
 		sentAdd(sentKeyOf(i), nil)
 	}
 	sentMemo.Unlock()
-	checkSignedHistory(t, o, body, plain)
+}
+
+const (
+	toolLogin = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"login","input":{"api_key":"buildbot"}}]}]}`
+	homeLogin = `{"messages":[{"role":"user","content":"/home/buildbot/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=buildbot_suffix","signature":"Eqk1"}]}]}`
+)
+
+func TestSignedToolSecretAcrossNames(t *testing.T) {
+	for _, scenario := range []string{"host", "cut", "login"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := signedMemoDir(t)
+			o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
+			if scenario == "host" {
+				o.Kinds["userhost"] = true
+			}
+			if scenario == "cut" {
+				o.Words = []string{"/home/b"}
+			}
+			checkSignedHistory(t, o, toolLogin, strings.ReplaceAll(toolLogin, "buildbot", tag("SECRET", "buildbot")))
+			if scenario == "host" {
+				const host = `{"messages":[{"role":"user","content":"hostname: buildbot"}]}`
+				checkSignedHistory(t, o, host, strings.Replace(host, "buildbot", tag("HOSTNAME", "buildbot"), 1))
+			}
+			check := func(leaf string, both bool) {
+				t.Helper()
+				body := strings.Replace(homeLogin, "src", leaf, 1)
+				want := body
+				if scenario == "cut" {
+					body = strings.Replace(body, "/home/", "/home/b", 1)
+					want = strings.Replace(want, "/home/", tag("TERM", "/home/b"), 1)
+				}
+				n := 1
+				if both {
+					n = 2
+				}
+				checkSignedHistory(t, o, body, strings.Replace(want, "buildbot", standInOf("buildbot"), n))
+			}
+			check("src", true)
+			check("docs", true)
+			check("docs", true)
+			if scenario == "host" {
+				mu.Lock()
+				reindexKnown()
+				mu.Unlock()
+				check("dist", true)
+			}
+			restartRedact(t, dir)
+			check("docs", true)
+			check("new", false)
+			o.Route = "other"
+			check("docs", false)
+			o.Route = "demo"
+			o.Kinds["ip"] = true
+			check("docs", false)
+			delete(o.Kinds, "ip")
+			o.Secrets = false
+			check("docs", false)
+			o.Secrets = true
+			o.Actions = map[string]string{"SECRET": Warn}
+			check("docs", false)
+			o.Actions = nil
+			check("docs", true)
+			if scenario == "cut" {
+				// Same ordinary text, different cut. The shorter tail
+				// isn't the protected key.
+				o.Words = []string{"/home/bb"}
+				body := strings.Replace(homeLogin, "/home/buildbot/src", "/home/bbuildbot/docs", 1)
+				body = strings.Replace(body, "ref=buildbot", "ref=uildbot", 1)
+				want := strings.Replace(body, "/home/bbuildbot", tag("TERM", "/home/bb")+standInOf("uildbot"), 1)
+				checkSignedHistory(t, o, body, want)
+				o.Words = []string{"/home/b"}
+			}
+			if scenario == "login" {
+				expireSentNames()
+				check("docs", false)
+			}
+			Forget()
+			check("docs", false)
+		})
+	}
+}
+
+// Older versions saved this same match for a login alone and for a
+// login after a tool secret. Only replaying the tool distinguishes them.
+func TestSignedToolSecretLegacyLogin(t *testing.T) {
+	dir := signedMemoDir(t)
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
+	sentSpans(sentKnown, "/home/buildbot/docs", o, func() []span {
+		return []span{{start: 6, end: 14, kind: "USERNAME", by: ByKnown}}
+	})
+	restartRedact(t, dir)
+	docs := strings.Replace(homeLogin, "src", "docs", 1)
+	login := standInOf("buildbot")
+	checkSignedHistory(t, o, docs, strings.Replace(docs, "buildbot", login, 1))
+	checkSignedHistory(t, o, toolLogin, strings.Replace(toolLogin, "buildbot", tag("SECRET", "buildbot"), 1))
+	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
+	restartRedact(t, dir)
+	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
+}
+
+// The same value has three live replacements. Whichever arrived first,
+// losing either personal placeholder must not lose the secret.
+func TestSignedToolSecretOrder(t *testing.T) {
+	defer Forget()
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true, "userhost": true}, Route: "demo"}
+	const value = "buildbot"
+	key, host, login := tag("SECRET", value), tag("HOSTNAME", value), standInOf(value)
+	for i, order := range []string{"khl", "klh", "hkl", "hlk", "lkh", "lhk"} {
+		Forget()
+		for _, which := range order {
+			switch which {
+			case 'k':
+				checkSignedHistory(t, o, toolLogin, strings.ReplaceAll(toolLogin, value, key))
+			case 'h':
+				Mask("hostname: "+value, o)
+			case 'l':
+				Mask("/home/"+value+"/seed", o)
+			}
+		}
+		for _, p := range []string{key, host, login} {
+			if v, ok := Value(p); !ok || v != value {
+				t.Fatalf("%s missing %s", order, p)
+			}
+		}
+		checkSignedHistory(t, o, homeLogin, strings.ReplaceAll(homeLogin, value, login))
+		mu.Lock()
+		reindexKnown()
+		mu.Unlock()
+		docs := strings.Replace(homeLogin, "src", "docs", 1)
+		checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, value, login))
+		remove := []string{key, host, login}[i%3]
+		mu.Lock()
+		delete(values, remove)
+		delete(used, remove)
+		delete(shapes, remove)
+		reindexKnown()
+		mu.Unlock()
+		want := 2
+		if remove == key {
+			want = 1
+		}
+		dist := strings.Replace(homeLogin, "src", "dist", 1)
+		checkSignedHistory(t, o, dist, strings.Replace(dist, value, login, want))
+	}
+}
+
+func TestSignedToolSecretShape(t *testing.T) {
+	defer Forget()
+	const value = "v7QkAb12"
+	tool := strings.ReplaceAll(toolLogin, "buildbot", value)
+	body := strings.ReplaceAll(homeLogin, "buildbot", value)
+	for _, taken := range []bool{false, true} {
+		Forget()
+		o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo", Shape: true}
+		key, ok := shapeOf("SECRET", value)
+		if !ok {
+			t.Fatal("expected a shaped secret")
+		}
+		if taken {
+			mu.Lock()
+			values[key], shapes[key] = "unrelated", "SECRET"
+			addKnown(key, "unrelated")
+			mu.Unlock()
+			key = tag("SECRET", value)
+		}
+		checkSignedHistory(t, o, body, strings.Replace(body, value, standInOf(value), 1))
+		checkSignedHistory(t, o, tool, strings.Replace(tool, value, key, 1))
+		o.Shape = false
+		checkSignedHistory(t, o, body, strings.ReplaceAll(body, value, standInOf(value)))
+	}
 }
 
 func TestSignedUserNameKnownFromTool(t *testing.T) {
 	dir := signedMemoDir(t)
 	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
-	const tool = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"login","input":{"api_key":"buildbot"}}]}]}`
-	const body = `{"messages":[{"role":"user","content":"/home/buildbot/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=buildbot_suffix","signature":"Eqk1"}]}]}`
+	const tool, body = toolLogin, homeLogin
 	key := tag("SECRET", "buildbot")
 	login := standInOf("buildbot")
 	check := func(leaf string, both bool) {

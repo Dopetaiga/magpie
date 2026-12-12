@@ -44,10 +44,9 @@ var (
 	// login. Keep its origin for signed text as long as values keeps the
 	// stand-in. Like values, this is in memory only and guarded by mu.
 	customNames = map[string]bool{}
-	// Where a login and a separate SECRET stand for the same value,
-	// remember that fact by the winning placeholder for signed text.
-	// Rebuilt with known from the placeholders still in values.
-	secretLogins = map[string]bool{}
+	// Where a SECRET lost to another kind, keep its actual placeholder
+	// by the winner's. Only signed text needs the other identity.
+	otherSecrets = map[string]string{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -72,14 +71,19 @@ func addKnown(p, v string) {
 	head := v[:minKnown]
 	for i, k := range known[head] {
 		if k.v == v {
-			// one value under two kinds: the same one wins whichever came
-			// first, so it is the same after reindexKnown
-			if kind == "SECRET" && k.kind == "USERNAME" || kind == "USERNAME" && k.kind == "SECRET" {
-				secretLogins[min(p, k.p)] = true
-			}
+			// The same placeholder wins in any order. A secret can lose
+			// first to a host and then to a login. Carry it through both.
 			if p < k.p {
+				if secret := k.secretPlaceholder(); secret != "" {
+					delete(otherSecrets, k.p)
+					if kind != "SECRET" {
+						otherSecrets[p] = secret
+					}
+				}
 				known[head][i] = knownValue{v, p, kind}
 				knownGen.Add(1)
+			} else if kind == "SECRET" && k.kind != "SECRET" {
+				otherSecrets[k.p] = p
 			}
 			return
 		}
@@ -88,6 +92,15 @@ func addKnown(p, v string) {
 	g := gram(v, 0)
 	knownBits[g/64] |= 1 << (g % 64)
 	knownGen.Add(1)
+}
+
+// secretPlaceholder is the independent SECRET for this value, whether
+// it won or lost to the current kind. Called with mu held.
+func (k knownValue) secretPlaceholder() string {
+	if k.kind == "SECRET" {
+		return k.p
+	}
+	return otherSecrets[k.p]
 }
 
 // reindexKnown makes known again from values, after some were let go;
@@ -99,7 +112,7 @@ func reindexKnown() {
 		}
 	}
 	known = map[string][]knownValue{}
-	secretLogins = map[string]bool{}
+	otherSecrets = map[string]string{}
 	knownBits = [1 << 14]uint64{}
 	knownGen.Add(1)
 	for p, v := range values {
@@ -123,13 +136,11 @@ func knownName(prefix, v string) (custom, secret bool) {
 	}
 	mu.RLock()
 	defer mu.RUnlock()
-	if len(customNames) == 0 && len(secretLogins) == 0 {
-		return false, false
-	}
 	s := prefix + v
 	for _, k := range known[s[:minKnown]] {
 		if k.v == s {
-			return customNames[k.p], secretLogins[k.p]
+			p := k.secretPlaceholder()
+			return customNames[k.p], p != "" && values[p] == s
 		}
 	}
 	return false, false
@@ -317,23 +328,23 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	}
 	complete, secret := knownName("", value)
 	var clipped bool
-	if prefix != "" && !complete {
+	if prefix != "" {
 		var whole bool
 		clipped, whole = knownName(prefix, value)
 		secret = secret || whole
 	}
-	// The login can win in addKnown, hiding the key on the next turn.
-	// This changes only signed text. Keep the login's own history.
-	protect = secret && o.Actions["SECRET"] != Warn
+	// A tool's key can protect a login even with no custom rules.
+	// Only the signed pass needs that evidence after a restart.
+	tool := o.signed != nil && o.Actions["SECRET"] != Warn
 	if !h.checked {
 		h.hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
-		if h.hasRule {
+		if h.hasRule || tool {
 			h.text = sentHash(sentNamesMasked, s, o)
 		}
 		h.checked = true
 	}
-	if !h.hasRule {
-		return protect || complete || clipped, complete
+	if !h.hasRule && !tool {
+		return complete || clipped, complete
 	}
 	// As for sentKnown, editing the rule doesn't change a known value.
 	// The keyed text binds Route, Secrets, Personal and Kinds. Include both
@@ -347,6 +358,12 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 		b[len(b)-1] = origin
 		k := sha256.Sum256(b[:])
 		return nameRecorded(sentKey(k[:16]), record)
+	}
+	// Replay this exact substitution only. It can't teach a new secret
+	// or take the place of the login's own history.
+	protect = tool && recorded('t', secret)
+	if !h.hasRule {
+		return protect || complete || clipped, complete
 	}
 	if recorded('s', complete) {
 		return true, true
