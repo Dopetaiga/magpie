@@ -359,6 +359,17 @@ func nativeSniffed(proto provider.Protocol, path string) provider.Protocol {
 	return provider.Chat
 }
 
+// nativeConversation matches the end of the vendor's path, including
+// the slash before the first segment. A file or media task may name
+// the same model without asking it for a conversation.
+func nativeConversation(path string) bool {
+	return strings.HasSuffix(path, "/chat/completions") ||
+		strings.HasSuffix(path, "/responses") ||
+		strings.HasSuffix(path, "/responses/compact") ||
+		strings.HasSuffix(path, "/messages") ||
+		strings.HasSuffix(path, "/messages/count_tokens")
+}
+
 // nativeAny passes any request of the caller's to p's own API, at p's
 // host (nativeTarget), as it came.
 func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Provider, call *Call, fail func(int, string)) {
@@ -401,6 +412,12 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		if msg, off := modelOff(p, call.Model, p.ID+"/"+call.Model); call.Model != "" && off {
 			fail(http.StatusForbidden, msg)
 			return
+		}
+		if call.Model != "" && r.Method == http.MethodPost && nativeConversation(at.Path) {
+			if msg, off := nativeUnticked(r, p.ID, call.Model); off {
+				fail(http.StatusForbidden, msg)
+				return
+			}
 		}
 		var hits maskHits
 		if redactionWantedFor(r.Context()) && !p.SkipsRedaction() {

@@ -2374,13 +2374,21 @@ OpenAI shape can't carry. GET, POST, PUT, PATCH and DELETE
   to a model, and prices no answer it doesn't read, so the OpenAI routes
   serve such a key. A model the user switched off, named in a JSON body's
   `model`, is refused.
+- **Conversation models.** On POST to a path ending in `/chat/completions`,
+  `/responses`, `/responses/compact`, `/messages` or `/messages/count_tokens`
+  (including `/api/v3/chat/completions`), `nativeAny` also refuses
+  [unticked models](#unticked-models). It uses the same top-level string
+  `model` it reads for the record, from a JSON object up to 32 MiB after
+  trimming. Other methods, files, media and task paths keep their own
+  rules. A path or query alone never supplies a model for this check.
 - **Masking.** With Settings › Privacy masking and a provider not set to
   go unmasked, the body is decoded as JSON (numbers exact, `UseNumber`)
   and its strings masked (fails closed); a body that isn't JSON is a 415,
   as nothing unmasked may go. Only a request something was masked in has
   its answer read through `restoring`, which holds a JSON answer whole to
   put the values back; every other answer streams through.
-- **Record.** Each request is a Requests row and a usage record
+- **Record.** A local model refusal is one recent call, with no usage
+  record. Each vendor answer gives a Requests row and a usage record
   (`Operation: "native"`), with the tokens a JSON or event-stream answer
   reports (`usageSniffer`, read as the path's protocol, `nativeSniffed`),
   none otherwise.
@@ -4940,12 +4948,24 @@ a fifth that Claude Code asked for (JackyFill on X).
   (`stood`). `idOff`, which those picks and `desktopServes`, `MaskRoute`
   and `servedSession` ask, stays the disabled check only, as do
   embeddings and realtime.
-- Not covered: the native passthrough routes (`native.go`) and Codex's
-  own models at the ChatGPT backend route (`codexBackend`), which ask
-  `modelOff` and `codexNativeOff` for disabled models only (#9249).
+- [The native route](#the-native-route) and Codex's direct ChatGPT
+  requests use `nativeUnticked` (#9249). The provider is known, so both
+  the check and `toldOff` use its full `provider/model` id. A model of
+  the same name on another provider keeps that provider's picks.
+- [`codexBackend`](../../internal/gateway/codex_backend.go) checks the
+  codex provider's picks before sending a bare model as asked to ChatGPT
+  on POST `/responses` or `/responses/compact`, even with one account
+  or another `chatgpt-account-id`. Both compact paths (the sign-in and
+  another account) check the writer, the key's accounts and any
+  applicable usage cap first. As for a disabled model, the
+  direct refusal writes no usage row. Routed turns still go through
+  `serve`. A user-set move takes precedence. These picks do not apply
+  to requests relayed with Codex's own OpenAI API key. The model list
+  still uses `CodexNativePicked` and `codexNativeOff` and keeps hidden jobs.
 - Tests: `TestUntickedModelNotServed`, `TestUntickedLeavesTheRest`,
   `TestUntickedServedOnceTicked`, `TestUntickedResolves`,
-  `TestUntickedTierStandInServed`, and #3911's
+  `TestUntickedTierStandInServed`, `TestUntickedNativeConversations`,
+  `TestUntickedCodexTurns`, `TestUntickedCodexCompact`, and #3911's
   `TestUncheckedModelNamedDirectlyStillServed` (a model with no box).
 
 ## Model ids without the provider

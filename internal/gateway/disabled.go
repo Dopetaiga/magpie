@@ -71,6 +71,18 @@ func untickedOff(id string) (string, bool) {
 	return untickedError(strings.TrimSpace(id), p, model), true
 }
 
+// nativeUnticked asks only about the provider the request is going to.
+// Even the full id can be a model another provider lists when pid is
+// missing. Use the full id for the key's disclosure check too.
+func nativeUnticked(r *http.Request, pid, model string) (string, bool) {
+	id := pid + "/" + model
+	p, m, ok := provider.Unticked(id)
+	if !ok || p.ID != pid {
+		return "", false
+	}
+	return toldOff(r, id, untickedError(id, p, m)), true
+}
+
 // idOff is the refusal for a model id as asked, resolved or not: a group's
 // when every model it would have is disabled, else the model's.
 func idOff(id string) (string, bool) {

@@ -132,6 +132,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// follow (codexFollowTo)
 		meta := requestSessionMetadata(r.Header, body)
 		kind := requestCallKind(r.Header, meta)
+		asked := model
 		// a subagent resume_agent brought back on its lead's model goes
 		// back on the one it was spawned with (codexResumeTo)
 		if to := s.codexResumeTo(r, agentOf(r), kind, model, meta); to != "" {
@@ -302,10 +303,12 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 					writeError(w, provider.Responses, 429, msg)
 					return
 				}
-				s.codexUpstreamOn(w, r, rest, body, on)
+			}
+			if refuseUntickedCodex(w, r, asked, model) {
 				return
 			}
-			break // preserve native compaction's existing passthrough
+			s.codexUpstreamOn(w, r, rest, body, on)
+			return
 		}
 		id, ok := codexAccounts(r, model)
 		if !ok {
@@ -362,6 +365,9 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			writeError(w, provider.Responses, 400, AccountHeader+" names one of magpie's Codex accounts, and Codex isn't signed in to ChatGPT here with any on in magpie")
 			return
 		}
+		if refuseUntickedCodex(w, r, asked, model) {
+			return
+		}
 	}
 	if r.Method == http.MethodPost && rest == "/responses" {
 		withGatewaySession(w, r)
@@ -379,6 +385,20 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		defer hooked()
 	}
 	s.codexUpstream(w, r, rest, body)
+}
+
+// Only a direct request on the ChatGPT model asked for takes the
+// provider's picks here. A subagent put on its lead's model can end
+// up back on the name it asked for after codexResumeTo (#9249).
+func refuseUntickedCodex(w http.ResponseWriter, r *http.Request, asked, model string) bool {
+	if apiKey(r.Header) || asked != model || subagentPickOf(r).Moved() {
+		return false
+	}
+	msg, off := nativeUnticked(r, "codex", model)
+	if off {
+		writeError(w, provider.Responses, http.StatusForbidden, msg)
+	}
+	return off
 }
 
 // summaryUnder is a summary request (one with a compaction_trigger) over
