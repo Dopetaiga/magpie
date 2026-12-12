@@ -20,21 +20,29 @@ func TestModelsListPricing(t *testing.T) {
 	fresh(t)
 	os.MkdirAll(filepath.Dir(catalog.CachePath()), 0o755)
 	if err := os.WriteFile(catalog.CachePath(), []byte(`{"anthropic":{"id":"anthropic","models":{
-		"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","cost":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}}}}`), 0o644); err != nil {
+		"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","cost":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75,"cache_write_1h":7}},
+		"claude-opus-5-5":{"id":"claude-opus-5-5","cost":{"input":4,"output":20,"cache_read":0.2,"cache_write":5}}}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	catalog.Reset()
 	t.Cleanup(catalog.Reset)
-	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "k", Models: []string{"claude-sonnet-4-5", "mystery-9"}, Anthropic: "http://127.0.0.1:9/v1"}); err != nil {
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "k", Anthropic: "http://127.0.0.1:9/v1",
+		Models: []string{"claude-sonnet-4-5", "claude-opus-5-5", "other-9", "free-9", "mystery-9"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetModelPrice("a/other-9", &catalog.Price{Input: 3, Output: 15, CacheWrite: 3.75}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetModelPrice("a/free-9", &catalog.Price{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := provider.EffectivePrice("a", "mystery-9"); ok {
 		t.Fatal("the fixture's unpriced model has a price; pick one no catalog prices")
 	}
-	get := func(path string) []byte {
+	get := func(path, addr string) []byte {
 		t.Helper()
 		r := httptest.NewRequest("GET", path, nil)
-		r.RemoteAddr = "127.0.0.1:5000"
+		r.RemoteAddr = addr
 		w := httptest.NewRecorder()
 		New().Handler().ServeHTTP(w, r)
 		if w.Code != 200 {
@@ -45,7 +53,8 @@ func TestModelsListPricing(t *testing.T) {
 	var list struct {
 		Data []map[string]json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(get("/v1/models"), &list); err != nil {
+	const here = "127.0.0.1:5000"
+	if err := json.Unmarshal(get("/v1/models", here), &list); err != nil {
 		t.Fatal(err)
 	}
 	byID := map[string]map[string]json.RawMessage{}
@@ -54,7 +63,8 @@ func TestModelsListPricing(t *testing.T) {
 		json.Unmarshal(m["id"], &id)
 		byID[id] = m
 	}
-	const want = `{"completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375","prompt":"0.000003"}`
+	// #9619: the hour's own price, even when it differs from twice the input.
+	const want = `{"completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375","input_cache_write_1h":"0.000007","prompt":"0.000003"}`
 	priced, ok := byID["a/claude-sonnet-4-5"]
 	if !ok {
 		t.Fatalf("a/claude-sonnet-4-5 isn't listed: %v", byID)
@@ -64,6 +74,16 @@ func TestModelsListPricing(t *testing.T) {
 	}
 	if _, ok := priced["magpie_price"]; ok {
 		t.Error("magpie_price told to a list that didn't ask for it")
+	}
+	// The catalog supplies the missing hourly rate for Claude alone.
+	for id, price := range map[string]string{
+		"a/claude-opus-5-5": `{"completion":"0.00002","input_cache_read":"0.0000002","input_cache_write":"0.000005","input_cache_write_1h":"0.000008","prompt":"0.000004"}`,
+		"a/other-9":         `{"completion":"0.000015","input_cache_write":"0.00000375","prompt":"0.000003"}`,
+		"a/free-9":          `{"completion":"0","prompt":"0"}`,
+	} {
+		if got := string(byID[id]["pricing"]); got != price {
+			t.Errorf("%s pricing = %s, want %s", id, got, price)
+		}
 	}
 	unpriced, ok := byID["a/mystery-9"]
 	if !ok {
@@ -75,17 +95,50 @@ func TestModelsListPricing(t *testing.T) {
 
 	// the model asked for alone says the same
 	var one map[string]json.RawMessage
-	json.Unmarshal(get("/v1/models/a/claude-sonnet-4-5"), &one)
+	json.Unmarshal(get("/v1/models/a/claude-sonnet-4-5", here), &one)
 	if got := string(one["pricing"]); got != want {
 		t.Errorf("GET /v1/models/a/claude-sonnet-4-5's pricing is %s, want %s", got, want)
 	}
 	one = nil
-	json.Unmarshal(get("/v1/models/a/mystery-9"), &one)
+	json.Unmarshal(get("/v1/models/a/mystery-9", here), &one)
 	if len(one) == 0 {
 		t.Fatal("GET /v1/models/a/mystery-9 answered no model")
 	}
 	if p, ok := one["pricing"]; ok {
 		t.Errorf("GET /v1/models/a/mystery-9 has pricing %s", p)
+	}
+
+	// At the handler, a request from elsewhere without lanGuard's
+	// sharedWith mark gets the model but no prices.
+	for _, path := range []string{"/v1/models", "/v1/models/a/claude-sonnet-4-5"} {
+		found := false
+		for _, m := range modelRowsOf(t, get(path, "192.0.2.1:5000")) {
+			if m["id"] == "a/claude-sonnet-4-5" {
+				found = true
+			}
+			if p, ok := m["pricing"]; ok {
+				t.Errorf("%s told an unshared caller %s's pricing %v", path, m["id"], p)
+			}
+		}
+		if !found {
+			t.Errorf("%s didn't return a/claude-sonnet-4-5", path)
+		}
+	}
+}
+
+func TestOpenRouterPricingCacheWrites(t *testing.T) {
+	for _, tc := range []struct {
+		price catalog.Price
+		want  string
+	}{
+		{catalog.Price{CacheWrite1h: 7}, `{"completion":"0","input_cache_write_1h":"0.000007","prompt":"0"}`},
+		{catalog.Price{CacheWrite: 2, CacheWrite1h: -1}, `{"completion":"0","input_cache_write":"0.000002","prompt":"0"}`},
+		{catalog.Price{Input: 3, Tiers: []catalog.Tier{{Above: 200000, CacheWrite1h: 7}}}, `{"completion":"0","prompt":"0.000003"}`},
+	} {
+		got, _ := json.Marshal(catalog.OpenRouterPricing(tc.price))
+		if string(got) != tc.want {
+			t.Errorf("OpenRouterPricing(%+v) = %s, want %s", tc.price, got, tc.want)
+		}
 	}
 }
 

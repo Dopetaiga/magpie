@@ -24,7 +24,7 @@ export function connect({ gateway, model, models }) {
   return { "seen": JSON.stringify({ model, models }) };
 }
 `)
-	if err := provider.SetModelPrice("deepseek/pro", &catalog.Price{Input: 0.3, Output: 1.2, CacheRead: 0.03}); err != nil {
+	if err := provider.SetModelPrice("deepseek/pro", &catalog.Price{Input: 0.3, Output: 1.2, CacheRead: 0.03, CacheWrite: 0.4, CacheWrite1h: 0.7}); err != nil {
 		t.Fatal(err)
 	}
 	a, err := Find("facts")
@@ -70,7 +70,8 @@ export function connect({ gateway, model, models }) {
 		byID[e.ID] = e
 	}
 	pro, flash, model := byID["deepseek/pro"], byID["deepseek/flash"], read(seen.Model)
-	want := map[string]string{"prompt": "0.0000003", "completion": "0.0000012", "input_cache_read": "0.00000003"}
+	want := map[string]string{"prompt": "0.0000003", "completion": "0.0000012", "input_cache_read": "0.00000003",
+		"input_cache_write": "0.0000004", "input_cache_write_1h": "0.0000007"}
 	for name, e := range map[string]entry{"models' pro": pro, "model": model} {
 		if len(e.Native) != 1 || e.Native[0] != "/v1/chat/completions" {
 			t.Errorf("%s native_endpoints = %v, want [/v1/chat/completions]:\n%s", name, e.Native, file.Seen)

@@ -5,14 +5,10 @@ import (
 	"strings"
 )
 
-// OpenRouterPricing is a price as OpenRouter's model list writes it
-// (gateway /v1/models' and an agent plugin's connect's "pricing"), the
-// shape agents and SDKs built on that list read: USD a token, as decimal
-// strings. prompt and completion are always there, a price set at 0
-// included, since the price is known; a cache read or write only when it
-// has a price, as a part a list leaves at 0 is one it doesn't give. The
-// base price only: a model billed more above a prompt size (Tiers) tells
-// what it costs below it, and the 1-hour cache write has no field there.
+// OpenRouterPricing gives the base price in OpenRouter's model list format
+// (USD per token as decimal strings), extended with input_cache_write_1h
+// for a one-hour cache write. Prompt and completion include zero prices,
+// while each cache rate appears only when positive.
 func OpenRouterPricing(pr Price) map[string]string {
 	out := map[string]string{"prompt": PerToken(pr.Input), "completion": PerToken(pr.Output)}
 	if pr.CacheRead > 0 {
@@ -20,6 +16,9 @@ func OpenRouterPricing(pr Price) map[string]string {
 	}
 	if pr.CacheWrite > 0 {
 		out["input_cache_write"] = PerToken(pr.CacheWrite)
+	}
+	if pr.CacheWrite1h > 0 {
+		out["input_cache_write_1h"] = PerToken(pr.CacheWrite1h)
 	}
 	return out
 }

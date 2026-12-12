@@ -367,7 +367,7 @@ func TestAccountsListTellsEveryModelInFull(t *testing.T) {
 	}
 	f := func(v float64) *float64 { return &v }
 	if err := settings.Save(settings.Settings{
-		ModelPrices: map[string]settings.ModelPrice{"wide/*": {Input: f(1), Output: f(4), CacheRead: f(0.1), CacheWrite: f(0)}},
+		ModelPrices: map[string]settings.ModelPrice{"wide/*": {Input: f(1), Output: f(4), CacheRead: f(0.1), CacheWrite: f(0), CacheWrite1h: f(7)}},
 		ModelNames:  map[string]string{"wide/m29": "Far Model"},
 	}); err != nil {
 		t.Fatal(err)
@@ -433,9 +433,10 @@ func TestAccountsListTellsEveryModelInFull(t *testing.T) {
 	}
 	// one past the 24 is told as fully as one in the list
 	far := full.Data[1].Models[1]
+	pricing, _ := far["pricing"].(map[string]any)
 	if far["id"] != "wide/m29" || far["display_name"] != "Far Model" || far["context_window"] != float64(200029) ||
 		fmt.Sprint(far["reasoning_levels"]) != "[low high]" || far["max_output_tokens"] != float64(32000) ||
-		far["pricing"] == nil || far["magpie_label"] != "Far Model · Wide" || far["owned_by"] != "wide" {
+		pricing["input_cache_write_1h"] != "0.000007" || far["magpie_label"] != "Far Model · Wide" || far["owned_by"] != "wide" {
 		t.Fatalf("wide/m29 is told %v", far)
 	}
 	// ?models=1 is as it shipped: ids
