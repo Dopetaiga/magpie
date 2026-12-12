@@ -561,24 +561,35 @@ func standIn(put func(kind, v string) string) func(kind, v string) string {
 		if kind != "USERNAME" {
 			return put(kind, v)
 		}
-		f := standInOf(v)
-		if f == v {
-			return put(kind, v)
-		}
-		mu.Lock()
-		have, taken := values[f]
-		if !taken {
-			makeRoom()
-			values[f] = v
-			kinds[kind] = true
-			shapes[f] = kind
-			addKnown(f, v)
-		}
-		touch(f)
-		mu.Unlock()
-		if taken && have != v {
-			return put(kind, v)
-		}
-		return f
+		return userStandIn(v, false)
 	}
+}
+
+// Publish the name and its origin together. A concurrent request can
+// take it as known as soon as mu is released. A name that needs a
+// placeholder goes as one even with Shape on (shapeOf).
+func userStandIn(v string, custom bool) string {
+	const kind = "USERNAME"
+	f := standInOf(v)
+	if f == v {
+		return putPlaceholder(kind, v, custom)
+	}
+	mu.Lock()
+	have, taken := values[f]
+	if !taken {
+		makeRoom()
+		values[f] = v
+		kinds[kind] = true
+		shapes[f] = kind
+		addKnown(f, v)
+	}
+	if custom {
+		noteCustomName(f, v)
+	}
+	touch(f)
+	mu.Unlock()
+	if taken && have != v {
+		return putPlaceholder(kind, v, custom)
+	}
+	return f
 }

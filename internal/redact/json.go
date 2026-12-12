@@ -1724,7 +1724,8 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		// masked in another conversation (13800138000 is in many), and
 		// masked, its text would no longer match its signature
 		ko := Options{Secrets: o.Secrets, Route: o.Route}
-		t, n := apply(t, sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), o.put(), o)
+		known, _ := replayKnown(t, ko)
+		t, n := apply(t, known, o.put(), o)
 		total += n
 		return t
 	}) {
@@ -1787,13 +1788,14 @@ func (n *signedNames) matches(s string, a, b int) bool {
 		return false
 	}
 	if i < len(n.logins) && n.logins[i].start < b {
-		return n.logins[i].start == a && n.logins[i].end == b
+		f := n.logins[i]
+		return f.start == a && f.end == b && f.kind == "USERNAME"
 	}
 	return alone
 }
 
 func signedLogins(s string) []span {
-	if !strings.ContainsAny(s, `/\=`) {
+	if !strings.ContainsAny(s, `/\=:`) && !strings.Contains(s, "：") && !strings.Contains(s, "User") {
 		return nil
 	}
 	var logins []span
@@ -1804,6 +1806,10 @@ func signedLogins(s string) []span {
 		}
 		for _, m := range r.matches(s, lower) {
 			if a, b, ok := r.value(s, m); ok {
+				logins = append(logins, span{start: a, end: b, kind: r.kind})
+			} else if r.cat == "userhost" && !notLineIdent(s, a, b) {
+				// The line names an identifier (user: user_id). Even
+				// where nameAlone sees a word, it isn't a login here.
 				logins = append(logins, span{start: a, end: b})
 			}
 		}

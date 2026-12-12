@@ -98,23 +98,18 @@ func reindexKnown() {
 	}
 }
 
-// noteCustomName remembers only a value actually masked by a user's
-// rule. Finding it later in a home folder doesn't erase its origin.
+// noteCustomName is called with mu held, before publishing the value
+// to knownSpans. Finding it in a home folder doesn't erase its origin.
 func noteCustomName(p, v string) {
-	if len(v) < minKnown {
-		return
-	}
-	mu.Lock()
-	if values[p] == v {
+	if len(v) >= minKnown && values[p] == v {
 		customNames[p] = true
 	}
-	mu.Unlock()
 }
 
-// knownCustomName checks the whole known value, even when pastUsers
-// left only a suffix to send under a different stand-in.
-func knownCustomName(v string) bool {
-	if len(v) < minKnown {
+// A word can take the start of a name. Either the original name or
+// the suffix that actually went to the vendor can be a known secret.
+func knownCustomName(prefix, v string) bool {
+	if len(prefix)+len(v) < minKnown {
 		return false
 	}
 	mu.RLock()
@@ -122,12 +117,17 @@ func knownCustomName(v string) bool {
 	if len(customNames) == 0 {
 		return false
 	}
-	for _, k := range known[v[:minKnown]] {
-		if k.v == v {
-			return customNames[k.p]
+	custom := func(s string) bool {
+		if len(s) >= minKnown {
+			for _, k := range known[s[:minKnown]] {
+				if k.v == s {
+					return customNames[k.p]
+				}
+			}
 		}
+		return false
 	}
-	return false
+	return custom(v) || prefix != "" && custom(prefix+v)
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
@@ -282,11 +282,67 @@ func knownSpans(s string, o Options) []span {
 			best = &known[s[i:i+minKnown]][j]
 		}
 		if best != nil && i+len(best.v) > end {
-			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false})
+			by := ByKnown
+			if o.sent && o.Secrets && best.kind == "USERNAME" && customNames[best.p] {
+				by = sentCustom
+			}
+			out = append(out, span{i, i + len(best.v), best.kind, by, 0, false})
 			end = i + len(best.v)
 		}
 	}
 	return out
+}
+
+// A known USERNAME can be a login or a user's secret. The turn that
+// taught it may be gone after a restart. knownSpans reads the origin
+// with mu held. The memo uses its existing finder slot for that origin.
+const (
+	sentLogin  = "login"
+	sentCustom = "key"
+)
+
+// replayKnown puts ByKnown back before filtering, sorting or reporting
+// a hit. A rule can win a tie with a known span, so keep the secret's
+// original bounds until apply knows what actually went out.
+func replayKnown(s string, o Options) ([]span, map[[2]int]string) {
+	var checked, hasRule bool
+	usernameRule := func() bool {
+		if !checked && o.Secrets && len(o.Rules) != 0 {
+			checked = true
+			hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
+		}
+		return hasRule
+	}
+	found := sentSpans(sentKnown, s, o, func() []span {
+		sp := knownSpans(s, o)
+		// Only a rule with the same kind makes a login ambiguous.
+		for i, f := range sp {
+			if f.kind == "USERNAME" && f.by == ByKnown && usernameRule() {
+				sp[i].by = sentLogin
+			}
+		}
+		return sp
+	})
+	var secrets map[[2]int]string
+	for i, f := range found {
+		if f.by == sentLogin || f.by == sentCustom {
+			found[i].by = ByKnown
+		}
+		if !o.Secrets || f.kind != "USERNAME" {
+			continue
+		}
+		// An older memo didn't say which. Keep the old substitution
+		// if a working secret rule of that name could have made it.
+		legacy := f.by == ByKnown && o.signed != nil && usernameRule()
+		if f.by != sentCustom && !legacy {
+			continue
+		}
+		if secrets == nil {
+			secrets = make(map[[2]int]string)
+		}
+		secrets[[2]int{f.start, f.end}] = f.by
+	}
+	return found, secrets
 }
 
 // standsAlone says s[a:b] is the known value itself, not a piece of a

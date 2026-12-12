@@ -894,6 +894,10 @@ func tag(kind, v string) string {
 }
 
 func placeholder(kind, v string) string {
+	return putPlaceholder(kind, v, false)
+}
+
+func putPlaceholder(kind, v string, customName bool) string {
 	p := tag(kind, v)
 	mu.Lock()
 	if _, ok := values[p]; !ok {
@@ -901,6 +905,9 @@ func placeholder(kind, v string) string {
 		values[p] = v
 		kinds[kind] = true
 		addKnown(p, v)
+	}
+	if customName {
+		noteCustomName(p, v)
 	}
 	touch(p)
 	mu.Unlock()
@@ -1326,6 +1333,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		}
 	}
 	found = append(found, ruleSpans(s, o)...)
+	var knownSecrets map[[2]int]string
 	// after the rules', so where a rule finds the same value it keeps the
 	// kind it has always had
 	if o.sent {
@@ -1334,7 +1342,9 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
 		learnLate(raw, now, kept, o)
 		found = append(found, kept...)
-		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
+		known, secrets := replayKnown(s, o)
+		found = append(found, known...)
+		knownSecrets = secrets
 	} else {
 		found = append(found, modelSpans(raw, o)...) // the model was asked about raw
 		found = append(found, knownSpans(s, o)...)
@@ -1346,7 +1356,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
-	return apply(raw, found, put, o)
+	return applyWithKnown(raw, found, put, o, knownSecrets)
 }
 
 // ruleSpans are what the rules, magpie's and the user's own, find in s,
@@ -1991,6 +2001,10 @@ func (r rule) takes(s string, a, b int, ok func(string) bool) bool {
 // keeps its value masked, so a vendor's cache of it still matches
 // (allowkept.go).
 func apply(s string, found []span, put func(kind, v string) string, o Options) (string, int) {
+	return applyWithKnown(s, found, put, o, nil)
+}
+
+func applyWithKnown(s string, found []span, put func(kind, v string) string, o Options, knownSecrets map[[2]int]string) (string, int) {
 	if len(found) == 0 {
 		return s, 0
 	}
@@ -2095,9 +2109,13 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		if o.escaped {
 			value = unescapedValue(v)
 		}
-		h.Placeholder = put(f.kind, value)
-		if o.sent && f.kind == "USERNAME" && f.by == ByYours {
-			noteCustomName(h.Placeholder, value)
+		origin := knownSecrets[[2]int{start, f.end}]
+		// Remember only a confirmed secret, never a guess about an old
+		// memo or a suffix that wasn't itself the known value.
+		if o.sent && f.kind == "USERNAME" && (f.by == ByYours || origin == sentCustom && start == f.start) {
+			h.Placeholder = userStandIn(value, true)
+		} else {
+			h.Placeholder = put(f.kind, value)
 		}
 		if o.signed != nil {
 			prefix := s[start:f.start]
@@ -2106,7 +2124,10 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			}
 			// A home rule wins a tie with a known match. Either can be
 			// a value a user's secret rule masked before.
-			login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown) && !knownCustomName(prefix+value)
+			login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown)
+			if login && o.Secrets && (origin != "" || knownCustomName(prefix, value)) {
+				login = false
+			}
 			o.signed.add(value, h.Placeholder, login, prefix)
 		}
 		if f.bare {

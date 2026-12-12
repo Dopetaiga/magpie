@@ -53,6 +53,11 @@ func TestSignedUserNameOnLoginLine(t *testing.T) {
 	const code = "x = john_doe\nuser = current_user\nuser = jane_doe"
 	checkSigned(t, o, body(login+"\n"+`user: "current_user"`, login+"\n"+code),
 		body(masked+"\n"+`user: "`+standInOf("current_user")+`"`, masked+"\n"+code))
+	const quoted = `user: "user_id"`
+	for _, line := range []string{"user: user_id", "user=user_id", "user = user_id"} {
+		checkSigned(t, o, body(quoted, line+"\nowner user_id"),
+			body(`user: "`+standInOf("user_id")+`"`, line+"\nowner "+standInOf("user_id")))
+	}
 }
 
 // A custom secret rule may give a value the same kind and stand-in as a
@@ -90,6 +95,11 @@ func TestSignedUserNameKnownFromSecretRule(t *testing.T) {
 	both := strings.ReplaceAll(body, "ref=", "plain ")
 	checkSignedHistory(t, clipped, both, strings.ReplaceAll(both, "plain "+value, tag("TERM", "plain v")+standInOf(value[1:])))
 
+	// The suffix itself can be the known secret, too.
+	clipped.Words = []string{"/home/b"}
+	dir = strings.Replace(body, "plain "+value, "/home/b"+value+"/src", 1)
+	checkSignedHistory(t, clipped, dir, strings.ReplaceAll(strings.Replace(dir, "/home/b", tag("TERM", "/home/b"), 1), value, f))
+
 	// After forgetting the rule's match, only the login is known.
 	// Previewing the rule must not teach it again.
 	Forget()
@@ -101,6 +111,139 @@ func TestSignedUserNameKnownFromSecretRule(t *testing.T) {
 	const use = `{"messages":[{"role":"user","content":"plain developer"},{"role":"assistant","content":[{"type":"thinking","thinking":"developer self.developer developer_dir","signature":"Eqk1"}]}]}`
 	checkSignedHistory(t, o, login, strings.ReplaceAll(login, "developer", standInOf("developer")))
 	checkSignedHistory(t, o, use, strings.Replace(use, "developer", standInOf("developer"), 2))
+}
+
+func TestSignedUserNameWithSecretsOff(t *testing.T) {
+	Forget()
+	defer Forget()
+	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true},
+		Rules: []Rule{{Kind: "username", Regex: `ref=(developer)`}}}
+	const ref = `{"messages":[{"role":"user","content":"ref=developer"}]}`
+	f := standInOf("developer")
+	checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, "developer", f))
+	o.Secrets = false
+	for _, plain := range []string{"plain developer", "/home/developer/src"} {
+		body := `{"messages":[{"role":"user","content":"` + plain + `"},{"role":"assistant","content":[{"type":"thinking","thinking":"developer self.developer developer_dir","signature":"Eqk1"}]}]}`
+		checkSignedHistory(t, o, body, strings.Replace(body, "developer", f, 2))
+	}
+}
+
+// The same known USERNAME in the same text can have come from a secret
+// rule or from a home folder. The turn that taught it needn't be replayed.
+func TestSignedUserNameAfterRestart(t *testing.T) {
+	const value = "v7QkAb12"
+	const plain = "plain " + value
+	const ref = `{"messages":[{"role":"user","content":"ref=v7QkAb12"}]}`
+	const home = `{"messages":[{"role":"user","content":"/home/v7QkAb12/src"}]}`
+	const body = `{"messages":[{"role":"user","content":"plain v7QkAb12"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=v7QkAb12_suffix","signature":"Eqk1"}]}]}`
+	for _, c := range []struct {
+		name, first string
+		masks       int
+	}{
+		{"custom", ref, 2},
+		{"home", home, 1},
+		{"legacy", "", 2},
+		{"legacy without rule", "", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mu.Lock()
+			oldKey, oldPath := keyOf, keyPath
+			mu.Unlock()
+			t.Cleanup(func() {
+				FlushSent()
+				SetSentPath("")
+				Forget()
+				mu.Lock()
+				keyOf, keyPath = oldKey, oldPath
+				mu.Unlock()
+			})
+			restartRedact(t, dir)
+			o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo-anthropic",
+				Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+			f := standInOf(value)
+			want := strings.Replace(body, value, f, c.masks)
+			if c.first != "" {
+				checkSignedHistory(t, o, c.first, strings.ReplaceAll(c.first, value, f))
+				checkSignedHistory(t, o, body, want)
+			} else {
+				// What an older magpie wrote, without the rule's origin.
+				if c.name == "legacy without rule" {
+					o.Rules = nil
+				}
+				sentSpans(sentKnown, plain, o, func() []span {
+					return []span{{start: len("plain "), end: len(plain), kind: "USERNAME", by: ByKnown}}
+				})
+			}
+			restartRedact(t, dir)
+			var hits []Hit
+			o.Seen = func(h Hit) { hits = append(hits, h) }
+			checkSignedHistory(t, o, body, want)
+			if len(hits) != 1 || hits[0].By != ByKnown || hits[0].Kind != "USERNAME" {
+				t.Errorf("replayed hits %+v", hits)
+			}
+			if knownCustomName("", value) != (c.first == ref) {
+				t.Error("only a confirmed secret should be learned again")
+			}
+			if c.first != "" {
+				// The replay has made the value known again. New text
+				// on the next turn must see the same origin.
+				checkSignedHistory(t, o, strings.Replace(body, "plain ", "next ", 1),
+					strings.Replace(want, "plain ", "next ", 1))
+			}
+			hits = nil
+			o.Actions = map[string]string{"USERNAME": Warn}
+			checkSignedHistory(t, o, body, body)
+			if len(hits) != 1 || hits[0].By != ByKnown || hits[0].Action != Warn {
+				t.Errorf("warned hits %+v", hits)
+			}
+			o.Actions = nil
+			Forget()
+			checkSignedHistory(t, o, body, body)
+		})
+	}
+}
+
+// If the made-up name is taken, the placeholder that wins the collision
+// must carry the origin, and the other name must keep its boundaries.
+func TestSignedUserNameCollision(t *testing.T) {
+	Forget()
+	defer Forget()
+	const value, other = "v7QkAb12", "developer"
+	f := standInOf(value)
+	mu.Lock()
+	values[f], shapes[f] = other, "USERNAME"
+	addKnown(f, other)
+	mu.Unlock()
+	o := Options{Personal: true, Secrets: true, Shape: true, Kinds: map[string]bool{"home": true},
+		Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+	const ref = `{"messages":[{"role":"user","content":"ref=v7QkAb12"}]}`
+	const body = `{"messages":[{"role":"user","content":"plain v7QkAb12"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=v7QkAb12_suffix","signature":"Eqk1"}]}]}`
+	p := tag("USERNAME", value)
+	checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, value, p))
+	checkSignedHistory(t, o, body, strings.ReplaceAll(body, value, p))
+	if knownCustomName("", other) {
+		t.Fatal("collision marked another login as a secret")
+	}
+}
+
+// The signed pass normally looks up only secrets. Even a memo with
+// a login there must not expose an internal finder in a warning.
+func TestSignedKnownFinder(t *testing.T) {
+	Forget()
+	defer Forget()
+	var hits []Hit
+	o := Options{Secrets: true, Actions: map[string]string{"USERNAME": Warn},
+		Seen: func(h Hit) { hits = append(hits, h) }}
+	const text = "developer"
+	sentSpans(sentKnown, text, o, func() []span {
+		return []span{{start: 0, end: len(text), kind: "USERNAME", by: sentCustom}}
+	})
+	const body = `{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"developer","signature":"Eqk1"}]}]}`
+	checkSignedHistory(t, o, body, body)
+	if len(hits) != 1 || hits[0].By != ByKnown || hits[0].Action != Warn {
+		t.Errorf("signed hits %+v", hits)
+	}
 }
 
 func TestSignedValuesIgnoreEmptyMatch(t *testing.T) {
