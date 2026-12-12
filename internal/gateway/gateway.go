@@ -8765,6 +8765,12 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// the stream it was asked as, built from the whole reply
 		res = streamedWhole(to, res)
 	}
+	if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
+		// A refusal may name only the field (refusesSentThinkingOff).
+		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
+			at.thinkingDisabled = topGet(body, "thinking").Get("type").String() == "disabled"
+		}
+	}
 	return res, nil
 }
 
@@ -9902,7 +9908,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
 			}
-		} else if nb, ok := withoutThinkingOff(body); ok && refusesThinkingOff(b) {
+		} else if nb, ok := withoutThinkingOff(body); ok && refusesSentThinkingOff(r.Context(), b) {
 			s.markUnfit(p.ID, offRefused(model), proto)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
@@ -11330,7 +11336,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			}
 			continue
 		}
-		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && refusesThinkingOff(b) {
+		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && refusesSentThinkingOff(ctx, b) {
 			// a vendor's model that always thinks (GLM-5.3, #699) refuses
 			// the thinking off a client asked for (#1636): asked again
 			// thinking at its least, as it was before, and so from then on

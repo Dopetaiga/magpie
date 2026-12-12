@@ -38,6 +38,9 @@ type wireAt struct {
 	// gemini: the try asks a Gemini model, whose builder says the level in
 	// its own fields, read from the body as it goes out (noteWireLevel)
 	gemini bool
+	// thinkingDisabled: the Messages request answered 400 went out
+	// with thinking.type disabled, after the model's and provider's changes.
+	thinkingDisabled bool
 }
 
 type wireAtKey struct{}
@@ -45,6 +48,17 @@ type wireAtKey struct{}
 // withWireAt is ctx carrying w, which forwardTranslated fills.
 func withWireAt(ctx context.Context, w *wireAt) context.Context {
 	return context.WithValue(ctx, wireAtKey{}, w)
+}
+
+// A 400 naming only thinking.type (#9833) refuses disabled only when
+// that is what went out. thinkingOffAsTaken or a provider's extra fields
+// can replace it, and a side call has no record of the body sent.
+func refusesSentThinkingOff(ctx context.Context, b []byte) bool {
+	if refusesThinkingOff(b) {
+		return true
+	}
+	w, _ := ctx.Value(wireAtKey{}).(*wireAt)
+	return w != nil && w.thinkingDisabled && strings.EqualFold(strings.TrimSpace(provider.VendorWords(b)), "unsupported thinking.type")
 }
 
 // noteWireEffort leaves, where the request's context has a place for it,
