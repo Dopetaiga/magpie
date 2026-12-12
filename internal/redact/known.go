@@ -44,6 +44,10 @@ var (
 	// login. Keep its origin for signed text as long as values keeps the
 	// stand-in. Like values, this is in memory only and guarded by mu.
 	customNames = map[string]bool{}
+	// Where a login and a separate SECRET stand for the same value,
+	// remember that fact by the winning placeholder for signed text.
+	// Rebuilt with known from the placeholders still in values.
+	secretLogins = map[string]bool{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -70,6 +74,9 @@ func addKnown(p, v string) {
 		if k.v == v {
 			// one value under two kinds: the same one wins whichever came
 			// first, so it is the same after reindexKnown
+			if kind == "SECRET" && k.kind == "USERNAME" || kind == "USERNAME" && k.kind == "SECRET" {
+				secretLogins[min(p, k.p)] = true
+			}
 			if p < k.p {
 				known[head][i] = knownValue{v, p, kind}
 				knownGen.Add(1)
@@ -92,6 +99,7 @@ func reindexKnown() {
 		}
 	}
 	known = map[string][]knownValue{}
+	secretLogins = map[string]bool{}
 	knownBits = [1 << 14]uint64{}
 	knownGen.Add(1)
 	for p, v := range values {
@@ -109,22 +117,22 @@ func noteCustomName(p, v string) {
 
 // Check the suffix by itself with an empty prefix, or the original
 // name with the part that a masked word took from the start.
-func knownCustomName(prefix, v string) bool {
+func knownName(prefix, v string) (custom, secret bool) {
 	if len(prefix)+len(v) < minKnown {
-		return false
+		return false, false
 	}
 	mu.RLock()
 	defer mu.RUnlock()
-	if len(customNames) == 0 {
-		return false
+	if len(customNames) == 0 && len(secretLogins) == 0 {
+		return false, false
 	}
 	s := prefix + v
 	for _, k := range known[s[:minKnown]] {
 		if k.v == s {
-			return customNames[k.p]
+			return customNames[k.p], secretLogins[k.p]
 		}
 	}
-	return false
+	return false, false
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
@@ -307,8 +315,16 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	if _, personal := kindCats[known]; known != "" && !personal && o.Actions[known] != Warn {
 		return true, false
 	}
-	complete := knownCustomName("", value)
-	clipped := prefix != "" && !complete && knownCustomName(prefix, value)
+	complete, secret := knownName("", value)
+	var clipped bool
+	if prefix != "" && !complete {
+		var whole bool
+		clipped, whole = knownName(prefix, value)
+		secret = secret || whole
+	}
+	// The login can win in addKnown, hiding the key on the next turn.
+	// This changes only signed text. Keep the login's own history.
+	protect = secret && o.Actions["SECRET"] != Warn
 	if !h.checked {
 		h.hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
 		if h.hasRule {
@@ -317,7 +333,7 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 		h.checked = true
 	}
 	if !h.hasRule {
-		return complete || clipped, complete
+		return protect || complete || clipped, complete
 	}
 	// As for sentKnown, editing the rule doesn't change a known value.
 	// The keyed text binds Route, Secrets, Personal and Kinds. Include both
@@ -344,7 +360,7 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 		// Keep its old substitution without learning a new origin.
 		return true, false
 	}
-	return false, false
+	return protect, false
 }
 
 // found starts with the winning span, before pastUsers shortened it.
