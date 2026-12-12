@@ -4220,26 +4220,27 @@ magpie.plugin("library", (ctx) => {
         }
         syncFold();
       };
-      // one heading over the list, with what the skills' has (#1027): the
-      // order, Select, every server on or off for every agent shown, one
-      // agent's (#475, or out of a hidden one) and every server out
+      // Keep Add with the heading when the other controls wrap onto a
+      // line of their own, and when there's nothing to put under More.
       const many = lib.servers.length > 1, by = byAgentRows("servers").length;
+      const rh = el("div", "row-head lib-serverhead");
+      rh.append(el("span", "label", t("In the library")), el("span", "grow"),
+        button(t("＋ Add server"), "action lib-updall", () => editServer(null)));
       if (many || by) {
-        const rh = el("div", "row-head lib-serverhead");
-        rh.append(el("span", "label", t("In the library")), el("span", "grow"));
-        if (many) rh.append(sortBy("libServers", NAME_SORTS, fill));
+        const acts = el("div", "lib-acts");
+        if (many) acts.append(sortBy("libServers", NAME_SORTS, fill));
+        if (many && all.length) acts.append(pickButton("servers"));
         // the rest under ⋯, as the skills' (ryanpascal on Discord)
-        if (many && all.length) rh.append(pickButton("servers"));
-        rh.append(barMore([
+        acts.append(barMore([
           ...many && all.length ? everyButtons("servers", all).map((b) => [b, GLYPH.power]) : [],
           by && [byAgentButton("servers"), GLYPH.person],
           null,
           many && [removeEveryButton("servers"), GLYPH.trash],
         ]));
-        body.append(rh);
+        rh.append(acts);
       }
       fill();
-      body.append(list, offHead, offList);
+      body.append(rh, list, offHead, offList);
       if (picking) body.append(pickBar(all));
       const after = el("div", "after-list");
       after.append(button(t("＋ Add server"), "", () => editServer(null)));
@@ -13019,6 +13020,7 @@ magpie.plugin("library", (ctx) => {
       else if (e.key === "Enter") { clearTimeout(m.timer); fetchMarket(kind); }
     };
     find.append(glyph(GLYPH.search, "lib-mini"), inp, el("span", "mk-spin"));
+    if (kind === "mcp") find.append(button(t("＋ Add one yourself"), "action", () => editServer(null)));
     box.append(find);
     box.append(el("div", "mk-grid"));
     drawMarket(kind, box); // now, so the page keeps its scroll across a render

@@ -678,6 +678,11 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-find input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; font-size: 13px; color: var(--fg); }
 .mk-find input::placeholder { color: var(--faint); }
 .mk-find input::-webkit-search-cancel-button { -webkit-appearance: none; }
+/* Keep space to type beside Add on a phone. Wrap the button if a longer
+   translation or larger text would squeeze the input further. */
+.mk[data-market="mcp"] .mk-find { flex-wrap: wrap; gap: 4px; height: auto; min-height: 36px; padding: 3px 4px 3px 8px; }
+.mk[data-market="mcp"] .mk-find input { min-width: 6em; height: auto; align-self: stretch; }
+.mk[data-market="mcp"] .mk-find button { margin-left: auto; padding-inline: 6px; }
 /* omp's install field, apart from the last omp's list above it */
 .lib-omp-add { margin-top: 20px; }
 .mk-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--fg-2); opacity: 0; transition: opacity .15s; }
