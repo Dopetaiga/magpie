@@ -667,9 +667,13 @@ the key's leaves the call as asked, with a log line (`compactRefused`).
      **When a login is also a secret.** A home rule that wins the ordinary
      match still supplies the stand-in and the reported hit. The same value
      can also be a tool key, a password or a custom token. [`addKnown`](../../internal/redact/known.go)
-     keeps links to the other live secret placeholders. The signed pass
-     checks the actual value of each, including a suffix left by a masked
-     word. The same test applies to a saved known match. Personal kinds
+     keeps links to the other live secret and login placeholders. A shaped
+     password can win the known match. Even with that password set to Warn,
+     a custom `USERNAME` rule still protects the same value if it matched
+     the login, including after the login became known
+     (`TestSignedCustomNameBehindShapedPassword`). The signed pass checks
+     the actual value of each placeholder, including a suffix left by a
+     masked word. The same test applies to a saved known match. Personal kinds
      and `TERM` supply no independent secret. With Secrets on, any secret
      kind still masked protects the value even inside a word. Warn affects
      just its own kind. A live kind set to Warn still identifies the source

@@ -44,9 +44,9 @@ var (
 	// login. Keep its origin for signed text as long as values keeps the
 	// stand-in. Like values, this is in memory only and guarded by mu.
 	customNames = map[string]bool{}
-	// The losing secret placeholders for the same value, by the
-	// winner's placeholder. Only signed text needs the other kinds.
-	otherSecrets = map[string][]string{}
+	// Other secret and login placeholders for the same value, by the
+	// winner's placeholder. A custom rule can mark a login later.
+	otherSources = map[string][]string{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -76,15 +76,15 @@ func addKnown(p, v string) {
 			winner, loser := k.p, p
 			if p < k.p {
 				winner, loser = p, k.p
-				if others := otherSecrets[k.p]; len(others) > 0 {
-					otherSecrets[p] = others
-					delete(otherSecrets, k.p)
+				if others := otherSources[k.p]; len(others) > 0 {
+					otherSources[p] = others
+					delete(otherSources, k.p)
 				}
 				known[head][i] = knownValue{v, p, kind}
 				knownGen.Add(1)
 			}
-			if winner != loser && secretKind(kindOf(loser)) {
-				otherSecrets[winner] = append(otherSecrets[winner], loser)
+			if kind := kindOf(loser); winner != loser && (kind == "USERNAME" || secretKind(kind)) {
+				otherSources[winner] = append(otherSources[winner], loser)
 			}
 			return
 		}
@@ -104,7 +104,7 @@ func reindexKnown() {
 		}
 	}
 	known = map[string][]knownValue{}
-	otherSecrets = map[string][]string{}
+	otherSources = map[string][]string{}
 	knownBits = [1 << 14]uint64{}
 	knownGen.Add(1)
 	for p, v := range values {
@@ -130,20 +130,24 @@ func knownName(prefix, v string, secrets []string) (bool, []string) {
 	mu.RLock()
 	defer mu.RUnlock()
 	s := prefix + v
-	for _, k := range known[s[:minKnown]] {
-		if k.v == s {
-			if secretKind(k.kind) && values[k.p] == s {
-				secrets = append(secrets, k.kind)
-			}
-			for _, p := range otherSecrets[k.p] {
-				if values[p] == s {
-					secrets = append(secrets, kindOf(p))
-				}
-			}
-			return customNames[k.p], secrets
+	custom := false
+	collect := func(p, kind string) {
+		if kind == "USERNAME" {
+			custom = custom || customNames[p] && values[p] == s
+		} else if secretKind(kind) && values[p] == s {
+			secrets = append(secrets, kind)
 		}
 	}
-	return false, secrets
+	for _, k := range known[s[:minKnown]] {
+		if k.v == s {
+			collect(k.p, k.kind)
+			for _, p := range otherSources[k.p] {
+				collect(p, kindOf(p))
+			}
+			break
+		}
+	}
+	return custom, secrets
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or

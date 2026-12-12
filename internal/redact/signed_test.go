@@ -754,6 +754,126 @@ func TestSignedToolSecretShape(t *testing.T) {
 	}
 }
 
+// With Shape the password starts with a capital and wins over the
+// lowercase login. Warn on the password must leave a custom rule's
+// protection in place, but a home login alone has no such protection.
+func TestSignedCustomNameBehindShapedPassword(t *testing.T) {
+	const value = "A7QkAb12"
+	for _, order := range []string{"cp", "pc", "lp", "pl"} {
+		t.Run(order, func(t *testing.T) {
+			signedMemoDir(t)
+			o := Options{Route: "demo", Personal: true, Secrets: true, Shape: true, Kinds: map[string]bool{"home": true},
+				Rules: []Rule{{Kind: "username", Regex: `ref=(A7QkAb12)`}}}
+			login := standInOf(value)
+			password, ok := shapeOf("PASSWORD", value)
+			if !ok || password >= login {
+				t.Fatal("expected the shaped password to win")
+			}
+			warm := func(source, replacement string) {
+				t.Helper()
+				body := strings.Replace(source, "buildbot", value, 1)
+				checkSignedHistory(t, o, body, strings.Replace(body, value, replacement, 1))
+			}
+			for _, source := range order {
+				switch source {
+				case 'c':
+					warm(tokenLogin, login)
+				case 'p':
+					warm(passwordLogin, password)
+				case 'l':
+					warm(`{"messages":[{"role":"user","content":"/home/buildbot/seed"}]}`, login)
+				}
+			}
+			o.Actions = map[string]string{"PASSWORD": Warn}
+			check := func(leaf string, protect bool) {
+				t.Helper()
+				body := strings.NewReplacer("buildbot", value, "src", leaf).Replace(homeLogin)
+				n := 1
+				if protect {
+					n = 2
+				}
+				var hits []Hit
+				opts := o
+				opts.Seen = func(h Hit) { hits = append(hits, h) }
+				checkSignedHistory(t, opts, body, strings.Replace(body, value, login, n))
+				if known := knownSpans(value, o); len(known) != 1 || known[0].kind != "PASSWORD" {
+					t.Fatalf("known winner changed: %+v", known)
+				}
+				// Only an unmasked occurrence reaches the signed
+				// pass's separate lookup of known secrets.
+				if !protect {
+					if len(hits) != 2 || hits[1].Kind != "PASSWORD" || hits[1].By != ByKnown || hits[1].Action != Warn {
+						t.Fatalf("missing password warning: %+v", hits)
+					}
+					hits = hits[:1]
+				}
+				if len(hits) != 1 || hits[0].Kind != "USERNAME" || hits[0].By != ByRule {
+					t.Fatalf("unexpected hits: %+v", hits)
+				}
+			}
+			custom := strings.Contains(order, "c")
+			check("src", custom)
+			mu.Lock()
+			reindexKnown()
+			mu.Unlock()
+			check("docs", custom)
+			if !custom {
+				// A rule can claim an existing stand-in after both
+				// placeholders and the ordinary match are known.
+				warm(tokenLogin, login)
+			}
+			check("src", true)
+			check("dist", true)
+			o.Secrets = false
+			body := strings.ReplaceAll(homeLogin, "buildbot", value)
+			checkSignedHistory(t, o, body, strings.Replace(body, value, login, 1))
+		})
+	}
+}
+
+func TestSignedCustomNameEviction(t *testing.T) {
+	Forget()
+	defer Forget()
+	o := Options{Route: "demo", Personal: true, Secrets: true, Shape: true, Kinds: map[string]bool{"home": true},
+		Rules: []Rule{{Kind: "username", Regex: `ref=([AB]7QkAb12)`}}}
+	const lost, kept = "A7QkAb12", "B7QkAb12"
+	for _, v := range []string{lost, kept} {
+		Mask("ref="+v, o)
+		Mask("postgres://app:"+v+"@db:5432/repo", o)
+	}
+	o.Actions = map[string]string{"PASSWORD": Warn}
+	for _, v := range []string{lost, kept} {
+		body := strings.ReplaceAll(homeLogin, "buildbot", v)
+		checkSignedHistory(t, o, body, strings.ReplaceAll(body, v, standInOf(v)))
+	}
+	// Keep one password and the other login through a real eviction.
+	for i := 0; len(values) < maxValues; i++ {
+		placeholder("TERM", fmt.Sprint(i))
+	}
+	shaped("PASSWORD", lost)
+	userStandIn(kept, false)
+	placeholder("TERM", "make room")
+	for _, v := range []string{lost, kept} {
+		login := standInOf(v)
+		password, _ := shapeOf("PASSWORD", v)
+		_, hasLogin := Value(login)
+		_, hasPassword := Value(password)
+		if hasLogin != (v == kept) || hasPassword != (v == lost) {
+			t.Fatalf("unexpected survivors for %s: login %t, password %t", v, hasLogin, hasPassword)
+		}
+		n := 1
+		if v == kept {
+			n = 2
+		}
+		// A new directory has no saved origin. Making the same
+		// stand-in again must not bring back the old custom mark.
+		for _, leaf := range []string{"docs", "dist"} {
+			body := strings.NewReplacer("buildbot", v, "src", leaf).Replace(homeLogin)
+			checkSignedHistory(t, o, body, strings.Replace(body, v, login, n))
+		}
+	}
+}
+
 func TestSignedUserNameKnownFromTool(t *testing.T) {
 	dir := signedMemoDir(t)
 	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
