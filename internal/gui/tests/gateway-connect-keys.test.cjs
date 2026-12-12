@@ -28,12 +28,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const expectSecret = (secret) => page.waitForFunction((secret) => document.querySelector("#connect .snip")?.textContent.includes(secret), secret);
       const row = (id) => page.locator(`#gatewayKeys .acc[data-key="${id}"]`);
       await page.goto("http://magpie.test/?view=gateway");
-      await snippet.waitFor();
+      const win = await page.evaluate(() => /^Win/.test(navigator.platform));
+      const assignment = win ? /^\$env:OPENAI_API_KEY="magpie"$/m : /^export OPENAI_API_KEY=magpie$/m;
+      await snippet.filter({ hasText: assignment }).waitFor();
       assert.equal(await page.locator("#connectAddress").count(), 0, "no LAN addresses before sharing is on");
       assert.equal(await page.locator("#gatewayKeysBlock").isVisible(), false, "most users never share");
       assert.equal(await page.locator("#connectKey").count(), 0, "local-only users see no gateway key picker");
       assert.equal(await page.locator("#connect").getByText(locale === "zh" ? "API 密钥" : "API key", { exact: true }).count(), 1);
-      await expectSecret('OPENAI_API_KEY=magpie');
       if (process.env.ARTIFACT_DIR) {
         await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
         await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${locale}-local-connect.png`) });
@@ -112,7 +113,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#connect").getByRole("button", { name: api, exact: true }).click();
         const base = "http://10.0.0.10:3999" + (["OpenAI", "Responses"].includes(api) ? "/v1" : "");
         assert.equal(await page.locator("#connectAddress code").textContent(), base);
-        for (const dialect of ["Shell", "curl", "Python", "Node"]) {
+        for (const dialect of [win ? "PowerShell" : "Shell", "curl", "Python", "Node"]) {
           await page.locator("#connect").getByRole("button", { name: dialect, exact: true }).click();
           const code = await snippet.textContent();
           assert(code.includes(base), `${api} ${dialect} must use the selected address`);
