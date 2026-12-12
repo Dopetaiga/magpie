@@ -2628,7 +2628,7 @@ magpie.plugin("library", (ctx) => {
     ttl.append(glyph(GLYPH.sandbox), el("b", "", "context-mode"), el("span", "grow"));
     if (cmode.node) ttl.append(el("span", "note mono", "Node.js " + cmode.node));
     card.append(ttl);
-    if (!cmode.nodeOK) {
+    if (cmode.nodeOK === false && cmode.nodeMin) {
       card.append(el("p", "lib-rtk-note lib-rtk-err lib-ctx-node", cmode.node
         ? t("context-mode runs on Node.js {min} or later, and this computer has Node.js {version}. Update it, then Check again.", { min: cmode.nodeMin, version: cmode.node })
         : t("context-mode runs on Node.js {min} or later, and this computer has no Node.js. Install it, then Check again.", { min: cmode.nodeMin })));
@@ -2643,18 +2643,18 @@ magpie.plugin("library", (ctx) => {
         ? t("magpie couldn't read what context-mode kept out: {why}", { why: cmode.statsErr })
         : t("Nothing kept out yet: an agent's tool calls are counted once it has context-mode and is restarted."));
     if (st?.calls || cmode.statsErr) gain.append(" ", el("span", "lib-rtk-scope", t("context-mode's own count (ctx_stats), every project on this computer.")));
-    card.append(gain);
+    if (st || cmode.statsErr) card.append(gain);
     if (st?.days?.length) card.append(ctxChart(st.days));
     const acts = el("div", "lib-acts");
-    acts.append(button(t("Get context-mode"), "", () => browse(cmode.url)));
+    if (cmode.url) acts.append(button(t("Get context-mode"), "", () => browse(cmode.url)));
     if (!cmode.nodeOK) acts.append(button(t("Check again"), "action", () => { cmode = null; render(); }));
-    card.append(acts);
+    if (acts.childElementCount) card.append(acts);
     body.append(card);
     const rh = el("div", "row-head");
     rh.append(el("span", "label", t("Agents")), el("span", "grow"), el("span", "note", t("restart an agent after switching it")));
     body.append(rh);
     const list = el("div", "list lib-list");
-    const rows = cmode.agents.filter((a) => !isHidden(a));
+    const rows = (cmode.agents ?? []).filter((a) => !isHidden(a));
     const [near, far] = splitChosen(rows, "ctxmode", (a) => a.on);
     // context-mode records an agent by its kind (claude-code, codex…): a
     // kind with two rows here (two Claude Code folders) can't be told apart;

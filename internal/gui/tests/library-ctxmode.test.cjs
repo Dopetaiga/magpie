@@ -46,6 +46,7 @@ const view = (node, on, rec) => ({
   node, nodeMin: "24.15.0", nodeOK: node === "24.15.0", url: "https://github.com/mksglu/context-mode",
   agents: [
     { id: "claude", name: "Claude Code", icon: "", on: on.has("claude") },
+    { id: "pi", name: "Pi", icon: "", on: true },
     { id: "codex", name: "Codex", icon: "", on: on.has("codex") },
     { id: "gemini", name: "Gemini CLI", icon: "", on: on.has("gemini") },
   ],
@@ -57,7 +58,7 @@ function server(lang, node, calls, rec) {
     const req = route.request(), url = new URL(req.url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light" } } });
+    if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light", agentsHidden: ["pi"] } } });
     if (url.pathname === "/api/plugins") return route.fulfill({ json: { plugins: [] } });
     if (url.pathname === "/api/library") return route.fulfill({ json: lib() });
     if (url.pathname === "/api/library/ctxmode") {
@@ -132,6 +133,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const row = (name) => v.locator(".lib-row").filter({ has: page.locator(".name", { hasText: new RegExp(`^${name}$`) }) });
         const sw = (name) => row(name).getByRole("switch");
         await sw("Claude Code").waitFor();
+        assert.deepEqual(await v.locator(".lib-row .name").allTextContents(), ["Claude Code", "Codex", "Gemini CLI"], "in order, without hidden Pi");
         const use = (name) => row(name).locator(".lib-ctx-use").evaluateAll((ts) => ts.map((x) => x.textContent));
 
         // the sidebar (its list shows from 1100px): its row right after

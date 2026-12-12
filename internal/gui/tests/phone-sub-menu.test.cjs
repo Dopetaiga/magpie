@@ -33,7 +33,7 @@ function serve(lang, agentless) {
     if (url.pathname === "/api/providers") return json(providers);
     if (url.pathname === "/api/settings") return json({ lang, theme: "light", web: true });
     if (url.pathname === "/api/library") return json(lib(agentless ? [] : [claude]));
-    // RTK and billion-context, not installed: the list's last tabs
+    // RTK and billion-context, not installed
     if (/^\/api\/library\/(rtk|bili)$/.test(url.pathname)) return json({ path: "", version: "", url: "", agents: [{ id: "claude", name: "Claude Code", icon: "", on: false }] });
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);
@@ -130,6 +130,39 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       assert.ok(fit.rows === 1 && fit.right <= 1 && fit.left >= -1 && fit.over <= 1, `the agentless Library's four tabs fit at 390px: ${JSON.stringify(fit)}`);
       assert.deepEqual([...page.errors, ...plugins.errors, ...few.errors], []);
+    });
+  }
+
+  for (const reply of [{}, { agents: null }]) {
+    test(`${engine}: context-mode opens from the phone menu with ${JSON.stringify(reply)}`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await open(browser, "en", "library");
+      const view = page.locator("#view-library");
+      let reads = 0;
+      await page.route("**/api/library/ctxmode", (route) => route.fulfill({
+        json: ++reads === 1 ? reply : { nodeOK: true, agents: [{ ...claude, on: false }] },
+      }));
+      // The menu can say context-mode before its reply has been drawn (#9889).
+      const failed = new Promise((resolve) => page.once("pageerror", resolve));
+      await view.locator(".sub-menu").tap();
+      await page.locator(".sub-menu-pop").getByText("context-mode", { exact: true }).tap();
+      const empty = view.locator(".lib-list .lib-none");
+      await Promise.race([empty.waitFor(), failed]);
+      assert.deepEqual(page.errors, []);
+      assert.match(await empty.innerText(), /None of your agents can take context-mode/);
+      assert.equal(await view.locator(".lib-row, .lib-ctx-node, .lib-ctx-gain").count(), 0);
+      assert.equal(await view.getByRole("button", { name: "Get context-mode" }).count(), 0);
+      assert.equal(reads, 1);
+
+      await view.getByRole("button", { name: "Check again" }).tap();
+      await view.getByRole("switch", { name: /Claude Code/ }).waitFor();
+      assert.equal(await empty.count(), 0);
+      assert.equal(reads, 2);
+      await view.locator(".sub-menu").tap();
+      await page.locator(".sub-menu-pop").getByText("Instructions", { exact: true }).tap();
+      await view.locator('.lib-tabs [data-seg="instructions"].on').waitFor({ state: "attached" });
+      assert.deepEqual(page.errors, []);
     });
   }
 
