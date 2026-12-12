@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -54,11 +55,17 @@ func TestSyncSkillsBySourceAndLeftOut(t *testing.T) {
 	if !strings.HasPrefix(addr, "file:///") {
 		addr = "file:///" + strings.TrimPrefix(addr, "file://") // C:/… on Windows
 	}
-	withGit := func(c computer) {
-		t.Helper()
-		if err := os.Symlink(git, filepath.Join(string(c), "bin", "git")); err != nil {
+	// Windows looks for git.exe and may require privileges to make a link.
+	// On Unix keep the rest of git's folder off PATH.
+	gitBin := filepath.Dir(git)
+	if runtime.GOOS != "windows" {
+		gitBin = t.TempDir()
+		if err := os.Symlink(git, filepath.Join(gitBin, "git")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	withGit := func() {
+		t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+gitBin)
 	}
 
 	f, srv := newFakeS3(t)
@@ -69,7 +76,7 @@ func TestSyncSkillsBySourceAndLeftOut(t *testing.T) {
 
 	// A: pdf from the repository, and a skill of its own too big to go
 	a.use(t)
-	withGit(a)
+	withGit()
 	if _, err := library.InstallSkills(addr, []string{"skills/pdf"}, []string{"claude"}); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +109,7 @@ func TestSyncSkillsBySourceAndLeftOut(t *testing.T) {
 		t.Fatalf("B's sync: error %q, problems %q", v.Error, v.LibraryProblems)
 	}
 	// git here now: Update fetches it, the whole of it, and nothing is said
-	withGit(b)
+	withGit()
 	if _, err := library.UpdateSkill("pdf", false); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +127,7 @@ func TestSyncSkillsBySourceAndLeftOut(t *testing.T) {
 	}
 	// what B never had of mine isn't taken from A by B's sync
 	a.use(t)
+	withGit()
 	if err := Now(ctx); err != nil {
 		t.Fatal(err)
 	}
