@@ -2,6 +2,7 @@ package agent
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -77,6 +78,33 @@ func TestClaudeCodeInMoreThanOneFolder(t *testing.T) {
 	}
 }
 
+func putClaudeOnPath(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATHEXT", ".EXE;.BAT;.CMD")
+		return file(t, filepath.Join(bin, "claude.cmd"), "@exit /b 0\r\n")
+	}
+	return file(t, filepath.Join(bin, "claude"), "#!/bin/sh\n")
+}
+
+func checkClaudeFolderStart(t *testing.T, a *Agent, dir, cli string) {
+	t.Helper()
+	d, bin := a.ClaudeFolder()
+	if d != dir {
+		t.Fatalf("%s starts on %q, want %q", a.ID, d, dir)
+	}
+	if bin == "claude" {
+		path, err := exec.LookPath(bin)
+		if err != nil || !samePath(path, cli) {
+			t.Fatalf("%s: claude resolves to %q (%v), want %q", a.ID, path, err, cli)
+		}
+	} else if runtime.GOOS != "windows" || !samePath(bin, cli) {
+		t.Fatalf("%s starts as %q, want claude on PATH at %q", a.ID, bin, cli)
+	}
+}
+
 // FremontDango on Discord: another Claude Code is made from magpie. The
 // folder holds an empty settings.json and nothing of ~/.claude's, its row
 // is listed at once, and it starts as claude on that folder.
@@ -84,10 +112,7 @@ func TestNewClaudeFolder(t *testing.T) {
 	home, mainSettings := claudeDottedHome(t, provider.Provider{ID: "relay", Name: "Relay", Anthropic: "https://example.test", Key: "k",
 		Models: []string{"claude-sonnet-4.5"}}, `{"theme": "dark"}`)
 	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), `{"secret": 1}`)
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "claude"), "#!/bin/sh\n")
-	os.Chmod(filepath.Join(bin, "claude"), 0o755)
-	t.Setenv("PATH", bin)
+	cli := putClaudeOnPath(t)
 
 	id, created, err := newClaudeFolderIn(home, " Work ")
 	if err != nil || id != "claude#work" || !created {
@@ -107,18 +132,11 @@ func TestNewClaudeFolder(t *testing.T) {
 	if b, _ := os.ReadFile(mainSettings); string(b) != `{"theme": "dark"}` {
 		t.Fatalf("~/.claude/settings.json became %s", b)
 	}
-	var row *Agent
-	for _, a := range claudeDirAgents(home) {
-		if a.ID == id {
-			row = a
-		}
-	}
+	row := FindByID(claudeDirAgents(home), id)
 	if row == nil || !row.Detected() {
 		t.Fatalf("no detected row %s after making it", id)
 	}
-	if d, b := row.ClaudeFolder(); d != dir || b != "claude" && runtime.GOOS != "windows" {
-		t.Fatalf("starts as %q on %q, want claude on %s", b, d, dir)
-	}
+	checkClaudeFolderStart(t, row, dir, cli)
 	// a claude PATH doesn't find is named by its path
 	t.Setenv("PATH", t.TempDir())
 	if _, b := row.ClaudeFolder(); b == "claude" {
@@ -172,32 +190,21 @@ func TestNewClaudeFolder(t *testing.T) {
 func TestClaudeFolderStartsOnlyFolderRows(t *testing.T) {
 	home, _ := claudeDottedHome(t, provider.Provider{ID: "relay", Name: "Relay", Anthropic: "https://example.test", Key: "k",
 		Models: []string{"claude-sonnet-4.5"}}, `{}`)
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "claude"), "#!/bin/sh\n")
-	os.Chmod(filepath.Join(bin, "claude"), 0o755)
-	t.Setenv("PATH", bin)
+	cli := putClaudeOnPath(t)
 	writeFile(t, filepath.Join(desktopIsolatedClaudeDir(home), "settings.json"), `{}`)
-	writeFile(t, filepath.Join(home, ".claude-a", "settings.json"), `{}`)
-	n := 0
-	for _, a := range claudeDirAgents(home) {
-		d, _ := a.ClaudeFolder()
-		switch a.ID {
-		case "claude#a":
-			n++
-			if d == "" {
-				t.Fatal("claude#a has no start")
-			}
-		default:
-			n++
-			if d != "" {
-				t.Fatalf("%s starts on %s", a.ID, d)
-			}
+	dir := filepath.Join(home, ".claude-a")
+	writeFile(t, filepath.Join(dir, "settings.json"), `{}`)
+
+	rows := claudeDirAgents(home)
+	extra := FindByID(rows, "claude#a")
+	desktop := FindByID(rows, "claude#magpie-desktop")
+	if len(rows) != 2 || extra == nil || desktop == nil {
+		t.Fatalf("rows %v, want claude#a and claude#magpie-desktop only", ids(rows))
+	}
+	checkClaudeFolderStart(t, extra, dir, cli)
+	for _, a := range []*Agent{desktop, claude(home)} {
+		if d, bin := a.ClaudeFolder(); d != "" || bin != "" {
+			t.Fatalf("%s starts as %q on %q, want no folder start", a.ID, bin, d)
 		}
-	}
-	if n != 2 {
-		t.Fatalf("%d rows", n)
-	}
-	if d, _ := claude(home).ClaudeFolder(); d != "" {
-		t.Fatalf("the claude row starts on %s", d)
 	}
 }
