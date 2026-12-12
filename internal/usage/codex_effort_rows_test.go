@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // threadRows are the rows of a whole ledger that carry a Codex thread.
@@ -73,31 +74,49 @@ func TestCodexModelEffortLetsUnrelatedCallsGo(t *testing.T) {
 	for i := range calls {
 		Append(Record{Time: now.Add(-time.Duration(i) * time.Second), Agent: "claude-code", Provider: "anthropic", Model: "claude-opus-5-5", Input: 40 + i, Output: 4, Status: 200, RequestID: fmt.Sprintf("req_%d", i), Session: fmt.Sprintf("sess%d", i%50)})
 	}
-	measure := func(fn func()) uint64 {
-		fn() // anything a first read sets up once
+	records := 0
+	Visit(time.Time{}, func(Record) { records++ })
+	if records != calls+1 {
+		t.Fatalf("the log has %d calls, want %d", records, calls+1)
+	}
+
+	// Share the listing as the Sessions page does. Listing the Codex
+	// folders again could cost a fresh 64 KiB ReadDir buffer on Windows
+	// for both the calls and their identities (#9357).
+	defer sessions.OneListing()()
+	testenv.CompactEnv(t)
+	// A reader of our own makes each ask build the answer.
+	old := LogCalls
+	reads := 0
+	LogCalls = func(since time.Time) []sessions.Call {
+		reads++
+		return codexCalls(since)
+	}
+	t.Cleanup(func() { LogCalls = old })
+	CodexModelEffort(All) // take the listing and set up the first read
+
+	// Every build must fit in a packed row per call, including the
+	// work shared by all the rows (#5978).
+	rows := uint64(calls+1) * uint64(unsafe.Sizeof(packedRow{}))
+	for range 3 {
+		reads = 0
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		fn()
+		got := CodexModelEffort(All)
 		runtime.ReadMemStats(&after)
-		return after.TotalAlloc - before.TotalAlloc
-	}
-	// the session files read by a reader of their own: a build each ask
-	old := LogCalls
-	LogCalls = codexCalls
-	t.Cleanup(func() { LogCalls = old })
-	if got := CodexModelEffort(All); len(got["main-a"]) != 1 {
-		t.Fatalf("main-a's consumption: %+v", got)
-	}
-	// a packed row a call: the bar was a visit of the log, but a visit
-	// decodes into a lent buffer now (#2278), and took 74 KB or 289 KB as
-	// a pool kept it or not
-	rows := uint64(calls+1) * uint64(unsafe.Sizeof(packedRow{}))
-	build := measure(func() { CodexModelEffort(All) })
-	t.Logf("a build allocated %d bytes, the log's rows are %d", build, rows)
-	// the thread's own rows and the sets of its ids, less than a packed
-	// row for each unrelated call
-	if build > rows {
-		t.Fatalf("a build over %d unrelated calls allocated %d bytes, a packed row each is %d", calls, build, rows)
+
+		if reads != 1 {
+			t.Fatalf("read the Codex calls %d times, want one build", reads)
+		}
+		row, ok := findModelEffort(got["main-a"], "m", "")
+		if len(got) != 1 || len(got["main-a"]) != 1 || !ok || row.Input != 20 || row.Output != 3 {
+			t.Fatalf("want only main-a's gateway call: %+v", got)
+		}
+		build := after.TotalAlloc - before.TotalAlloc
+		t.Logf("a build allocated %d bytes, the log's rows are %d", build, rows)
+		if build > rows {
+			t.Errorf("a build over %d unrelated calls allocated %d bytes, a packed row each is %d", calls, build, rows)
+		}
 	}
 }
