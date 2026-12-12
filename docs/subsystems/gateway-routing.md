@@ -4346,8 +4346,42 @@ members' kinds (`unionKinds` in `buildGroupEntries`, so `/v1/models` lists
 only to the members that take one, else those nothing is known of, else a
 400 naming the group. PDFs (#5452) are not handled here.
 
-A sound (`isAudio`: a `File` part of `audio/*`, Gemini's `inlineData` or
-Chat's `input_audio`) goes to a plugin's Messages model as an `audio`
+Covered by `TestPluginGetsTheVideoBlock` (the reporter's body to a plugin),
+`TestVideoReachesEveryAPI`, `TestVideoForAModelThatTakesNone`,
+`TestGroupVideoGoesToMembersThatTakeIt` and `TestGroupInputsAreItsMembers`.
+
+## A recording the client gives the model
+
+When a Responses request is translated, `input_audio` keeps its place
+among the words, images and files (`responsesAudio` in
+[`responses.go`](../../internal/gateway/responses.go), #9897). This
+applies to a `message` with `role: "user"`, even with `type` omitted.
+Developer reminders and `agent_message` items can become user turns
+during translation but do not gain recordings. Codex's
+`audio_url` takes a data URL. An `audio_url` or a `file_id` rules out
+Chat's nested `input_audio.data` even when the reference is unusable.
+Null counts as absent. Nested data takes its type from `format` (WAV by
+default, `audioType`) or from its own data URL. In either field a data
+URL needs an audio type, the `;base64` marker and a nonempty payload.
+The gateway never fetches a recording. It skips empty recordings,
+non-audio types and payloads containing a colon. A payload starting
+with `//` can be an MP3. The check ignores surrounding whitespace and
+allows standard base64 characters, CR/LF and trailing `=` padding. It
+skips `//localhost/audio;v=1` and `//localhost/audio=v1` but keeps
+`//localhost/clip` as opaque data. It leaves the payload itself untrimmed.
+The gateway normalizes base64 where possible (`stdBase64`) and leaves
+validation of the recording to the vendor. A tool's output goes through
+`toolOutput` separately.
+
+An inline sound (`isAudio`, a `File` part of `audio/*`) from Responses,
+Chat's `input_audio` or Gemini's `inlineData` goes to Gemini, including
+Gemini on Vertex AI, as `inlineData`. Chat gets `[attachment audio/…]`
+(`attachmentText`). On translation to Responses, only a user's inline
+recording for a Codex account whose model takes audio goes as `audio_url`.
+Other recordings go as attachment text. A native Codex relay keeps its
+own handling (`codexAudio`).
+
+On Messages a sound goes to a plugin's model as an `audio`
 block, the video block's shape under its own type, only when the plugin's
 model is one its source says takes `audio` (`takesAudio`; `Request.audioOn`,
 set in `buildFor` for a plugin's provider) and the sound is the user's,
@@ -4359,10 +4393,9 @@ or models.dev says (`attachmentText`), as before, and so is a
 sound given by its address or in the model's turn. A routing group doesn't route by it: each member it tries is given the sound
 as that member takes it, and none is passed over or turned away for it.
 
-Covered by `TestPluginGetsTheVideoBlock` (the reporter's body to a plugin),
-`TestVideoReachesEveryAPI`, `TestVideoForAModelThatTakesNone`,
-`TestGroupVideoGoesToMembersThatTakeIt`, `TestGroupInputsAreItsMembers` and
-`TestAudioReachesAPluginModelThatTakesIt`.
+Covered by `TestAudioReachesAPluginModelThatTakesIt`. The translated
+Responses cases are in
+[`responses_audio_test.go`](../../internal/gateway/responses_audio_test.go).
 
 ## An image the describer can't describe
 

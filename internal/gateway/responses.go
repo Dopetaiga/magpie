@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -426,10 +427,10 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				var parts []Part
 				if facts {
 					if role != "assistant" {
-						parts = responsesFactParts(it.Content)
+						parts = responsesFactParts(it.Content, it.Role == "user")
 					}
 				} else {
-					parts = responsesParts(it.Content)
+					parts = responsesMessageParts(it.Content, it.Role == "user")
 				}
 				if it.Role == "system" || it.Role == "developer" {
 					for _, p := range parts {
@@ -1271,7 +1272,7 @@ func responseInstructions(r *Request) *Request {
 
 // responsesFactParts reads the part kinds and text of a Responses message for
 // readFacts without unquoting or copying inline image/file payloads.
-func responsesFactParts(raw json.RawMessage) []Part {
+func responsesFactParts(raw json.RawMessage, user bool) []Part {
 	trimmed := trimJSON(raw)
 	if len(trimmed) == 0 {
 		return nil
@@ -1296,6 +1297,7 @@ func responsesFactParts(raw json.RawMessage) []Part {
 			return false
 		}
 		var typ, textRaw, imgRaw, fileData, fileURL, fileID, fileName, fileObj []byte
+		var audioURL, inputAudio []byte
 		eachMember(el, func(k, v []byte) bool {
 			switch {
 			case keyIs(k, "type"):
@@ -1314,6 +1316,10 @@ func responsesFactParts(raw json.RawMessage) []Part {
 				textRaw = v
 			case keyIs(k, "image_url"):
 				imgRaw = v
+			case keyIs(k, "audio_url"):
+				audioURL = v
+			case keyIs(k, "input_audio"):
+				inputAudio = v
 			case keyIs(k, "file_data"):
 				fileData = v
 			case keyIs(k, "file_url"):
@@ -1325,6 +1331,7 @@ func responsesFactParts(raw json.RawMessage) []Part {
 			case keyIs(k, "file"):
 				fileObj = v
 			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"),
+				isFoldOnlyKey(k, "audio_url"), isFoldOnlyKey(k, "input_audio"),
 				isFoldOnlyKey(k, "image_url"), isFoldOnlyKey(k, "file_data"),
 				isFoldOnlyKey(k, "file_url"), isFoldOnlyKey(k, "file_id"),
 				isFoldOnlyKey(k, "filename"), isFoldOnlyKey(k, "file"):
@@ -1350,6 +1357,13 @@ func responsesFactParts(raw json.RawMessage) []Part {
 		case "input_image":
 			if jsonStringNonEmpty(imgRaw) {
 				out = append(out, Part{Kind: Image})
+			}
+		case "input_audio":
+			// A recording by itself starts a user turn (turnBegun).
+			if user {
+				if _, ok := responsesAudio(audioURL, fileID, inputAudio, shareText); ok {
+					out = append(out, Part{Kind: File})
+				}
 			}
 		case "input_file":
 			var nestedFD, nestedFID []byte
@@ -1403,12 +1417,18 @@ func responsesFactParts(raw json.RawMessage) []Part {
 		return true
 	})
 	if fallback {
-		return responsesParts(raw)
+		return responsesMessageParts(raw, user)
 	}
 	return out
 }
 
 func responsesParts(raw json.RawMessage) []Part {
+	return responsesMessageParts(raw, false)
+}
+
+// Only the client's own user messages can give a recording. An agent_message
+// and a developer reminder can become user turns during translation too.
+func responsesMessageParts(raw json.RawMessage, user bool) []Part {
 	trimmed := trimJSON(raw)
 	var s string
 	if (len(trimmed) == 0 || trimmed[0] != '[') && decodeJSON(raw, &s) == nil {
@@ -1418,21 +1438,23 @@ func responsesParts(raw json.RawMessage) []Part {
 		return []Part{{Kind: Text, Text: s}}
 	}
 	var items []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		ImageURL string `json:"image_url"`
-		Detail   string `json:"detail"`
-		FileData string `json:"file_data"`
-		FileURL  string `json:"file_url"`
-		FileID   string `json:"file_id"`
-		Filename string `json:"filename"`
-		File     struct {
+		Type       string          `json:"type"`
+		Text       string          `json:"text"`
+		ImageURL   string          `json:"image_url"`
+		Detail     string          `json:"detail"`
+		FileData   string          `json:"file_data"`
+		FileURL    string          `json:"file_url"`
+		FileID     json.RawMessage `json:"file_id"`
+		AudioURL   json.RawMessage `json:"audio_url"`
+		InputAudio json.RawMessage `json:"input_audio"`
+		Filename   string          `json:"filename"`
+		File       struct {
 			FileData string `json:"file_data"`
 			FileID   string `json:"file_id"`
 			Filename string `json:"filename"`
 		} `json:"file"`
 	}
-	decodeJSON(raw, &items)
+	decodeJSONView(raw, &items)
 	var out []Part
 	for _, it := range items {
 		switch it.Type {
@@ -1444,22 +1466,85 @@ func responsesParts(raw json.RawMessage) []Part {
 				im.Detail = it.Detail
 				out = append(out, im)
 			}
+		case "input_audio":
+			if !user {
+				continue
+			}
+			if p, ok := responsesAudio(it.AudioURL, it.FileID, it.InputAudio, copyAll); ok {
+				if data, changed := stdBase64(p.Data); changed {
+					p.Data = data
+				}
+				out = append(out, p)
+			}
 		case "input_file":
 			// a video rides the video machinery (#6135); every other file,
 			// a PDF say, is a file part, which the encoders write in their
 			// own tongue (#5452) — dropped whole before, it reached the
 			// model only when the request was relayed as sent
 			src := cmp.Or(it.FileData, it.FileURL, it.File.FileData)
+			var id string
+			if len(it.FileID) > 0 {
+				decodePart(it.FileID, &id, copyAll)
+			}
 			if mt := videoFileType(src, it.Filename); mt != "" {
 				if v, ok := videoPart(src, mt, it.Filename); ok {
 					out = append(out, v)
 				}
-			} else if p, ok := chatFile(src, cmp.Or(it.FileID, it.File.FileID), cmp.Or(it.Filename, it.File.Filename)); ok {
+			} else if p, ok := chatFile(src, cmp.Or(id, it.File.FileID), cmp.Or(it.Filename, it.File.Filename)); ok {
 				out = append(out, p)
 			}
 		}
 	}
 	return out
+}
+
+// responsesAudio reads Codex's inline audio_url or Chat's nested recording.
+// As in codexAudioPart, even an unusable reference rules out the nested one.
+func responsesAudio(url, id, nested json.RawMessage, share jsonShare) (Part, bool) {
+	var data, mt string
+	if len(url) > 0 && !isJSONNull(url) {
+		if decodePart(url, &data, share) != nil || !strings.HasPrefix(data, "data:") {
+			return Part{}, false
+		}
+	} else {
+		var in struct {
+			Data   string `json:"data"`
+			Format string `json:"format"`
+		}
+		if len(id) > 0 && !isJSONNull(id) {
+			return Part{}, false
+		}
+		if len(nested) == 0 || decodePart(nested, &in, share) != nil {
+			return Part{}, false
+		}
+		data, mt = in.Data, audioType(in.Format)
+	}
+	if strings.HasPrefix(data, "data:") {
+		head, _, _ := strings.Cut(data, ",")
+		if !strings.HasSuffix(head, ";base64") {
+			return Part{}, false
+		}
+		inline := imagePart(data)
+		data, mt = inline.Data, inline.MediaType
+	}
+	// A URL (including a second data: prefix) cannot be the recording.
+	s := strings.TrimSpace(data)
+	if s == "" || strings.Contains(s, ":") {
+		return Part{}, false
+	}
+	// A network path starts with //, but so can an MP3 in standard
+	// base64. Keep it when nothing distinguishes it from a recording.
+	if strings.HasPrefix(s, "//") {
+		s = strings.TrimRight(s, "=\r\n")
+		for i := 2; i < len(s); i++ {
+			if s[i] == '=' || base64Class[s[i]] != 1 && s[i] != '\r' && s[i] != '\n' {
+				return Part{}, false
+			}
+		}
+	}
+	media, _, err := mime.ParseMediaType(mt)
+	p := Part{Kind: File, MediaType: mt, Data: data}
+	return p, err == nil && media != "audio/*" && isAudio(p)
 }
 
 // replaysReasoning is whether model, served by host's Responses API, wants
