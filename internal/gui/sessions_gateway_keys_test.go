@@ -21,6 +21,17 @@ import (
 // is every one, was counted in the totals and never listed.
 func TestGatewayModeStatsNameTheGatewaySessions(t *testing.T) {
 	sandboxHome(t)
+	// On Windows the first look at a missing file can wait out a rename.
+	// Read the agents and settings here so those waits and the PATH probes'
+	// shared channels stay outside the bubble.
+	looksAll()
+	settingsState()
+	// The ledger reuses its scratch timer across tests (#8656). Start it
+	// on the real clock. The stats read resets it on the bubble's clock,
+	// so visit the row just to restore the real deadline, even on failure.
+	usage.LedgerOf(usage.All, usage.Filter{})
+	defer usage.Visit(time.Time{}, func(usage.Record) {})
+
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().In(time.Local)
 		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
