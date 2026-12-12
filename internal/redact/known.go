@@ -317,12 +317,24 @@ type nameHistory struct {
 // protect lets the substitution repeat inside a word in signed text.
 // Only a confirmed secret can teach another turn to do the same.
 func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix, value string) (protect, confirmed bool) {
-	if !o.sent || !o.Personal || !o.Secrets || len(prefix)+len(value) < minKnown || o.signed == nil && len(o.Rules) == 0 {
+	if !o.sent || !o.Personal || !o.Secrets || len(prefix)+len(value) < minKnown || o.signed == nil && !h.fresh && len(o.Rules) == 0 {
 		return false, false
+	}
+	if !h.checked {
+		h.hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
+		h.checked = true
 	}
 	// A home rule can win a tie with a known secret. Keep the ordinary
 	// winner and its hit, but let its stand-in protect the secret too.
 	known := knownKindAt(found)
+	// A later request can add signed text or turn SECRET back on.
+	// Distinguish a fresh known login even on its first unsigned use.
+	// A custom rule can also protect the whole name before the cut.
+	login := known == "USERNAME" && (len(value) >= minKnown || h.hasRule)
+	freshLogin := h.fresh && login
+	if o.signed == nil && !h.hasRule && !freshLogin {
+		return false, false
+	}
 	if _, personal := kindCats[known]; known != "" && !personal && o.Actions[known] != Warn {
 		return true, false
 	}
@@ -336,19 +348,15 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	// A tool's key can protect a login even with no custom rules.
 	// Only the signed pass needs that evidence after a restart.
 	tool := o.signed != nil && o.Actions["SECRET"] != Warn
-	if !h.checked {
-		h.hasRule = slices.ContainsFunc(customRules(o.Rules), func(r rule) bool { return r.kind == "USERNAME" })
-		if h.hasRule || tool {
-			h.text = sentHash(sentNamesMasked, s, o)
-		}
-		h.checked = true
-	}
-	if !h.hasRule && !tool {
+	if !h.hasRule && !tool && (!freshLogin || secret || complete || clipped) {
 		return complete || clipped, complete
 	}
 	// As for sentKnown, editing the rule doesn't change a known value.
 	// The keyed text binds Route, Secrets, Personal and Kinds. Include both
 	// starts so a cropped value never vouches for another substitution.
+	if h.text == (sentKey{}) {
+		h.text = sentHash(sentNamesMasked, s, o)
+	}
 	var b [16 + 3*8 + 1]byte
 	copy(b[:], h.text[:])
 	binary.LittleEndian.PutUint64(b[16:], uint64(found[0].start))
@@ -362,19 +370,20 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	// Replay this exact substitution only. It can't teach a new secret
 	// or take the place of the login's own history.
 	protect = tool && recorded('t', secret)
-	if !h.hasRule {
-		return protect || complete || clipped, complete
+	if h.hasRule {
+		if recorded('s', complete) {
+			return true, true
+		}
+		if prefix != "" && recorded('c', clipped) {
+			// Only the longer value is a secret. Don't teach its tail.
+			return true, false
+		}
+	} else if protect || complete || clipped {
+		return true, complete
 	}
-	if recorded('s', complete) {
-		return true, true
-	}
-	if prefix != "" && recorded('c', clipped) {
-		// Only the longer value is a secret. Don't teach its tail.
-		return true, false
-	}
-	if known == "USERNAME" && !recorded('u', h.fresh) {
-		// An older memo didn't distinguish a login from a secret.
-		// Keep its old substitution without learning a new origin.
+	if login && !recorded('u', h.fresh) {
+		// The same known login can have concealed a tool key in an
+		// older memo. Keep its substitution without teaching a secret.
 		return true, false
 	}
 	return protect, false

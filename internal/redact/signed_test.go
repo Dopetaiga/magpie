@@ -264,7 +264,7 @@ func TestSignedUserNameMixedOrigins(t *testing.T) {
 }
 
 // Each new ordinary text has one sentKnown entry. A confirmed secret
-// or a fresh known login under a working rule can need an extra key.
+// or a fresh known login can need an extra key.
 func TestSignedUserNameOriginCost(t *testing.T) {
 	Forget()
 	defer Forget()
@@ -296,9 +296,18 @@ func TestSignedUserNameOriginCost(t *testing.T) {
 	check("off developer", 1)
 	o.Secrets = true
 	o.Rules = []Rule{{Kind: "username", Regex: "("}}
-	check("invalid developer", 1)
+	check("invalid developer", 2)
 	o.Rules = nil
-	check("ordinary developer", 1)
+	check("ordinary developer", 2)
+	check("ordinary developer", 0)
+	check("user = otherlogin", 1)
+	check("user = w", 1)
+	o.Actions = map[string]string{"SECRET": Warn}
+	check("plain otherlogin", 2)
+	o.Actions = nil
+	o.Allow = []string{"developer"}
+	check("allowed developer", 1)
+	o.Allow = nil
 
 	// One clipped range can acquire three distinct origins in turn.
 	Forget()
@@ -325,15 +334,15 @@ func TestSignedUserNameOriginCost(t *testing.T) {
 		t.Errorf("independent secret added %d entries, want one", n)
 	}
 
-	// With no custom rules, a login by itself only costs the usual
-	// sentKnown entry. Reusing the same signed text isolates that cost.
+	// The home rule wins, but the known login at the same place
+	// also needs its origin. Reuse the same signed text to isolate it.
 	Forget()
 	o = Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
 	MaskJSON([]byte(homeLogin), o)
 	before = size()
 	MaskJSON([]byte(strings.Replace(homeLogin, "src", "docs", 1)), o)
-	if n := size() - before; n != 1 {
-		t.Errorf("ordinary login added %d entries, want one", n)
+	if n := size() - before; n != 2 {
+		t.Errorf("known login added %d entries, want two", n)
 	}
 	MaskJSON([]byte(toolLogin), o)
 	check("/home/buildbot/unsigned", 1)
@@ -453,7 +462,8 @@ func TestSignedToolSecretAcrossNames(t *testing.T) {
 }
 
 // Older versions saved this same match for a login alone and for a
-// login after a tool secret. Only replaying the tool distinguishes them.
+// login after a tool secret. Preserve the old substitution for this
+// replay alone. It must not teach the next turn a secret.
 func TestSignedToolSecretLegacyLogin(t *testing.T) {
 	dir := signedMemoDir(t)
 	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
@@ -463,11 +473,78 @@ func TestSignedToolSecretLegacyLogin(t *testing.T) {
 	restartRedact(t, dir)
 	docs := strings.Replace(homeLogin, "src", "docs", 1)
 	login := standInOf("buildbot")
+	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
+	if custom, secret := knownName("", "buildbot"); custom || secret {
+		t.Fatal("learned a secret from an ambiguous login")
+	}
+	checkSignedHistory(t, o, homeLogin, strings.Replace(homeLogin, "buildbot", login, 1))
+	o.Actions = map[string]string{"SECRET": Warn}
 	checkSignedHistory(t, o, docs, strings.Replace(docs, "buildbot", login, 1))
+	o.Actions = nil
+	o.Secrets = false
+	checkSignedHistory(t, o, docs, strings.Replace(docs, "buildbot", login, 1))
+	o.Secrets = true
+	// The saved buildbot match doesn't vouch for the shorter suffix.
+	o.Words = []string{"/home/b"}
+	cut := strings.Replace(docs, "ref=buildbot", "ref=uildbot", 1)
+	checkSignedHistory(t, o, cut, strings.Replace(cut, "/home/buildbot", tag("TERM", "/home/b")+standInOf("uildbot"), 1))
+	o.Words = nil
+
+	// A fresh known login and a short one share a request with the
+	// ambiguous one. Only the latter may repeat inside another word.
+	Mask("/home/developer/seed", o)
+	const mixed = `{"messages":[{"role":"user","content":"/home/buildbot/docs"},{"role":"user","content":"plain developer"},{"role":"user","content":"/home/w/src"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=buildbot_suffix developer self.developer developer_dir read AGENTS.md as well.","signature":"Eqk1"}]}]}`
+	want := strings.ReplaceAll(mixed, "buildbot", login)
+	want = strings.Replace(want, "developer", standInOf("developer"), 2)
+	want = strings.Replace(want, "/home/w/", "/home/"+standInOf("w")+"/", 1)
+	checkSignedHistory(t, o, mixed, want)
+	restartRedact(t, dir)
+	checkSignedHistory(t, o, mixed, want)
 	checkSignedHistory(t, o, toolLogin, strings.Replace(toolLogin, "buildbot", tag("SECRET", "buildbot"), 1))
 	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
 	restartRedact(t, dir)
 	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
+}
+
+// A known login can first travel without any signed text or with
+// independent secrets set to Warn. Neither makes it an old secret.
+func TestSignedLoginBeforeReplay(t *testing.T) {
+	const plain = `{"messages":[{"role":"user","content":"/home/developer/docs"}]}`
+	const body = `{"messages":[{"role":"user","content":"/home/developer/docs"},{"role":"assistant","content":[{"type":"thinking","thinking":"developer self.developer developer_dir","signature":"Eqk1"}]}]}`
+	for _, first := range []string{"unsigned", "signed", "secret warn", "login warn", "allowed"} {
+		t.Run(first, func(t *testing.T) {
+			dir := signedMemoDir(t)
+			o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}, Route: "demo"}
+			Mask("/home/developer/src", o)
+			p := standInOf("developer")
+			want := strings.Replace(body, "developer", p, 2)
+			switch first {
+			case "unsigned":
+				checkSignedHistory(t, o, plain, strings.Replace(plain, "developer", p, 1))
+			case "signed", "secret warn":
+				if first == "secret warn" {
+					o.Actions = map[string]string{"SECRET": Warn}
+				}
+				checkSignedHistory(t, o, body, want)
+			case "login warn", "allowed":
+				if first == "login warn" {
+					o.Actions = map[string]string{"USERNAME": Warn}
+				} else {
+					o.Allow = []string{"developer"}
+				}
+				checkSignedHistory(t, o, body, body)
+				// No substitution, so the known match is indistinguishable
+				// from an older one after removing the exception.
+				want = strings.ReplaceAll(body, "developer", p)
+			}
+			o.Actions, o.Allow = nil, nil
+			checkSignedHistory(t, o, body, want)
+			restartRedact(t, dir)
+			checkSignedHistory(t, o, body, want)
+			next := strings.Replace(body, "docs", "dist", 1)
+			checkSignedHistory(t, o, next, strings.Replace(next, "developer", p, 2))
+		})
+	}
 }
 
 // The same value has three live replacements. Whichever arrived first,
@@ -631,7 +708,7 @@ func TestSignedUserNameAfterRestart(t *testing.T) {
 		{"custom", ref, 2},
 		{"home", home, 1},
 		{"legacy", "", 2},
-		{"legacy without rule", "", 1},
+		{"legacy without rule", "", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := signedMemoDir(t)
