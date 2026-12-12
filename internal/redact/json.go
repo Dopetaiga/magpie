@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -1660,12 +1659,11 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 	}
 	total := 0
-	var seen []string // value, placeholder, value, placeholder…
-	put := func(kind, v string) string {
-		p := o.put()(kind, v)
-		seen = append(seen, v, p)
-		return p
+	if len(signed) > 0 {
+		o.signed = make(signedValues)
+		defsO.signed = o.signed
 	}
+	put := o.put()
 	// the definitions after the rest, so a value the model found in what
 	// is said is masked in them too, as known
 	var edits, defEdits []strEdit
@@ -1675,6 +1673,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
 			p := put("SECRET", s)
+			o.signed.add(s, p, false)
 			total++
 			return p
 		}
@@ -1705,10 +1704,8 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	if len(signed) == 0 {
 		return withEdits(body, edits), total
 	}
-	var remask *strings.Replacer
-	if len(seen) > 0 {
-		remask = replacerOf(seen)
-	}
+	remask := replacerOf(o.signed)
+	o.signed = nil
 	signedEdits := edits[len(edits):]
 	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits}, func(flags uint8, key, s string) string {
 		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
@@ -1716,7 +1713,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 		t := s
 		if remask != nil {
-			if t = remask.Replace(s); t != s {
+			if t = remask(s); t != s {
 				total++
 			}
 		}
@@ -1736,24 +1733,138 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	return withEdits(body, edits), total
 }
 
-// replacerOf swaps each value of pairs (value, placeholder, …) for its
-// placeholder, the longest value first where two start at the same place.
-func replacerOf(pairs []string) *strings.Replacer {
-	type pair struct{ v, p string }
-	var ps []pair
-	have := map[string]bool{}
-	for i := 0; i+1 < len(pairs); i += 2 {
-		if !have[pairs[i]] {
-			have[pairs[i]] = true
-			ps = append(ps, pair{pairs[i], pairs[i+1]})
+// A name can also be a secret, even one the user called USERNAME.
+// Keep the first substitution, and the first unrestricted one for
+// places where the name doesn't fit.
+type signedValues map[string]struct{ name, other string }
+
+func (v signedValues) add(value, placeholder string, name bool) {
+	if v == nil {
+		return
+	}
+	p := v[value]
+	if p.other != "" {
+		return
+	}
+	if name {
+		p.name = placeholder
+	} else {
+		p.other = placeholder
+	}
+	v[value] = p
+}
+
+type signedNames struct {
+	checked bool
+	homes   []span
+}
+
+// A home folder gives the name's exact bounds. In C:\Users\w (home)
+// the parentheses don't make w a function, and in C:\Users\w Smith\src
+// the space doesn't end the name. Only a name masked elsewhere can match.
+func (n *signedNames) matches(s string, a, b int) bool {
+	slash := func(c byte) bool { return c == '/' || c == '\\' }
+	dir := a > 0 && slash(s[a-1])
+	if dir && b < len(s) && slash(s[b]) {
+		return true
+	}
+	alone := nameAlone(s, a, b) && wholeWord(s, a, b)
+	if !alone && !dir {
+		return false
+	}
+	if !n.checked {
+		n.homes, n.checked = signedHomes(s), true
+	}
+	for len(n.homes) > 0 && n.homes[0].end <= a {
+		n.homes = n.homes[1:]
+	}
+	if len(n.homes) > 0 && n.homes[0].start < b {
+		return n.homes[0].start == a && n.homes[0].end == b
+	}
+	return alone
+}
+
+func signedHomes(s string) []span {
+	if !strings.ContainsAny(s, `/\`) {
+		return nil
+	}
+	var homes []span
+	lower := lowerASCII(s)
+	for _, r := range moreRules {
+		if r.cat != "home" {
+			continue
+		}
+		for _, m := range r.matches(s, lower) {
+			if a, b, ok := r.value(s, m); ok {
+				homes = append(homes, span{start: a, end: b})
+			}
 		}
 	}
-	sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].v) > len(ps[j].v) })
-	args := make([]string, 0, 2*len(ps))
-	for _, p := range ps {
-		args = append(args, p.v, p.p)
+	slices.SortFunc(homes, func(a, b span) int { return a.start - b.start })
+	return homes
+}
+
+// replacerOf puts back what the vendor saw, the first match and at that
+// place the longest that fits. Look up values by length so a text with
+// many names starting with the same letter isn't read once for each.
+func replacerOf(seen signedValues) func(string) string {
+	if len(seen) == 0 {
+		return nil
 	}
-	return strings.NewReplacer(args...)
+	values := make([]string, 0, len(seen))
+	names := false
+	for v, p := range seen {
+		values = append(values, v)
+		names = names || p.name != ""
+	}
+	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
+	if !names {
+		args := make([]string, 0, 2*len(values))
+		for _, v := range values {
+			args = append(args, v, seen[v].other)
+		}
+		return strings.NewReplacer(args...).Replace
+	}
+	var sizes [256][]int
+	for _, v := range values {
+		ns := sizes[v[0]]
+		if len(ns) == 0 || ns[len(ns)-1] != len(v) {
+			sizes[v[0]] = append(ns, len(v))
+		}
+	}
+	return func(s string) string {
+		var names signedNames
+		var b strings.Builder
+		last := 0
+		for i := 0; i < len(s); i++ {
+			for _, size := range sizes[s[i]] {
+				if size > len(s)-i {
+					continue
+				}
+				end := i + size
+				p := seen[s[i:end]]
+				put := p.other
+				if p.name != "" && names.matches(s, i, end) {
+					put = p.name
+				}
+				if put == "" {
+					continue
+				}
+				if b.Cap() == 0 {
+					b.Grow(len(s))
+				}
+				b.WriteString(s[last:i])
+				b.WriteString(put)
+				last, i = end, end-1
+				break
+			}
+		}
+		if last == 0 {
+			return s
+		}
+		b.WriteString(s[last:])
+		return b.String()
+	}
 }
 
 // asJSON says a string under key holds JSON text of its own, so a value

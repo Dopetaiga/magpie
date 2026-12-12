@@ -103,6 +103,11 @@ type Options struct {
 	// before on Route has the model's finds and the known values it had
 	// then (sentSpans)
 	sent bool
+	// escaped is a string holding JSON of its own (asJSON).
+	escaped bool
+	// signed collects what was actually substituted in unsigned text
+	// for MaskJSON to put back in the vendor's signed text.
+	signed signedValues
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -1244,7 +1249,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	s := raw // what the finders read: as long as raw, a place in one is the same in the other
 	if escaped {
 		s = unescapedView(raw)
-		put = unescapedPut(put)
+		o.escaped = true
 	}
 	var found []span
 	sASCIIChecked, sASCII := false, false
@@ -1327,7 +1332,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		// the model was asked about raw
 		now := modelSpans(raw, o)
 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
-		learnLate(raw, now, kept, o, escaped)
+		learnLate(raw, now, kept, o)
 		found = append(found, kept...)
 		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
 	} else {
@@ -1395,25 +1400,7 @@ func ruleSpans(s string, o Options) []span {
 					}
 					continue
 				}
-				a, b := m[0], m[1]
-				for g := 1; 2*g+1 < len(m); g++ {
-					if m[2*g] >= 0 {
-						a, b = m[2*g], m[2*g+1]
-						break
-					}
-					if !r.anyGroup {
-						break
-					}
-				}
-				ok := r.ok
-				if r.fix != nil {
-					var good bool
-					if a, b, good = r.fix(s, a, b); !good {
-						continue
-					}
-					ok = nil
-				}
-				if r.takes(s, a, b, ok) {
+				if a, b, ok := r.value(s, m); ok {
 					found = append(found, span{a, b, r.kind, r.by(), 0, false})
 				}
 			}
@@ -1427,12 +1414,35 @@ func ruleSpans(s string, o Options) []span {
 	})
 }
 
+// value is the single value r takes from a match, where it has one.
+func (r rule) value(s string, m []int) (int, int, bool) {
+	a, b := m[0], m[1]
+	for g := 1; 2*g+1 < len(m); g++ {
+		if m[2*g] >= 0 {
+			a, b = m[2*g], m[2*g+1]
+			break
+		}
+		if !r.anyGroup {
+			break
+		}
+	}
+	ok := r.ok
+	if r.fix != nil {
+		var good bool
+		if a, b, good = r.fix(s, a, b); !good {
+			return 0, 0, false
+		}
+		ok = nil
+	}
+	return a, b, r.takes(s, a, b, ok)
+}
+
 // learnLate makes known what the model finds in raw now that it didn't
 // the first time raw was sent on o.Route (now, beside kept): raw goes as
 // it went, but a value in it the model has read since is masked in new
 // text, as it would be had raw been masked with it (known.go). Nothing
 // is told (o.Seen): it isn't masked here.
-func learnLate(raw string, now, kept []span, o Options, escaped bool) {
+func learnLate(raw string, now, kept []span, o Options) {
 	var late []span
 	for _, f := range now {
 		if !slices.ContainsFunc(kept, func(k span) bool { return k.start == f.start && k.end == f.end && k.kind == f.kind }) {
@@ -1442,16 +1452,13 @@ func learnLate(raw string, now, kept []span, o Options, escaped bool) {
 	if len(late) == 0 {
 		return
 	}
-	if escaped {
+	if o.escaped {
 		late = outsideEscapes(raw, late)
 	}
 	noteScores(raw, late)
 	o.Seen = nil
-	put := o.put()
-	if escaped {
-		put = unescapedPut(put)
-	}
-	apply(raw, late, put, o)
+	o.signed = nil
+	apply(raw, late, o.put(), o)
 }
 
 // unescapedView is s, JSON text, as long as s and read as the vendor reads
@@ -1488,19 +1495,17 @@ func unescapedView(s string) string {
 	return string(b)
 }
 
-// unescapedPut is put given each value unescaped, as the vendor and the
-// agent read it: a private key's \n are newlines. A value that isn't a
-// JSON string's text goes as it is.
-func unescapedPut(put func(kind, v string) string) func(kind, v string) string {
-	return func(kind, v string) string {
-		if strings.IndexByte(v, '\\') >= 0 {
-			var u string
-			if json.Unmarshal([]byte(`"`+v+`"`), &u) == nil {
-				v = u
-			}
+// unescapedValue is the value as the vendor and the agent read it:
+// a private key's \n are newlines. A value that isn't a JSON string's
+// text goes as it is.
+func unescapedValue(v string) string {
+	if strings.IndexByte(v, '\\') >= 0 {
+		var u string
+		if json.Unmarshal([]byte(`"`+v+`"`), &u) == nil {
+			return u
 		}
-		return put(kind, v)
 	}
+	return v
 }
 
 // outsideEscapes is found with no value starting or ending inside one of
@@ -2085,7 +2090,12 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			b.Grow(len(s) + 64)
 		}
 		b.WriteString(s[last:f.start])
-		h.Placeholder = put(f.kind, v)
+		value := v
+		if o.escaped {
+			value = unescapedValue(v)
+		}
+		h.Placeholder = put(f.kind, value)
+		o.signed.add(value, h.Placeholder, f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown))
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {
