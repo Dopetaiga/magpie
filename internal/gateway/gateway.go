@@ -8098,8 +8098,8 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		return res, err
 	}
 	if to == provider.Anthropic {
-		if p.ExtraBody["thinking"] != nil && !s.fits(p.ID, offRefused(model), to) {
-			p = withoutDisabledDefault(p)
+		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
+			at.omitDisabled = !forcesThinking(p) && !s.fits(p.ID, offRefused(model), to)
 		}
 		// the thinking each try sent, for a refusal to be read against
 		// (thinking_bound.go)
@@ -8383,6 +8383,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			// model that thinks only adaptively as the agent's is, its
 			// display to the provider
 			extra = s.withoutRefusedShapes(p, s.thinkingAsTaken(p, extra))
+		}
+		if to == provider.Anthropic {
+			extra = omitRefusedDisabled(ctx, extra)
 		}
 		// StepFun's step-5 asked for its reasoning where Chat clients
 		// read it, unless the client or the user's fields chose (#8408)
@@ -8771,8 +8774,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
 		// A refusal may name only the field (refusesDisabledType).
 		if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
-			_, forced := p.ExtraBody["!thinking"]
-			at.canDropDisabled = !forced && topGet(body, "thinking").Get("type").String() == "disabled"
+			at.sentDisabled = topGet(body, "thinking").Get("type").String() == "disabled"
 		}
 	}
 	return res, nil
@@ -9247,7 +9249,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			// a model that refused thinking turned off before (below):
 			// left to the model from the start, not refused again on
 			// every request (auto mode's classifier asks on every action)
-			body = leaveThinkingToModel(body)
+			if nb, ok := withoutThinkingOff(body); ok {
+				body = nb
+			}
 		}
 		if !s.fits(p.ID, thinkingNeeded(model), proto) {
 			// a model whose upstream said thinking must be enabled (below):
@@ -9910,7 +9914,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
 			}
-		} else if nb, ok := retryWithoutThinkingOff(r.Context(), body, b); ok {
+		} else if nb, ok := retryWithoutThinkingOff(r.Context(), p, body, b); ok {
 			s.markUnfit(p.ID, offRefused(model), proto)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
 				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
@@ -10883,6 +10887,9 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 	web := req.WebSearch
 	// the cache key was left out to see if it was what the upstream refused
 	dropped := false
+	// Messages never carried the client's cache key. Dropping it after
+	// a thinking.type refusal would repeat that try or its failed retry.
+	disabledRefused := false
 	// the conversation's cache key given a provider that may need one when
 	// the client named none (ownCacheKey); "" once it was left out for a
 	// refusal
@@ -11338,13 +11345,21 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			}
 			continue
 		}
-		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && (refusesThinkingOff(b) || refusesDisabledType(ctx, b)) {
-			// a vendor's model that always thinks (GLM-5.3, #699) refuses
-			// the thinking off a client asked for (#1636): asked again
-			// thinking at its least, as it was before, and so from then on
-			s.markUnfit(p.ID, offRefused(model), to)
-			req = thinkingBackOn(p, model, req)
-			continue
+		if to == provider.Anthropic && res.StatusCode == http.StatusBadRequest {
+			firstRefusal := !disabledRefused && refusesDisabledType(ctx, b)
+			if firstRefusal {
+				disabledRefused = true
+			}
+			if req.ThinkOff && refusesThinkingOff(b) || firstRefusal && !forcesThinking(p) {
+				// A model that always thinks (GLM-5.3, #699) is asked at
+				// its least for an explicit off (#1636). If only a default
+				// or a small reply limit turned it off, keep the request.
+				s.markUnfit(p.ID, offRefused(model), to)
+				if req.ThinkOff {
+					req = thinkingBackOn(p, model, req)
+				}
+				continue
+			}
 		}
 		if res.StatusCode == http.StatusBadRequest && thinkingNeededRefusal.Match(b) && s.fits(p.ID, thinkingNeeded(model), to) {
 			if _, off := withThinkingEnabled(body); to == provider.Anthropic && off || to != provider.Anthropic && (req.ThinkOff || req.Effort == "" || offEffort(req.Effort)) {
@@ -11586,7 +11601,8 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		// magpie's own key is what a refusal is about only when it says so:
 		// another 400 is not asked again for it
 		ownKeyKept := ownKey != "" && req.CacheKey == ownKey && !refusesField(res.StatusCode, b, cacheKeyField)
-		if req.CacheKey != "" && !ownKeyKept && badRequest(res.StatusCode) && !wrongEndpoint(res.StatusCode, b) && !provider.CopilotRefusal(b) {
+		keepKey := ownKeyKept || to == provider.Anthropic && disabledRefused
+		if req.CacheKey != "" && !keepKey && badRequest(res.StatusCode) && !wrongEndpoint(res.StatusCode, b) && !provider.CopilotRefusal(b) {
 			// a vendor that turns away fields it doesn't know is asked again
 			// without the cache key, and not sent it again once that works —
 			// at once when its error names the key; not every error does

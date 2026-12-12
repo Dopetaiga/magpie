@@ -3,7 +3,6 @@ package gateway
 import (
 	"cmp"
 	"context"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,9 +38,9 @@ type wireAt struct {
 	// gemini: the try asks a Gemini model, whose builder says the level in
 	// its own fields, read from the body as it goes out (noteWireLevel)
 	gemini bool
-	// canDropDisabled: the Messages request answered 400 went out
-	// with thinking.type disabled and the provider didn't force it.
-	canDropDisabled bool
+	// omitDisabled: the model refused thinking turned off before.
+	// sentDisabled: the Messages request answered 400 sent it off.
+	omitDisabled, sentDisabled bool
 }
 
 type wireAtKey struct{}
@@ -56,38 +55,35 @@ func withWireAt(ctx context.Context, w *wireAt) context.Context {
 // can replace it, and a side call has no record of the body sent.
 func refusesDisabledType(ctx context.Context, b []byte) bool {
 	w, _ := ctx.Value(wireAtKey{}).(*wireAt)
-	return w != nil && w.canDropDisabled && strings.EqualFold(strings.TrimSpace(provider.VendorWords(b)), "unsupported thinking.type")
+	return w != nil && w.sentDisabled && strings.EqualFold(strings.TrimSpace(provider.VendorWords(b)), "unsupported thinking.type")
 }
 
-// A default would fill disabled back in on the retry, including a
-// translated request whose token limit leaves no room for a budget.
-// Leave forced fields and the provider's saved settings alone.
-func withoutDisabledDefault(p provider.Provider) provider.Provider {
-	if gjson.GetBytes(p.ExtraBody["thinking"], "type").String() == "disabled" {
-		p.ExtraBody = maps.Clone(p.ExtraBody)
-		delete(p.ExtraBody, "thinking")
-	}
-	return p
+func forcesThinking(p provider.Provider) bool {
+	_, forced := p.ExtraBody["!thinking"]
+	return forced
 }
 
-// A Messages client can turn thinking off with between_tools, which
-// thinkingOffAsTaken sends as disabled on older Claudes.
-func leaveThinkingToModel(body []byte) []byte {
-	if topGet(body, "thinking").Get("type").String() == "between_tools" {
-		body = thinkingOffAsTaken(body, "")
-	}
-	if nb, ok := withoutThinkingOff(body); ok {
-		return nb
+// A reply limit too small for a budget, between_tools on an older
+// Claude, or a provider default can put disabled back after either
+// handler took it out (#9833).
+func omitRefusedDisabled(ctx context.Context, body []byte) []byte {
+	w, _ := ctx.Value(wireAtKey{}).(*wireAt)
+	if w != nil && w.omitDisabled && topGet(body, "thinking").Get("type").String() == "disabled" {
+		if nb, ok := withoutThinkingOff(body); ok {
+			return nb
+		}
 	}
 	return body
 }
 
-func retryWithoutThinkingOff(ctx context.Context, body, refusal []byte) ([]byte, bool) {
-	if refusesDisabledType(ctx, refusal) {
-		return leaveThinkingToModel(body), true
+func retryWithoutThinkingOff(ctx context.Context, p provider.Provider, body, refusal []byte) ([]byte, bool) {
+	drop := !forcesThinking(p) && refusesDisabledType(ctx, refusal)
+	if nb, ok := withoutThinkingOff(body); ok {
+		return nb, drop || refusesThinkingOff(refusal)
 	}
-	nb, ok := withoutThinkingOff(body)
-	return nb, ok && refusesThinkingOff(refusal)
+	// A later step may have turned thinking off. forwardOnce takes
+	// it out again after that step on the retry.
+	return body, drop
 }
 
 // noteWireEffort leaves, where the request's context has a place for it,

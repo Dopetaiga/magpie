@@ -19,6 +19,10 @@ func TestUnsupportedThinkingType(t *testing.T) {
 	const refusal = "unsupported thinking.type"
 	const title = `{"model":"relay/m1","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`
 	const none = `{"model":"relay/m1","stream":true,"input":"hi","reasoning":{"effort":"none"}}`
+	const keyed = `{"model":"relay/m1","stream":true,"input":"hi","reasoning":{"effort":"none"},"prompt_cache_key":"thread-A"}`
+	const enabled = `{"model":"relay/m1","max_tokens":8192,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"hi"}]}`
+	const adaptive = `{"model":"relay/m1","max_tokens":8192,"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}]}`
+	vendor := thinkingTypeVendor{status: 400, message: refusal}
 	for _, route := range []struct {
 		path, request, fallback string
 	}{
@@ -27,9 +31,15 @@ func TestUnsupportedThinkingType(t *testing.T) {
 	} {
 		name := strings.TrimPrefix(route.path, "/v1/")
 		t.Run(name, func(t *testing.T) {
-			ask := thinkingTypeVendor(t, route.path, 400, refusal, false)
+			ask := vendor.serve(t, route.path)
 			ask(route.request, 200, "disabled", route.fallback)
 			ask(route.request, 200, route.fallback)
+			if route.path == "/v1/messages" {
+				ask(enabled, 200, "enabled/2048")
+				ask(adaptive, 200, "adaptive")
+			} else {
+				ask(strings.Replace(none, "none", "high", 1), 200, "enabled/24000")
+			}
 			ask(strings.Replace(route.request, "relay/m1", "relay/m2", 1), 200, "disabled")
 			ask(strings.Replace(route.request, "relay/m1", "other/m1", 1), 200, "disabled")
 		})
@@ -49,7 +59,7 @@ func TestUnsupportedThinkingType(t *testing.T) {
 			{"rewritten", refusal, 400, "claude-sonnet-5-5", "between_tools"},
 		} {
 			t.Run(name+"/"+c.name, func(t *testing.T) {
-				ask := thinkingTypeVendor(t, route.path, c.status, c.message, false)
+				ask := thinkingTypeVendor{status: c.status, message: c.message}.serve(t, route.path)
 				if err := provider.SetUpstreamName("relay/m1", c.wire); err != nil {
 					t.Fatal(err)
 				}
@@ -61,34 +71,76 @@ func TestUnsupportedThinkingType(t *testing.T) {
 			})
 		}
 		t.Run(name+"/provider override", func(t *testing.T) {
-			ask := thinkingTypeVendor(t, route.path, 400, refusal, false)
+			ask := vendor.serve(t, route.path)
 			withExtraBody(t, "relay", `{"!thinking":{"type":"adaptive"}}`)
 			ask(route.request, 400, "adaptive")
 			withExtraBody(t, "relay", "null")
 			ask(route.request, 200, "disabled")
 		})
 		t.Run(name+"/forced disabled", func(t *testing.T) {
-			ask := thinkingTypeVendor(t, route.path, 400, refusal, false)
+			ask := vendor.serve(t, route.path)
 			withExtraBody(t, "relay", `{"!thinking":{"type":"disabled"}}`)
 			ask(route.request, 400, "disabled")
 			withExtraBody(t, "relay", "null")
 			ask(route.request, 200, "disabled")
 		})
 	}
-	for _, c := range []struct{ path, request string }{
-		{"/v1/messages", title},
-		// The cap leaves no room for a thinking budget on the retry.
-		{"/v1/responses", strings.Replace(none, `"input"`, `"max_output_tokens":1024,"input"`, 1)},
+	t.Run("forced disabled with cache key", func(t *testing.T) {
+		ask := vendor.serve(t, "/v1/responses")
+		withExtraBody(t, "relay", `{"!thinking":{"type":"disabled"}}`)
+		ask(keyed, 400, "disabled")
+		withExtraBody(t, "relay", "null")
+		ask(keyed, 200, "disabled")
+	})
+	for _, c := range []struct{ name, path, request, fallback string }{
+		{"messages", "/v1/messages", title, ""},
+		{"responses", "/v1/responses", none, "enabled/4096"},
+		{"with cache key", "/v1/responses", keyed, "enabled/4096"},
 	} {
-		t.Run("thinking default"+c.path, func(t *testing.T) {
-			ask := thinkingTypeVendor(t, c.path, 400, refusal, true)
+		t.Run("retry failed/"+c.name, func(t *testing.T) {
+			v := vendor
+			v.retryError = "fallback refused"
+			ask := v.serve(t, c.path)
+			ask(c.request, 400, "disabled", c.fallback)
+			ask(c.request, 200, c.fallback)
+		})
+	}
+	for _, c := range []struct{ name, path, request string }{
+		{"messages", "/v1/messages", title},
+		// The cap leaves no room for a thinking budget on the retry.
+		{"responses", "/v1/responses", strings.Replace(none, `"input"`, `"max_output_tokens":1024,"input"`, 1)},
+		{"default alone", "/v1/responses", `{"model":"relay/m1","stream":true,"input":"hi","max_output_tokens":1024}`},
+	} {
+		t.Run("thinking default/"+c.name, func(t *testing.T) {
+			v := vendor
+			v.rejectDisabled = true
+			ask := v.serve(t, c.path)
 			withExtraBody(t, "relay", `{"thinking":{"type":"disabled"}}`)
 			ask(c.request, 200, "disabled", "")
 			ask(c.request, 200, "")
 		})
 	}
+	for _, c := range []struct{ path, request string }{
+		{"/v1/messages", enabled},
+		{"/v1/responses", strings.Replace(none, `"input"`, `"max_output_tokens":8192,"input"`, 1)},
+	} {
+		t.Run("learned cap"+c.path, func(t *testing.T) {
+			v := vendor
+			v.outputCap, v.rejectDisabled = 1024, true
+			ask := v.serve(t, c.path)
+			ask(c.request, 200, "disabled", "")
+			ask(c.request, 200, "")
+		})
+	}
+	t.Run("positive default", func(t *testing.T) {
+		ask := vendor.serve(t, "/v1/messages")
+		withExtraBody(t, "relay", `{"thinking":{"type":"adaptive"}}`)
+		ask(title, 200, "disabled", "adaptive")
+		ask(title, 200, "adaptive")
+		ask(enabled, 200, "enabled/2048")
+	})
 	t.Run("between tools sent as disabled", func(t *testing.T) {
-		ask := thinkingTypeVendor(t, "/v1/messages", 400, refusal, false)
+		ask := vendor.serve(t, "/v1/messages")
 		if err := provider.SetUpstreamName("relay/m1", "claude-sonnet-5"); err != nil {
 			t.Fatal(err)
 		}
@@ -96,18 +148,18 @@ func TestUnsupportedThinkingType(t *testing.T) {
 		ask(req, 200, "disabled", "")
 		ask(req, 200, "")
 	})
-	for _, c := range []struct{ thinking, want string }{
-		{`{"type":"enabled","budget_tokens":2048}`, "enabled/2048"},
-		{`{"type":"adaptive"}`, "adaptive"},
+	for _, c := range []struct{ request, want string }{
+		{enabled, "enabled/2048"},
+		{adaptive, "adaptive"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
-			ask := thinkingTypeVendor(t, "/v1/messages", 400, refusal, false)
-			ask(strings.Replace(title, `"max_tokens":64`, `"max_tokens":8192,"thinking":`+c.thinking, 1), 400, c.want)
+			ask := vendor.serve(t, "/v1/messages")
+			ask(c.request, 400, c.want)
 			ask(title, 200, "disabled")
 		})
 	}
 	t.Run("translated high", func(t *testing.T) {
-		ask := thinkingTypeVendor(t, "/v1/responses", 400, refusal, false)
+		ask := vendor.serve(t, "/v1/responses")
 		ask(strings.Replace(none, "none", "high", 1), 400, "enabled/24000")
 		ask(none, 200, "disabled")
 	})
@@ -117,7 +169,14 @@ func TestUnsupportedThinkingType(t *testing.T) {
 	}
 }
 
-func thinkingTypeVendor(t *testing.T, path string, status int, message string, rejectDisabled bool) func(string, int, ...string) {
+type thinkingTypeVendor struct {
+	status              int
+	message, retryError string
+	rejectDisabled      bool
+	outputCap           int
+}
+
+func (v thinkingTypeVendor) serve(t *testing.T, path string) func(string, int, ...string) {
 	t.Helper()
 	fresh(t)
 	var rec asksKept
@@ -128,9 +187,15 @@ func thinkingTypeVendor(t *testing.T, path string, status int, message string, r
 		}
 		rec.keep(r)
 		ask, n := rec.last()
-		if n == 1 || rejectDisabled && gjson.GetBytes(ask.body, "thinking.type").String() == "disabled" {
+		var message string
+		if n == 1 || v.rejectDisabled && gjson.GetBytes(ask.body, "thinking.type").String() == "disabled" {
+			message = v.message
+		} else if n == 2 {
+			message = v.retryError
+		}
+		if message != "" {
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
+			w.WriteHeader(v.status)
 			fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message)
 			return
 		}
@@ -143,6 +208,9 @@ func thinkingTypeVendor(t *testing.T, path string, status int, message string, r
 		}
 	}
 	s := New()
+	if v.outputCap > 0 {
+		s.outputCaps.learn("relay", "m1", v.outputCap)
+	}
 	return func(request string, wantStatus int, want ...string) {
 		t.Helper()
 		_, before := rec.last()
@@ -151,7 +219,14 @@ func thinkingTypeVendor(t *testing.T, path string, status int, message string, r
 		defer rec.mu.Unlock()
 		var sent []string
 		for _, ask := range rec.got[before:] {
-			if cap := gjson.Get(request, "max_output_tokens"); cap.Exists() && gjson.GetBytes(ask.body, "max_tokens").Int() != cap.Int() {
+			if gjson.GetBytes(ask.body, "prompt_cache_key").Exists() {
+				t.Errorf("Messages got a prompt cache key: %s", ask.body)
+			}
+			limit := v.outputCap
+			if limit == 0 {
+				limit = int(gjson.Get(request, "max_output_tokens").Int())
+			}
+			if limit > 0 && askedMax(t, ask.body) != limit {
 				t.Errorf("reply limit changed: %s", ask.body)
 			}
 			th := gjson.GetBytes(ask.body, "thinking")
@@ -167,7 +242,16 @@ func thinkingTypeVendor(t *testing.T, path string, status int, message string, r
 		if code != wantStatus || !slices.Equal(sent, want) {
 			t.Fatalf("%d %s, thinking sent %q, want %d %q", code, reply, sent, wantStatus, want)
 		}
-		if code == 200 && !strings.Contains(reply, `"hi"`) || code != 200 && !strings.Contains(reply, message) {
+		message := v.message
+		if code == 200 {
+			message = `"hi"`
+		} else if v.retryError != "" {
+			if strings.Contains(reply, v.message) {
+				t.Errorf("first refusal leaked into the retry's error: %s", reply)
+			}
+			message = v.retryError
+		}
+		if !strings.Contains(reply, message) {
 			t.Errorf("unexpected reply: %d %s", code, reply)
 		}
 	}
