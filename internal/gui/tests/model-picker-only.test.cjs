@@ -32,6 +32,7 @@ const KEPT = [
   ["pmfolder.js", '"Runs the model on"', "the GPU or the CPU the on-device detector runs on, a device, not a model"],
   ["plugins/usage/page.js", '"All models"', "a filter over the model ids usage records name, many no longer served, not a choice of a model to use"],
   ["plugins/usage/page.js", '"Set a price"', "a recorded unpriced model whose usage price is being edited, including ids no longer served"],
+  ["plugins/usage/page.js", 'now.like?.model || "", (v) => link(v)', "the catalog model whose price is used for a recorded model"],
   ["modellimits.js", '"Pick from models.dev"', "the models.dev entry a model's context and prices are read from, catalog metadata, not a model to use"],
   ["plugins/gateway/settings.js", '"Every model"', "whether a context cap applies to every model or those without their own, not a model"],
 ];
@@ -135,6 +136,7 @@ const LONG = [
   ["quotagroups.js", '"Models"'],
   ["app.js", 't("Compact at {n}"'],
   ["plugins/usage/page.js", '"All models"'],
+  ["plugins/usage/page.js", 'now.like?.model || "", (v) => link(v)'],
   ["modellimits.js", '"Pick from models.dev"'],
 ];
 
@@ -172,7 +174,7 @@ const KEEP_SEARCH = [
   ["plugins/gateway/keys.js", "Search models, or type re: and a pattern", "a key's access list (KEPT)"],
   ["plugins/gateway/keys.js", "Search models", "a key's limit's scope (KEPT)"],
   ["plugins/usage/client.js", "Search models, providers, sessions", "the usage ledger's search"],
-  ["plugins/usage/page.js", "Search models", "Set a price's search over recorded unpriced models to edit their usage prices (KEPT)"],
+  ["plugins/usage/page.js", "Search models", "Set a price searches recorded unpriced models and Other model searches the catalog for a reference price (KEPT)"],
 ];
 
 test("every model search is the model picker's or kept", () => {
