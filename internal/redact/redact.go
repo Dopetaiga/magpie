@@ -108,6 +108,9 @@ type Options struct {
 	// signed collects what was actually substituted in unsigned text
 	// for MaskJSON to put back in the vendor's signed text.
 	signed signedValues
+	// at, where set, is told where in the text each value apply masks,
+	// warns of or blocks is, with its hit (Places)
+	at func(start, end int, h Hit)
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -2096,9 +2099,14 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 			// a value warned of goes as written, and so moves no cursor:
 			// a mask or a block inside it still masks (#9232)
 			warnEnd, warnBy = f.end, f.by
-			if o.Seen != nil {
+			if o.Seen != nil || o.at != nil {
 				h.Placeholder = tag(f.kind, v)
+			}
+			if o.Seen != nil {
 				o.Seen(h)
+			}
+			if o.at != nil {
+				o.at(f.start, f.end, h)
 			}
 			continue
 		}
@@ -2143,6 +2151,9 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 		}
 		if o.Seen != nil {
 			o.Seen(h)
+		}
+		if o.at != nil {
+			o.at(f.start, f.end, h)
 		}
 		last, n = f.end, n+1
 	}
