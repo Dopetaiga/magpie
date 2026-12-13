@@ -12548,7 +12548,8 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		spent = spent || spends(ev)
 		col.add(ev)
 	}))
-	err = readSSE(rd, func(_, data string) error {
+	err = readSSE(rd, func(name, data string) error {
+		data = withResponseFailureType(actual, name, data)
 		tail.see([]byte(data))
 		found.see(actual, []byte(data))
 		u.add(Usage{Upstream: upstreamOf([]byte(data)), Tier: upstreamTier([]byte(data)), searches: found.count()})

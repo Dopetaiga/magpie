@@ -161,6 +161,17 @@ func replyEnds(proto provider.Protocol, data, stop string) bool {
 	return stop != ""
 }
 
+// withResponseFailureType lets the translator read a Responses failure
+// named only on the SSE event line, as the hold reads it (eventOf).
+// Keep the type the data itself gives, and leave other events alone.
+func withResponseFailureType(proto provider.Protocol, name, data string) string {
+	if proto != provider.Responses || name != "response.failed" || gjson.Get(data, "type").Exists() ||
+		!gjson.Get(data, "response.error").IsObject() || !gjson.Valid(data) {
+		return data
+	}
+	return string(withLastField([]byte(data), "type", []byte(`"response.failed"`)))
+}
+
 // eventType is an event's own "type", "" when it names none.
 func eventType(data string) string {
 	var v struct {

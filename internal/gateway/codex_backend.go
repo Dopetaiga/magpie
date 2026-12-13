@@ -1953,16 +1953,23 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the backend's response.failed (or error event) under a 200:
 		// what it said, as serve tells a routed reply's (#4866)
 		call.Error, errType = sniff.failed, uu.ErrType
-		// On the last try there may be no holdWriter. Only a failure
-		// before the answer gets to set the model's wait.
-		status, wait := streamStatus(sniff.failed), time.Duration(0)
-		if first.first == 0 && first.think == 0 && sniff.failedNamed != http.StatusTooManyRequests {
-			wait = sniff.failedWait
-			if wait > 0 && sniff.failedNamed == 529 {
-				status = sniff.failedNamed
+		switch sniff.failedNamed {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusTooManyRequests:
+			// A named account refusal can say "overloaded" or "high
+			// demand". Its words must not put the model on hold.
+		default:
+			// On the last try there may be no holdWriter. The code
+			// alone can name the overload whose wait we must honor.
+			status := streamStatus(sniff.failed)
+			var wait time.Duration
+			if first.first == 0 && first.think == 0 {
+				wait = sniff.failedWait
+				if sniff.failedNamed == 529 && (wait > 0 || overloadHeaderWait(res.Header, time.Now()) > 0) {
+					status = sniff.failedNamed
+				}
 			}
+			restOver(status, res.Header, []byte(sniff.failed), wait)
 		}
-		restOver(status, res.Header, []byte(sniff.failed), wait)
 	} else if said := codexStreamCut(res, sniff, began, r.Context()); said != "" {
 		// the stream's bytes stopped mid-reply, no failure said and no
 		// last event reached: the client still there hears it as the

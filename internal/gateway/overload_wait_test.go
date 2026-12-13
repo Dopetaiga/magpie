@@ -72,6 +72,102 @@ func TestCodexOneAccountOverloadWait(t *testing.T) {
 	}
 }
 
+// An explicit account error must not turn into a model overload when
+// the sniffer sees only the message at the end of a direct reply.
+func TestOverloadWaitNamedStatus(t *testing.T) {
+	const demand = "We are experiencing high demand. Please try again shortly."
+	for _, tc := range []struct{ status, message string }{
+		{"429", demand}, {"401", "overloaded"}, {"402", "overloaded"},
+	} {
+		for _, variant := range []string{"typed", "by name", "by name with HTTP"} {
+			t.Run(tc.status+"/"+variant, func(t *testing.T) {
+				event := `event: response.failed` + "\n" + `data: {"response":{"status":"failed","error":{"status":` + tc.status +
+					`,"message":"` + tc.message + `","headers":{"retry-after":"371"}}}}`
+				if variant == "typed" {
+					event = strings.Replace(event, `{"response":`, `{"type":"response.failed","response":`, 1)
+				}
+				failed := reply{200, "", sse(append(slices.Clone(overloadedLead), event)...)}
+				o := &overloadedBackend{replies: []reply{failed, {200, "", codexAnswer}}}
+				oneCodexAccount(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if variant == "by name with HTTP" && o.asked() == 0 {
+						w.Header().Set("Retry-After", "371")
+					}
+					o.ServeHTTP(w, r)
+				}))
+				retryPause = time.Second
+				code, body := codexPost(t, oneAccountTurn)
+				h, run, held := overloadHold("gpt-5.5")
+				asked := o.asked()
+				next, answer := codexPost(t, oneAccountTurn)
+				if code != 200 || !strings.Contains(body, tc.message) || asked != 1 || held || run.n != 0 ||
+					next != 200 || !strings.Contains(answer, "hello") || o.asked() != 2 {
+					t.Fatalf("first %d, asked %d, hold %v for %v, step %d, next %d, asked %d", code, asked, held, time.Until(h.until), run.n, next, o.asked())
+				}
+			})
+		}
+	}
+}
+
+func TestOverloadWaitLastCode(t *testing.T) {
+	keep := keepHeldAfter
+	keepHeldAfter = time.Hour
+	t.Cleanup(func() { keepHeldAfter = keep })
+	for _, hint := range []string{"HTTP", "none"} {
+		t.Run(hint, func(t *testing.T) {
+			last := overloadStream("")
+			last.body = strings.Replace(last.body, "Our servers are currently overloaded.", "Temporarily unavailable.", 1)
+			replies := slices.Repeat([]reply{overloadStream("")}, lastRetries)
+			o := &overloadedBackend{replies: append(replies, last, reply{200, "", codexAnswer})}
+			oneCodexAccount(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hint == "HTTP" && o.asked() == lastRetries {
+					w.Header().Set("Retry-After", "371")
+				}
+				o.ServeHTTP(w, r)
+			}))
+			start := time.Now()
+			code, body := codexPost(t, oneAccountTurn)
+			end := time.Now()
+			h, run, held := overloadHold("gpt-5.5")
+			if code != 200 || !strings.Contains(body, "Temporarily unavailable.") || strings.Contains(body, ": keepalive") || o.asked() != lastRetries+1 {
+				t.Fatalf("first %d, asked %d: %.500s", code, o.asked(), body)
+			}
+			next, answer := codexPost(t, oneAccountTurn)
+			if hint == "HTTP" {
+				if !held || run.n != 1 || h.until.Before(start.Add(371*time.Second)) || h.until.After(end.Add(371*time.Second)) || next != 529 || o.asked() != lastRetries+1 {
+					t.Fatalf("held %v for %v, step %d, next %d, asked %d", held, h.until.Sub(start), run.n, next, o.asked())
+				}
+			} else if held || run.n != 0 || next != 200 || !strings.Contains(answer, "hello") || o.asked() != lastRetries+2 {
+				t.Fatalf("no wait: held %v, step %d, next %d, asked %d", held, run.n, next, o.asked())
+			}
+		})
+	}
+}
+
+func TestOverloadWaitTranslatedEvent(t *testing.T) {
+	const name = "response.failed"
+	const data = `{"response":{"error":{"code":"server_is_overloaded","headers":{"retry-after":371}}}}`
+	got := withResponseFailureType(provider.Responses, name, data)
+	if !replyEnds(provider.Responses, got, "") || eventStatus(got) != 529 || carriedRetryAfter([]byte(got), time.Now()) != 371*time.Second {
+		t.Fatalf("failure lost in translation: %s", got)
+	}
+	for _, tc := range []struct {
+		proto      provider.Protocol
+		name, data string
+	}{
+		{provider.Chat, name, data},
+		{provider.Responses, "response.completed", data},
+		{provider.Responses, name, `{"type":"response.completed","response":{"error":{"message":"overloaded"}}}`},
+		{provider.Responses, name, `{"response":{"error":null}}`},
+		{provider.Responses, name, `{"response":{"metadata":{"error":{}}}}`},
+		{provider.Responses, name, `{"error":{"message":"overloaded"}}`},
+		{provider.Responses, name, data + " invalid"},
+	} {
+		if got := withResponseFailureType(tc.proto, tc.name, tc.data); got != tc.data {
+			t.Errorf("%s %s: changed %q to %q", tc.proto, tc.name, tc.data, got)
+		}
+	}
+}
+
 func TestOverloadWaitStaysWithFailedEvent(t *testing.T) {
 	const data = `data: {"response":{"error":{"code":"server_is_overloaded","headers":{"retry-after":371}}}}`
 	for _, tc := range []struct {
@@ -108,6 +204,8 @@ func TestCodexPoolOverloadWait(t *testing.T) {
 		}{
 			{"body", "", "", 371 * time.Second},
 			{"HTTP", "Retry-After", "97", 97 * time.Second},
+			{"by name", "", "", 371 * time.Second},
+			{"by name with HTTP", "Retry-After", "97", 97 * time.Second},
 			{"reset", "X-Ratelimit-Reset-Requests", "113s", 113 * time.Second},
 			{"invalid", "Retry-After", "bad", 371 * time.Second},
 			{"status", "", "", 371 * time.Second},
@@ -121,6 +219,9 @@ func TestCodexPoolOverloadWait(t *testing.T) {
 					t.Fatal(err)
 				}
 				failed := overloadStream(`"retry-after":"371","retry-after-ms":"371000","x-private":"private-value"`)
+				if strings.HasPrefix(tc.name, "by name") {
+					failed.body = strings.Replace(failed.body, `"type":"response.failed",`, "", 1)
+				}
 				if tc.name == "status" {
 					failed = reply{529, "application/json", overloadedWithWait}
 				}

@@ -708,10 +708,11 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 						enc.keepalive()
 					}
 				})
-				serr = readSSEAlive(rd, func(_, data string) error {
+				serr = readSSEAlive(rd, func(name, data string) error {
 					wmu.Lock()
 					defer wmu.Unlock()
 					heard()
+					data = withResponseFailureType(actual, name, data)
 					tail.see([]byte(data))
 					found.see(actual, []byte(data))
 					st := upstreamStop([]byte(data))
