@@ -2125,7 +2125,7 @@ func keptAgain(aff *Affinity, c candidate, hw *holdWriter, asked bool) (time.Dur
 	if !hw.failed() || hw.turnedAway || hw.refused || hw.code() == http.StatusTooManyRequests || !busy(hw.code(), hw.errBody()) {
 		return 0, false
 	}
-	return passing(hw.code(), hw.header, hw.errBody(), 0)
+	return passingAfter(hw.code(), hw.header, hw.errBody(), 0, hw.overloadWait)
 }
 
 // staysWithin keeps a tool-result request on the account holding its turn

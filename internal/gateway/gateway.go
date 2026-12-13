@@ -7058,7 +7058,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				if f := failure(hw.code(), hw.errBody()); other == nil && f != failQuota && f != failCredit {
 					other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 				}
-				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+				rest := s.restAfterTry(c, hw)
 				try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 				s.trace.update(tr, func(t *Route) {
 					t.Tries[len(t.Tries)-1] = try
@@ -7145,7 +7145,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// told in the agent's shape: nobody rests (wbModelState)
 				rest = modelMoment(failureOf(c, hw.code(), hw.errBody()), hw.code(), time.Now())
 			} else {
-				rest = s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+				rest = s.restAfterTry(c, hw)
 			}
 			try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 			at := -1
@@ -7194,7 +7194,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// overloaded, the last one left too: it rests, for the
 				// round to wait it out (noteBusy) and the agent's retries
 				// to be answered from it (overloadHeld)
-				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+				rest := s.restAfterTry(c, hw)
 				try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			}
@@ -7212,7 +7212,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if next, wait, ok := replan(busyNow, rounds, waitFrom, patienceFallback); ok && !kept.tooQuiet(wait) && !kept.outlives(wait) {
 				try.Fail, try.Again = failureOf(c, hw.code(), hw.errBody()), wait.Milliseconds()
 				if lastSpent {
-					rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+					rest := s.restAfterTry(c, hw)
 					try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 				}
 				if isGroup {
@@ -7308,7 +7308,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				if resort == nil {
 					resort = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 				}
-				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+				rest := s.restAfterTry(c, hw)
 				try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 				s.trace.update(tr, func(t *Route) {
 					t.Tries[len(t.Tries)-1] = try
@@ -7333,7 +7333,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// quota or credit (not Antigravity's 429 to a prompt).
 			// quotaHeld still holds keys alone, and autoReset lifts the
 			// rest of an account it spends a reset of
-			rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+			rest := s.restAfterTry(c, hw)
 			try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 		} else if last && !held && !hw.passing && hw.failed() && hw.code() == http.StatusTooManyRequests && !hw.turnedAway && try.Fail != failPrompt && failure(hw.code(), hw.errBody()) == failRate && vendorSaidWhen(hw.header, hw.errBody()) {
 			// the last one left is rate limited till a time its vendor
@@ -7342,14 +7342,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// the vendor, which flags an account asked so (hsjzg58958 on
 			// X). A 429 naming no time rests nobody, as before: a relay's
 			// moment of saturation is asked again
-			rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+			rest := s.restAfterTry(c, hw)
 			try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 		} else if last && !held && !hw.passing && overTry && try.Rest == nil {
 			// the last one left is overloaded, with no patience to wait it
 			// out: it rests all the same (restOverload), for the agent's
 			// retries to be answered from the rest (overloadHeld) rather
 			// than sent on to the vendor (希莉綾 on Discord)
-			rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+			rest := s.restAfterTry(c, hw)
 			try.Fail, try.Rest = restFail(rest, hw.code(), hw.errBody()), &rest
 		}
 		if !hw.passing && !held && overTry && hw.header.Get("Retry-After") == "" {
@@ -10497,6 +10497,11 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	} else {
 		sniff.settleWhole()
 	}
+	if sniff.failed != "" {
+		if h := holdOf(client); h != nil {
+			h.overloadWait = cmp.Or(overloadHeaderWait(res.Header, time.Now()), sniff.failedWait)
+		}
+	}
 	if sniff.failedNamed != 0 {
 		// the stream's error frame named its own status: the failure is
 		// booked and rested as it (saidStatusHeader, #4855), while the
@@ -12548,7 +12553,14 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		found.see(actual, []byte(data))
 		u.add(Usage{Upstream: upstreamOf([]byte(data)), Tier: upstreamTier([]byte(data)), searches: found.count()})
 		ended = ended || replyEnds(actual, data, upstreamStop([]byte(data)))
-		return dec(data, see)
+		hadError := col.err != ""
+		err := dec(data, see)
+		if !hadError && col.err != "" {
+			if h := holdOf(w); h != nil {
+				h.overloadWait = overloadRetryAfter(res.Header, []byte(data), time.Now())
+			}
+		}
+		return err
 	})
 	// a Chat reply that carried nothing at all and no finish_reason, but
 	// counted its usage, is an empty one (chatTail.void), not one whose

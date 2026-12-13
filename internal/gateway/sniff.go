@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -39,6 +40,9 @@ type usageSniffer struct {
 	// else the one its code and words stand for (eventStatus, #9464)
 	// when that is a 429 or a 5xx; 0 for neither
 	failedNamed int
+	failedWait  time.Duration // the error's wait, lost in the message alone
+	// The current event may name response.failed only on its event line.
+	responseFailed bool
 	// tail: what a Chat stream's chunks say of its end (chatTail)
 	tail chatTail
 	// found: the searches the reply ran by itself (searchTally)
@@ -95,7 +99,7 @@ func (s *usageSniffer) write(b []byte) {
 			s.probe.invalid = true
 		}
 		s.buf = nil
-		s.data, s.end = nil, jsonEnd{}
+		s.data, s.end, s.responseFailed = nil, jsonEnd{}, false
 	}
 }
 
@@ -104,14 +108,17 @@ func (s *usageSniffer) line(line []byte) {
 		s.flushEvent()
 		return
 	}
-	if s.probe != nil && bytes.HasPrefix(line, []byte("event:")) {
-		s.probe.named = true
-	}
-	if rest, ok := bytes.CutPrefix(line, []byte("event:")); ok && lastEvent(string(bytes.TrimSpace(rest))) {
-		s.ended = true // the name says so even when the data is too big to read
-		switch string(bytes.TrimSpace(rest)) {
-		case "error", "response.failed":
-			s.failed = "upstream stream failed"
+	if rest, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+		if s.probe != nil {
+			s.probe.named = true
+		}
+		name := string(bytes.TrimSpace(rest))
+		s.responseFailed = name == "response.failed"
+		if lastEvent(name) {
+			s.ended = true // the name says so even when the data is too big to read
+			if name == "error" || s.responseFailed {
+				s.failed = "upstream stream failed"
+			}
 		}
 	}
 	if rest, ok := bytes.CutPrefix(line, []byte("data:")); ok {
@@ -120,7 +127,7 @@ func (s *usageSniffer) line(line []byte) {
 			if s.probe != nil {
 				s.probe.invalid = true
 			}
-			s.data, s.end = nil, jsonEnd{} // never let an unbounded event accumulate
+			s.data, s.end, s.responseFailed = nil, jsonEnd{}, false // never let an unbounded event accumulate
 			return
 		}
 		first := len(s.data) == 0
@@ -204,6 +211,7 @@ func (s *usageSniffer) flushEvent() {
 	}
 	s.data = nil
 	s.end = jsonEnd{}
+	s.responseFailed = false
 }
 
 func (s *usageSniffer) parse(b []byte) {
@@ -215,33 +223,42 @@ func (s *usageSniffer) parse(b []byte) {
 		return
 	}
 	var t struct {
-		Type     string `json:"type"`
-		Error    any    `json:"error"`
+		Type     string          `json:"type"`
+		Error    json.RawMessage `json:"error"`
 		Response struct {
-			Error any `json:"error"`
+			Error json.RawMessage `json:"error"`
 		} `json:"response"`
 	}
 	if s.sse && json.Unmarshal(b, &t) == nil {
+		byName := t.Type == "" && s.responseFailed && carries(t.Response.Error)
+		if byName {
+			t.Type = "response.failed"
+		}
 		switch {
 		case lastEvent(t.Type):
 			s.ended = true
 		case t.Type == "":
-			s.ended = s.ended || t.Error != nil // a Chat stream's error
+			s.ended = s.ended || carries(t.Error) // a Chat stream's error
 		}
-		if t.Type == "error" || t.Type == "response.failed" || t.Type == "" && t.Error != nil {
+		if t.Type == "error" || t.Type == "response.failed" || t.Type == "" && carries(t.Error) {
 			body := b
 			if t.Type == "response.failed" {
 				body = nil
-				if t.Response.Error != nil {
+				if carries(t.Response.Error) {
 					body, _ = json.Marshal(map[string]any{"error": t.Response.Error})
 				}
 			}
 			s.failed = provider.APIError(body, "upstream stream failed")
+			s.failedWait = carriedRetryAfter(b, time.Now())
 			s.u.ErrType = provider.ErrorType(body)
 			if body != nil {
 				s.failedNamed = namedStatus(body)
 			}
-			if ev := string(b); s.failedNamed == 0 && !magpieSaid(ev) {
+			ev := string(b)
+			if byName {
+				ev = string(body) // eventStatus sees the unwrapped error without a type
+			}
+			if s.failedNamed == 0 && !magpieSaid(ev) {
 				// else the status its code and words stand for, as the
 				// hold reads the frame held and a decoder reads it
 				// translated (eventStatus): a rate_limit_exceeded

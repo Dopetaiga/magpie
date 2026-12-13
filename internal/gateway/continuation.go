@@ -717,8 +717,14 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					st := upstreamStop([]byte(data))
 					u.add(Usage{Upstream: upstreamOf([]byte(data)), Stop: st, Tier: upstreamTier([]byte(data)), searches: found.count()})
 					ended = ended || replyEnds(actual, data, st)
+					hadError := failed != ""
 					if err := dec(data, attemptSee); err != nil {
 						return err
+					}
+					if !hadError && failed != "" && !cont.resume {
+						if h := holdOf(w); h != nil {
+							h.overloadWait = overloadRetryAfter(res.Header, []byte(data), time.Now())
+						}
 					}
 					if cut || relooped {
 						return errStreamCut

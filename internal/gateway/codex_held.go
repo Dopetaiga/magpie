@@ -120,7 +120,7 @@ func codexOverKey(who, model string) string {
 // the step. Before, Codex's one account was asked again every turn, up
 // to 1+lastRetries times each, for as long as the overload lasted
 // (#9333).
-func noteCodexOverload(who, model string, status int, header http.Header, body []byte) {
+func noteCodexOverload(who, model string, status int, wait time.Duration, body []byte) {
 	key := codexOverKey(who, model)
 	if key == "" {
 		return
@@ -139,7 +139,7 @@ func noteCodexOverload(who, model string, status int, header http.Header, body [
 	run := codexHolds.over[key]
 	overloadStep(&run, resting, now)
 	codexHolds.over[key] = run
-	until := onWall(now.Add(overloadRestFor(run, header, now)))
+	until := onWall(now.Add(overloadRestFor(run, wait)))
 	if resting && h.until.After(until) {
 		return // a longer hold stands
 	}

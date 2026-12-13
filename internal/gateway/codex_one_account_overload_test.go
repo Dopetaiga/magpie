@@ -60,7 +60,7 @@ func (o *overloadedBackend) asked() int {
 // nothing else on in magpie, the ChatGPT backend o: a turn on one of
 // Codex's own models is relayed as it came (codexAccounts), nobody else
 // to ask.
-func oneCodexAccount(t *testing.T, o *overloadedBackend) {
+func oneCodexAccount(t *testing.T, o http.Handler) {
 	t.Helper()
 	codexSignedIn(t)
 	up := httptest.NewServer(o)

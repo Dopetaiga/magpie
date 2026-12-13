@@ -1937,9 +1937,17 @@ func (s *Server) restAfter(c candidate, status int, header http.Header, body []b
 	return s.restAfterMarked(c, status, header, body, openRouterSharedPool(body))
 }
 
-// restAfterMarked keeps an upstream routing fact through gateway error
-// translation without putting it in the response sent to the client.
 func (s *Server) restAfterMarked(c candidate, status int, header http.Header, body []byte, sharedPool bool) Rest {
+	return s.restAfterFailure(c, status, header, body, sharedPool, 0)
+}
+
+// restAfterTry keeps the upstream's routing facts through error translation
+// without putting them in the response sent to the client.
+func (s *Server) restAfterTry(c candidate, h *holdWriter) Rest {
+	return s.restAfterFailure(c, h.code(), h.header, h.errBody(), h.sharedPool, h.overloadWait)
+}
+
+func (s *Server) restAfterFailure(c candidate, status int, header http.Header, body []byte, sharedPool bool, overloadWait time.Duration) Rest {
 	// an error carried under a 200 rests as its own status would, and
 	// says that status where the rest is shown — first among equals the
 	// one its stream's error frame named outright (#4855)
@@ -2289,7 +2297,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// and more as each of Codex's retries asked it (希莉綾 on
 			// Discord: two ChatGPT Business accounts banned after days of
 			// 529s)
-			d, r.By, r.Failures = restOverload(c, header, now)
+			if overloadWait == 0 {
+				overloadWait = overloadRetryAfter(header, body, now)
+			}
+			d, r.By, r.Failures = restOverload(c, overloadWait, now)
 			break
 		}
 		counted := c.restKey()
@@ -2845,7 +2856,7 @@ func restSlow(c candidate, now time.Time) (Rest, bool) {
 // request's tries don't climb it; it climbs once a rest is over and the
 // vendor is still overloaded. The run ends when the model answers there
 // (servedCandidate), or overloadForget passes with no overload.
-func restOverload(c candidate, header http.Header, now time.Time) (time.Duration, string, int) {
+func restOverload(c candidate, wait time.Duration, now time.Time) (time.Duration, string, int) {
 	id := c.restID()
 	prev, resting := restOf(id)
 	routed.Lock()
@@ -2853,7 +2864,7 @@ func restOverload(c candidate, header http.Header, now time.Time) (time.Duration
 	overloadStep(&run, resting && prev.By == "overloaded", now)
 	routed.overloads[id] = run
 	routed.Unlock()
-	return overloadRestFor(run, header, now), "overloaded", run.n
+	return overloadRestFor(run, wait), "overloaded", run.n
 }
 
 // overloadStep moves run, a model's overloads in a row on one account,
@@ -2870,13 +2881,10 @@ func overloadStep(run *slowRun, resting bool, now time.Time) {
 }
 
 // overloadRestFor is how long run's step rests the model (restOverload).
-func overloadRestFor(run slowRun, header http.Header, now time.Time) time.Duration {
+func overloadRestFor(run slowRun, wait time.Duration) time.Duration {
 	d := min(overloadRest()<<min(run.n-1, 10), 20*overloadRest())
 	d = time.Duration(float64(d) * overloadJitter())
-	if w := retryAfter(header, now); w > d {
-		d = min(w, overloadRestMost)
-	}
-	return d
+	return max(d, min(wait, overloadRestMost))
 }
 
 // overloadRest is the first rest of a model its vendor said is
@@ -3309,6 +3317,83 @@ func resetsNoted(h http.Header, now time.Time) time.Duration {
 		return 0
 	}
 	return time.Unix(n, 0).Sub(now)
+}
+
+// overloadRetryAfter gives the HTTP response first say, including its
+// rate-limit reset headers. ChatGPT can instead name the wait inside
+// the error that ends a successful HTTP stream (#9332).
+func overloadRetryAfter(header http.Header, body []byte, now time.Time) time.Duration {
+	if wait := overloadHeaderWait(header, now); wait > 0 {
+		return wait
+	}
+	return carriedRetryAfter(body, now)
+}
+
+// retryAfterSaid saturates oversized millisecond values. For an overload
+// an overflow should leave the other sources of a wait usable.
+func overloadHeaderWait(header http.Header, now time.Time) time.Duration {
+	if ms := header.Get("Retry-After-Ms"); ms != "" {
+		if n, err := strconv.ParseFloat(ms, 64); err == nil && n*float64(time.Millisecond) >= math.MaxInt64 {
+			header = header.Clone()
+			header.Del("Retry-After-Ms")
+		}
+	}
+	return retryAfter(header, now)
+}
+
+// carriedRetryAfter reads only the error's own retry fields. Like eventOf,
+// prefer response.error to error. The hold may already have unwrapped it.
+func carriedRetryAfter(body []byte, now time.Time) time.Duration {
+	var v struct {
+		Response *struct {
+			Error json.RawMessage `json:"error"`
+		} `json:"response"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return 0
+	}
+	switch {
+	case v.Response != nil && carries(v.Response.Error):
+		body = v.Response.Error
+	case v.Error != nil:
+		body = v.Error
+	case v.Response != nil:
+		return 0
+	}
+	var e struct {
+		Headers struct {
+			MS    json.RawMessage `json:"retry-after-ms"`
+			After json.RawMessage `json:"retry-after"`
+		} `json:"headers"`
+	}
+	if json.Unmarshal(body, &e) != nil || e.Headers.MS == nil && e.Headers.After == nil {
+		return 0
+	}
+	// A JSON number or a string containing one. A bad millisecond
+	// value must leave the seconds (or HTTP date) usable.
+	delay := func(raw json.RawMessage, unit time.Duration) time.Duration {
+		var n json.Number
+		if json.Unmarshal(raw, &n) == nil {
+			if f, err := n.Float64(); err == nil && f > 0 && f*float64(unit) < math.MaxInt64 {
+				return time.Duration(f * float64(unit))
+			}
+		}
+		return 0
+	}
+	if d := delay(e.Headers.MS, time.Millisecond); d > 0 {
+		return d
+	}
+	if d := delay(e.Headers.After, time.Second); d > 0 {
+		return d
+	}
+	var date string
+	if json.Unmarshal(e.Headers.After, &date) == nil {
+		if at, err := http.ParseTime(date); err == nil && at.After(now) && at.Sub(now) < math.MaxInt64 {
+			return at.Sub(now)
+		}
+	}
+	return 0
 }
 
 // retryAfter is when a vendor says to try again: Retry-After, in seconds

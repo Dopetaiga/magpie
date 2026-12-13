@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -48,6 +49,7 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 	told := upstreamTold(p.Name, res.StatusCode, res.Header, body, msg, p.IsPlugin())
 	if h := holdOf(w); h != nil {
 		h.retellAs(msg, told)
+		h.overloadWait = overloadRetryAfter(res.Header, body, time.Now())
 		if bodyArrivalTimeout(res.StatusCode, body) {
 			h.arrivalError = append([]byte(nil), body...)
 		}

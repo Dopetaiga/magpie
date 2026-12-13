@@ -1278,10 +1278,11 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
 	overRested := false
 	// restOver rests the model after an overload the turn ends on, once
-	restOver := func(status int, header http.Header, msg []byte) {
+	restOver := func(status int, header http.Header, msg []byte, carried time.Duration) {
 		if overload && !overRested && vendorOverloaded(status, msg) {
 			overRested = true
-			noteCodexOverload(holdKey, modelOf(body0), status, header, msg)
+			wait := cmp.Or(overloadHeaderWait(header, time.Now()), carried)
+			noteCodexOverload(holdKey, modelOf(body0), status, wait, msg)
 		}
 	}
 	streams := streamOf(body)
@@ -1764,7 +1765,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			}
 			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), most)
 			if codexBusy(res.StatusCode, msg) {
-				restOver(res.StatusCode, res.Header, msg)
+				restOver(res.StatusCode, res.Header, msg, carriedRetryAfter(msg, time.Now()))
 			}
 			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, body) {
 				// still too busy once asked again: the fallbacks answer
@@ -1881,14 +1882,14 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// the backend too busy for the turn, said on its stream before
 			// any of the reply (#1418)
 			said := "OpenAI: " + string(hw.errBody())
-			if wait, ok := passing(hw.failure, res.Header, hw.errBody(), busyAgain); ok {
+			if wait, ok := passingAfter(hw.failure, res.Header, hw.errBody(), busyAgain, sniff.failedWait); ok {
 				res.Body.Close()
 				if !askAgain(hw.failure, said, wait) {
 					return
 				}
 				continue
 			}
-			restOver(hw.failure, res.Header, hw.errBody())
+			restOver(hw.failure, res.Header, hw.errBody(), sniff.failedWait)
 			if s.codexFallsBack(r, body) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
@@ -1952,7 +1953,16 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the backend's response.failed (or error event) under a 200:
 		// what it said, as serve tells a routed reply's (#4866)
 		call.Error, errType = sniff.failed, uu.ErrType
-		restOver(streamStatus(sniff.failed), res.Header, []byte(sniff.failed))
+		// On the last try there may be no holdWriter. Only a failure
+		// before the answer gets to set the model's wait.
+		status, wait := streamStatus(sniff.failed), time.Duration(0)
+		if first.first == 0 && first.think == 0 && sniff.failedNamed != http.StatusTooManyRequests {
+			wait = sniff.failedWait
+			if wait > 0 && sniff.failedNamed == 529 {
+				status = sniff.failedNamed
+			}
+		}
+		restOver(status, res.Header, []byte(sniff.failed), wait)
 	} else if said := codexStreamCut(res, sniff, began, r.Context()); said != "" {
 		// the stream's bytes stopped mid-reply, no failure said and no
 		// last event reached: the client still there hears it as the

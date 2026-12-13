@@ -3073,13 +3073,26 @@ func bodyArrivalTimeout(status int, body []byte) bool {
 // An upstream that answered a stream request with a whole reply
 // (didNotStream) isn't one: it fails the same every time it is asked.
 func passing(status int, header http.Header, body []byte, again int) (time.Duration, bool) {
+	return passingAfter(status, header, body, again, 0)
+}
+
+// passingAfter is passing with the wait read before the error was
+// translated or reduced to its message.
+func passingAfter(status int, header http.Header, body []byte, again int, overloadWait time.Duration) (time.Duration, bool) {
 	if routedThere(header) {
 		return 0, false
 	}
-	wait := retryPause << again
-	if d := retryAfter(header, time.Now()); d > 0 {
-		wait = d
+	now := time.Now()
+	var wait time.Duration
+	if busyStatus(status) && vendorOverloaded(status, body) && failure(status, body) == failOther {
+		wait = cmp.Or(overloadHeaderWait(header, now), overloadWait)
+		if wait == 0 {
+			wait = carriedRetryAfter(body, now)
+		}
+	} else {
+		wait = retryAfter(header, now)
 	}
+	wait = cmp.Or(wait, retryPause<<again)
 	switch {
 	case wait > longestPause:
 		return 0, false
@@ -3380,6 +3393,10 @@ type holdWriter struct {
 	failure    int       // the status the stream's error stands for
 	failMsg    string
 	sharedPool bool // an OpenRouter upstream pool rejected this attempt
+
+	// overloadWait is the upstream's wait before translation drops the
+	// error's headers. Only an overload uses it.
+	overloadWait time.Duration
 
 	// turnedAway: the account is asked with the system prompt Antigravity
 	// answers with a 429 whatever quota it has left — Claude Code's, its
