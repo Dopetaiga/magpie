@@ -114,6 +114,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		msg = toldOff(r, asked, msg)
 		call.Status, call.Error = 403, msg
 		writeError(w, provider.Chat, 403, msg)
+		call.refused = true // asked nobody (failedCallLine)
 		s.record(call)
 		return
 	}
@@ -124,6 +125,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg = toldOff(r, asked, msg)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -135,6 +137,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 		call.Status, call.Error = 404, msg
 		writeError(w, provider.Chat, 404, msg)
+		call.refused = true
 		s.record(call)
 		return
 	}
@@ -147,6 +150,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		st, msg := keyModelRefusal(w, keyWho, asked)
 		call.Status, call.Error = st, msg
 		writeError(w, provider.Chat, st, msg)
+		call.refused = true
 		s.record(call)
 		return
 	}
@@ -157,6 +161,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := pausedError(asked, paused)
 			call.Status, call.Error = 503, msg
 			writeError(w, provider.Chat, 503, msg)
+			call.refused = true
 			s.record(call)
 			return
 		} else if len(paused) > 0 {
@@ -178,6 +183,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := groupsHeldError(asked, pl.left)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -189,6 +195,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		if code != 0 {
 			call.Status, call.Error = code, msg
 			writeError(w, provider.Chat, code, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -203,6 +210,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			st, msg := keyGroupRefusal(w, keyWho, asked, ms)
 			call.Status, call.Error = st, msg
 			writeError(w, provider.Chat, st, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -215,6 +223,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			msg := keyAccountsError(keyWho, asked)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
 			s.record(call)
 			return
 		}
@@ -375,8 +384,12 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			providerKeyID, providerKeyName = provider.KeyID(c.p.Key), c.p.KeyName
 		}
 		side.end(c.p, c.model, code, err, Usage{Input: in, Output: outTokens, CacheRead: cached.CacheRead, CacheWrite: cached.CacheWrite})
+		var cost *float64 // speech by its characters, a transcription by its length (tmr11235 on X)
+		if mr, ok := req.(mediaRetrieval); ok && err == nil && code < 400 {
+			cost = mediaCost(c.p, c.model, start, mr.mediaUse(b, in, outTokens))
+		}
 		appendUsage(r, usage.Record{RouteID: side.id(), Operation: operation, Time: start, Agent: call.Agent, Via: call.Via, Provider: c.p.ID, Host: c.p.Where(), Model: c.model, Requested: asked, ProviderKeyID: providerKeyID, ProviderKeyName: providerKeyName, ProviderAccount: accountOf(c.p),
-			Input: in, Output: outTokens, CacheRead: cached.CacheRead, CacheWrite: cached.CacheWrite, Millis: call.Millis, Status: code, Session: sessionOf(r.Header)})
+			Input: in, Output: outTokens, CacheRead: cached.CacheRead, CacheWrite: cached.CacheWrite, Millis: call.Millis, Status: code, Session: sessionOf(r.Header), OwnCost: cost})
 		if err != nil {
 			call.Error = err.Error()
 			s.record(call)

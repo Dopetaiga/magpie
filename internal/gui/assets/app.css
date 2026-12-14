@@ -25,8 +25,14 @@
   --line-2: #ececf0;
   --fg: #1c1c21;
   --fg-2: #4b4b53;
-  --muted: #85858d;
-  --faint: #b9b9c2;
+  /* the quiet text, a help line or a caption: 4.5:1 or better on every
+     light ground it sits on (the page, a card, an editor, a menu, the tray
+     panel's), as the dark theme's; --faint a step under --muted (258a14
+     on X: Usage › Context's line under "Tuned for you" was #b9b9c2,
+     1.77:1). Over a background image appearance.go inks them again for
+     the picture's own dark end (wallInkCSS) */
+  --muted: #68686f;
+  --faint: #6e6e76;
   --accent: #4f46e5;
   --accent-soft: #eeedfd;
   --accent-fg: #ffffff;
@@ -55,7 +61,7 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --logo-invert: 0;
-  --tk-s: #1a7f45; --tk-k: #7c3aed; --tk-f: #1d4ed8; --tk-n: #b45309; --tk-v: #0e7490; --tk-o: #a21caf; --tk-c: #85858d;
+  --tk-s: #1a7f45; --tk-k: #7c3aed; --tk-f: #1d4ed8; --tk-n: #b45309; --tk-v: #0e7490; --tk-o: #a21caf; --tk-c: #6e6e76;
   /* what a chart tells apart: providers, agents, models */
   --c1: #2563eb; --c2: #d97706; --c3: #059669; --c4: #db2777; --c5: #0891b2; --c6: #7c3aed; --c7: #64748b;
 }
@@ -83,7 +89,8 @@
     /* the quiet text, a help line or a caption: 4.5:1 or better on every
        dark ground it sits on (the page, a card, an editor, a menu), and on
        the page over a mid-grey background image under appearance.go's
-       veil; --faint a step under --muted (CHENGJIAHEGOXIS on X: Library ›
+       veil, and inked again for a lighter picture (wallInkCSS); --faint
+       a step under --muted (CHENGJIAHEGOXIS on X: Library ›
        MCP's project help was #56565f, 2.39:1) */
     --muted: #9c9ca6;
     --faint: #90909a;
@@ -103,7 +110,7 @@
     --pop-bg: rgba(38, 38, 43, .96);
     --shadow: 0 16px 44px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .1);
     --logo-invert: 1;
-    --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #8b8b94;
+    --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #90909a;
     --c1: #60a5fa; --c2: #fbbf24; --c3: #34d399; --c4: #f472b6; --c5: #22d3ee; --c6: #a78bfa; --c7: #94a3b8;
   }
 }
@@ -117,7 +124,7 @@
   --pop-bg: rgba(38, 38, 43, .96);
   --shadow: 0 16px 44px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .1);
   --logo-invert: 1;
-  --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #8b8b94;
+  --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #90909a;
   --c1: #60a5fa; --c2: #fbbf24; --c3: #34d399; --c4: #f472b6; --c5: #22d3ee; --c6: #a78bfa; --c7: #94a3b8;
 }
 /* magpie draws both themes itself. The root says so, as index.html's meta
@@ -217,9 +224,9 @@ body.linux.panel { --panel-tint: var(--bg); }
 }
 :root[data-theme="dark"] body.panel { --bg: #1b1c20; --card: #25262c; --card-2: #212227; --line: rgba(255, 255, 255, .07); --line-2: rgba(255, 255, 255, .06); --pill: #2e2f36; --pill-hover: #383942; --pill-line: rgba(255, 255, 255, .11); --pill-shadow: 0 1px 2px rgba(0, 0, 0, .28); --muted: #9c9ca6; --faint: #90909a; --card-edge: inset 0 0 0 1px rgba(255, 255, 255, .06); }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) body.panel { --bg: #f2f2f5; --card: #ffffff; --card-2: #f8f8fa; --line: rgba(0, 0, 0, .07); --line-2: rgba(0, 0, 0, .06); --pill: #ffffff; --pill-hover: #f4f4f7; --skel: #eeeef2; --skel-hi: #e2e2e8; --pill-line: rgba(0, 0, 0, .12); --pill-shadow: 0 1px 1px rgba(0, 0, 0, .06); --faint: #9a9aa3; --card-edge: 0 0 0 1px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .04); }
+  :root:not([data-theme="dark"]) body.panel { --bg: #f2f2f5; --card: #ffffff; --card-2: #f8f8fa; --line: rgba(0, 0, 0, .07); --line-2: rgba(0, 0, 0, .06); --pill: #ffffff; --pill-hover: #f4f4f7; --skel: #eeeef2; --skel-hi: #e2e2e8; --pill-line: rgba(0, 0, 0, .12); --pill-shadow: 0 1px 1px rgba(0, 0, 0, .06); --card-edge: 0 0 0 1px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .04); }
 }
-:root[data-theme="light"] body.panel { --bg: #f2f2f5; --card: #ffffff; --card-2: #f8f8fa; --line: rgba(0, 0, 0, .07); --line-2: rgba(0, 0, 0, .06); --pill: #ffffff; --pill-hover: #f4f4f7; --skel: #eeeef2; --skel-hi: #e2e2e8; --pill-line: rgba(0, 0, 0, .12); --pill-shadow: 0 1px 1px rgba(0, 0, 0, .06); --faint: #9a9aa3; --card-edge: 0 0 0 1px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .04); }
+:root[data-theme="light"] body.panel { --bg: #f2f2f5; --card: #ffffff; --card-2: #f8f8fa; --line: rgba(0, 0, 0, .07); --line-2: rgba(0, 0, 0, .06); --pill: #ffffff; --pill-hover: #f4f4f7; --skel: #eeeef2; --skel-hi: #e2e2e8; --pill-line: rgba(0, 0, 0, .12); --pill-shadow: 0 1px 1px rgba(0, 0, 0, .06); --card-edge: 0 0 0 1px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .04); }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: default; appearance: none; -webkit-appearance: none; text-align: center; }
 /* the text button's base, before any rule naming one: a later .text won over
    .led-spd-check's 0 padding, and 检查… sat low in its 20px */
@@ -244,6 +251,10 @@ code { font: var(--code-style, normal) var(--code-weight, 400) 11.5px var(--code
 .ic { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; }
 .ic img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .ic .mask { width: 100%; height: 100%; background: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+/* a mono logo is its .ic's colour, whatever a page's rule for spans reaches
+   it (a list's `span:last-child` drew pools' logos muted, chen on Discord):
+   tint the .ic, never the mask. mono-icon-colour.test.cjs */
+.ic > .mask { color: inherit !important; }
 /* logos solid to their edges, a tile or a disc: drawn to the box's edges
    they read a size bigger than a line logo beside them, so they are drawn at
    the size Alma's and Cindy's tiles have of their own. icon-tile.test.cjs
@@ -1353,6 +1364,10 @@ body.panel .row.pref.flash { border-radius: 10px; }
    is used than an even pace would have */
 .quota-reset .quota-pace { font-variant-numeric: tabular-nums; }
 .quota-reset .quota-pace.over { color: var(--amber); }
+.quota-reset .quota-lapse.soon { color: var(--amber); }
+.signin-ends { color: var(--amber); white-space: nowrap; }
+.subscription-account .signin-ends { margin-left: auto; flex: none; font-size: 10.5px; }
+.subscription-account .plan + .signin-ends { margin-left: 8px; }
 /* a window's whole (WindowHolds): a line of its own under the reset */
 .quota-reset .quota-holds { flex-basis: 100%; display: flex; flex-wrap: wrap; column-gap: 4px; min-width: 0; }
 .quota-reset .quota-holds > span { white-space: normal; min-width: 0; }
@@ -1834,6 +1849,16 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-spd-by .opt { height: 20px; padding: 0 9px; font-size: 11px; }
 .led-spd .led-spd-prov { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; font-size: 11px; font-weight: calc(400 + var(--ui-shift, 0)); color: var(--muted); }
 .led-spd.by-prov tbody td { vertical-align: top; }
+/* at a phone's width the five columns of figures leave the name room:
+   the heads go onto two lines, each a few letters wide at the least, and
+   the columns sit closer (ja's heads ran past the card by 60px once the
+   whole request's time had its column) */
+#ledSpeed { container-type: inline-size; }
+@container (max-width: 480px) {
+  #ledSpeed .led-spd :is(th, td) { padding-left: 8px; }
+  #ledSpeed .led-spd thead th { white-space: normal; vertical-align: bottom; line-break: strict; }
+  #ledSpeed .led-spd-h { min-width: 3em; }
+}
 .led-spd.by-prov td.nm { min-width: 112px; }
 .led-spd th.act, .led-spd td.act { width: 1px; padding-left: 8px; }
 .led-spd td.off { color: var(--amber); }
@@ -2051,6 +2076,8 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* the input, as the whole prompt while the cache columns are left out */
 .led.tight .in-split .in-own { display: none; }
 .led.tight .in-split::after { content: attr(data-all); }
+/* its longer header, the cache included, takes a second line before a column goes */
+.led.tight th.in-all { white-space: normal; word-break: keep-all; }
 .led.tight .model, .led.tight .where { max-width: 160px; }
 .led.tight th, .led.tight td { padding-left: 6px; padding-right: 6px; }
 .led.tighter .price-reference, .led.tight2 .lc-opt2 { display: none; }
@@ -2136,6 +2163,8 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-dl dd { margin: 0; min-width: 0; color: var(--fg); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .led-dl dd.bad { color: var(--red); font-weight: calc(600 + var(--ui-shift, 0)); }
 .led-dl dd.said { color: var(--fg); white-space: pre-wrap; }
+/* the setting one of magpie's own requests is set in (ownAsk) */
+.led-dl .led-own.link { padding: 0; font-size: inherit; white-space: normal; text-align: start; }
 .led-dl dd.muted { color: var(--muted); }
 .led-dl .led-route-link { padding: 0; font: inherit; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
 .led-dl .led-name { margin-left: 6px; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
@@ -2263,7 +2292,7 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .sess-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .sess-grid[hidden] { display: none; }
 .sess-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; min-width: 0; display: flex; flex-direction: column; }
-@container (max-width: 700px) { .sess-grid { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 700px) { .sess-grid { grid-template-columns: minmax(0, 1fr); } .sess-card.tall { grid-row: auto; } }
 .sess-card-head { display: flex; align-items: center; gap: 8px; margin: -2px 0 8px; min-height: 20px; }
 .sess-card-head .label { font-size: 11px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .sess-card-head .grow { flex: 1; }
@@ -2296,7 +2325,9 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .sess-hours i:hover { outline: 1px solid var(--fg-2); outline-offset: -1px; }
 .sess-hours .wd { padding-right: 6px; line-height: 14px; white-space: nowrap; }
 .sess-hours .hr { line-height: 1.4; white-space: nowrap; overflow: visible; font-variant-numeric: tabular-nums; }
-.sess-card.wide { grid-column: 1 / -1; }
+/* tool use stands two rows high beside the week by hour and the top
+   sessions, near the top, with no half row left over (Dark_Modest) */
+.sess-card.tall { grid-row: span 2; }
 .sess-card.stale .sess-shape, .sess-card.stale .sess-tools-cols, .sess-card.stale .sess-skills { opacity: .55; transition: opacity .2s; }
 .sess-shape { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; height: 150px; }
 .sess-shape .col { display: flex; flex-direction: column; align-items: stretch; min-width: 0; gap: 4px; }
@@ -2307,8 +2338,7 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .sess-shape .plot i.none { height: 2px; border-radius: 1px; background: var(--line); }
 .sess-shape .col.peak .plot i, .sess-shape .col:hover .plot i:not(.none) { background: var(--accent); }
 .sess-shape .col span { font-size: 10.5px; color: var(--muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.sess-tools-cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; }
-@container (max-width: 700px) { .sess-tools-cols { grid-template-columns: minmax(0, 1fr); } }
+.sess-tools-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .sess-bar.tool .n { display: flex; align-items: center; gap: 7px; }
 .sess-bar.tool .n span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .sess-bar.tool .track i { opacity: .85; }
@@ -2480,7 +2510,7 @@ body.panel .ag-open .field.open { box-shadow: inset 0 0 0 1px var(--accent); }
 .eslide.drag .knob { transform: scale(.94); }
 .eslide.drag .knob, .eslide.drag .fill { transition-duration: .14s; }
 .eslide:focus-visible .knob { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18), 0 1px 3px rgba(0, 0, 0, .22), 0 0 0 3px var(--accent-soft); }
-@media (prefers-reduced-motion: reduce) { .eslide .knob, .eslide .fill, .ag-open, .ag-body { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .eslide .knob, .eslide .fill, .ag-open, .ag-body, .row.agent.open .ag-open, .row.agent.open .ag-body { transition: none; } }
 .ag-open .effort-head { margin-bottom: 4px; }
 .ag-open .effort-head span { font-size: 11px; color: var(--faint); }
 .ag-open .extras-cell { display: flex; justify-content: flex-start; gap: 6px; }
@@ -3395,6 +3425,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .provider.off .name { color: var(--muted); }
 .badge.off { background: var(--pill); color: var(--muted); }
 .badge.free { background: var(--green-soft); color: var(--green); }
+.badge.new { background: var(--accent-soft); color: var(--accent); }
 /* a model's context, when it is a large one: grey, as it is a fact, not a warning */
 /* which way a model goes (#726): through magpie, or straight to its vendor */
 .badge.path { letter-spacing: .02em; text-transform: none; white-space: nowrap; }
@@ -3722,9 +3753,11 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc .key-bal-auth, .acc .key-access-key, .acc .key-qianfan { flex-basis: 100%; padding: 2px 0 2px 25px; }
 .editor .acc .key-bal-auth .inner, .editor .acc .key-access-key .inner, .editor .acc .key-qianfan .inner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; }
 .editor .acc .key-bal-auth input, .editor .acc .key-access-key input { height: 24px; padding: 0 7px; font-size: 12.5px; width: 150px; min-width: 0; flex: 0 1 150px; }
-.editor .acc .key-bal-auth input[type="password"], .editor .acc .key-access-key input[type="password"], .editor .acc .key-qianfan input[type="password"] { height: 24px; padding: 0 7px; font-size: 12.5px; min-width: 0; flex: 0 1 220px; width: 220px; }
+.editor .acc .key-bal-auth input[type="password"], .editor .acc .key-access-key input[type="password"] { height: 24px; padding: 0 7px; font-size: 12.5px; min-width: 0; flex: 0 1 220px; width: 220px; }
 .editor .acc .key-qianfan .state { font-size: 12.5px; color: var(--muted); }
-.editor .acc .key-qianfan .bookmarklet { font-size: 12.5px; }
+/* a key's own console sign-in: the provider's steps (qianfanplan.js), each line whole */
+.editor .acc .key-qianfan .inner > .stepplan, .editor .acc .key-qianfan .inner > .hint { flex-basis: 100%; min-width: 0; }
+.editor .acc .key-qianfan .inner > .hint { margin-top: 0; }
 .acc .n, .acc .rename { flex: 0 1 auto; }
 /* an account's name of the user's own, the account beside it (#1515) */
 .acc .acct-who { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
@@ -3907,6 +3940,13 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    looks for them hidden (niuniu_8964 on X), not on hover alone */
 .model-account-menu .pm-head { display: flex; align-items: center; gap: 6px; }
 .model-account-menu .pm-head > .acct-eye { margin: -2px -4px -2px auto; opacity: 1; }
+/* each account's answer to a model's test (accttests.js), its dot as a chip's */
+.acct-tests .pm-note { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+.acct-tests .pm-note .tdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.acct-tests .pm-note .tdot.ok { background: var(--green); }
+.acct-tests .pm-note .tdot.queued { background: var(--amber); }
+.acct-tests .pm-note .tdot.bad { background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.5); }
+.acct-tests .pm-note .tdot.wait { animation: tdot 1s ease-in-out infinite alternate; }
 .proto-menu .pm-item { display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 6px 8px 7px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: default; outline: none; }
 .proto-menu .pm-item:hover, .proto-menu .pm-item:focus { background: var(--pill); }
 /* a font typed in a browser tab that it can't draw (webfonts.js) */
@@ -4300,6 +4340,7 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 :where(:is(.editor, .modal .editor.framed > .ebody, .editor .more .inner, .connect) > label.by-json:not(.tick)) { padding-top: 8.5px; }
 .editor .ehead { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 2px; border-bottom: 1px solid var(--line-2); }
 .editor .ehead .ic { width: 20px; height: 20px; }
+.editor .ehead .eback { flex: none; margin-left: -7px; white-space: nowrap; }
 .editor .icon-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 /* a line of text 30px tall, the icon in its middle: its baseline is a text
    line's, so the field's name sits level with the box's middle */
@@ -4426,6 +4467,8 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .stepplan .state { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
 .stepplan .steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 .stepplan .steps .pair { margin-top: 2px; }
+/* a line box for the step's number: WebKit draws none beside a block flex */
+.stepplan .steps > li > .pair { display: inline-flex; width: 100%; }
 .stepplan .ended { display: block; margin-bottom: 8px; color: var(--fg); }
 .stepplan .bookmarklet { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); background: var(--pill); text-decoration: none; cursor: var(--grab); white-space: nowrap; }
 .editor input[type="text"], .editor input[type="password"], .editor input[type="url"], .editor input[type="number"], .acc .kf input, .acc input.rename-in {
@@ -4441,6 +4484,8 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .editor input::placeholder, .acc input::placeholder { color: var(--faint); }
 .editor .pair { display: flex; gap: 8px; align-items: center; }
 .editor .pair input:first-child { flex: 1; }
+.editor .pair.queue-row { flex-wrap: wrap; gap: 6px 14px; }
+.editor .pair.queue-row input.queue-limit { flex: none; }
 /* the method then the URL; where the column is narrow the URL takes a line of its own */
 .editor .pair.bal-ask, .editor .pair.media-ask { flex-wrap: wrap; }
 .editor .pair.bal-ask input, .editor .pair.media-ask input { flex: 1 1 160px; min-width: 0; }
@@ -4507,15 +4552,18 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
    capitals and the baseline, the words are what is centred. A box sized by
    its padding gets back what the trim took (--trim), so no box changes
    size; a text button holding more than words (an icon, a count) is let
-   be, and so is an engine without text-box, as before. */
+   be, and so is an engine without text-box, as before. A chip's words are
+   its name (a bare span) and its tell: its test dot and badges are boxes
+   of their own, which the trim and padding drew as an oval and a sliver
+   (CyberCaius on Discord). */
 @supports (text-box: trim-both cap alphabetic) {
-  .opt, .seg button, .cxpick, .text:not(:has(> *)), .mchip > span, .acc .plan, .acc.add > .n, label.tick > span {
+  .opt, .seg button, .cxpick, .text:not(:has(> *)), .mchip > :is(span:not([class]), .mtell), .acc .plan, .acc.add > .n, label.tick > span {
     text-box: trim-both cap alphabetic; --trim: calc((1lh - 1cap) / 2);
   }
   /* its words in a block of their own, which a flex box doesn't give */
   .text.action:not(:has(> *)) { display: inline-block; }
   /* words beside an icon or a box keep their line's height */
-  .mchip > span, .acc.add > .n, label.tick > span { padding-block: var(--trim); }
+  .mchip > :is(span:not([class]), .mtell), .acc.add > .n, label.tick > span { padding-block: var(--trim); }
 }
 /* and the page's own Discover tab, where there is no sidebar (plugindot.js) */
 #view-plugins.partner-new .lib-tabs > .opt[data-seg="discover"]::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
@@ -5178,6 +5226,9 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
 /* the address a refused allow list would shut out, added in one click */
 .row.pref.rule-row .who .allow-fix { display: block; max-width: 100%; margin: 4px 0 0 -7px; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; color: var(--accent); }
 .row.pref.cors-origin .name { white-space: normal; overflow-wrap: anywhere; }
+/* Advanced › Answer tunnels on this computer (gateway key required): read
+   whole in a narrow window, its control under it */
+.row.pref.tunnels-row .name { white-space: normal; }
 /* a kind of personal data, under Mask personal data */
 .row.pref.redact-kind .who { padding-left: 14px; min-width: 0; }
 .row.pref.redact-kind .sub { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
@@ -5194,7 +5245,7 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
    sends, who the allow list lets in), a line with a button or link in
    it. A touch screen, with no hover, keeps them all. */
 @media (hover: hover) {
-  :is(#view-settings:not(.set-searching), .editor.roomy .prov-prefs) .row.pref > .who > .sub:not(.err, .bad, .say, .proxy-check, .lib-way, .image-gen-hidden, .sync-sign-in, .no-names, .pv-hits, .feat-why, .vision-not-marked, .video-gen-how, .font-note, .acts, [role="status"], #proxySub, :has(> .warn)):not(#otelSessionsRow *, #allowList *, .disabled-model *) {
+  :is(#view-settings:not(.set-searching), .editor.roomy .prov-prefs) .row.pref > .who > .sub:not(.err, .bad, .say, .proxy-check, .lib-way, .image-gen-hidden, .sync-sign-in, .sync-sign-in-stay, .sync-parked, .no-names, .pv-hits, .feat-why, .vision-not-marked, .video-gen-how, .font-note, .acts, [role="status"], #proxySub, :has(> .warn)):not(#otelSessionsRow *, #allowList *, .disabled-model *) {
     --hint: 1; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   /* the line held out of sight stays in its row's box: placed against the
@@ -5220,7 +5271,7 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
   .editor.roomy .fld, .hint-row > .txt { position: relative; }
   /* Check in now's result comes under its name and the row grows down,
      its button held where it was pressed */
-  :is(#view-settings, .prov-prefs) .ci-now-row { align-items: flex-start; }
+  :is(#view-settings, .prov-prefs) :is(.ci-now-row, .ci-all-row) { align-items: flex-start; }
 }
 /* a field's lead says again, in short, what its hint says: in sight only
    where the hint isn't (above, with a mouse) */
@@ -6524,6 +6575,9 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 .server-pin .hint.err { color: var(--red); overflow-wrap: anywhere; }
 .server-pin .pin-acts { display: flex; flex-wrap: wrap; gap: 12px; }
 .server-pin .pin-peek.busy { pointer-events: none; opacity: .6; }
+/* a Remote magpie's Update row (remotemagpie.js) */
+.push-update { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+.push-update .push-go.busy { pointer-events: none; opacity: .6; }
 /* WebKitGTK draws without accelerated compositing (webkit_linux.go), so a
    backdrop blur is redone by the CPU for its whole box on every frame: a
    full-window modal took 25ms a frame where the same page took 16ms with none
@@ -6580,3 +6634,9 @@ body.linux .action-confirm::backdrop { -webkit-backdrop-filter: none; backdrop-f
 .claude-folder-name { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .claude-folder-name > input { flex: 1; min-width: 0; }
 .claude-folder-name > span { flex: none; font: 12px var(--code-font, var(--code)); color: var(--muted); }
+
+/* the listings' translation asked for first (abouts.js translateAskLine) */
+.tr-ask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.tr-ask[hidden] { display: none; }
+.tr-ask-q { margin-right: 2px; }
+.tr-ask .link { padding: 3px 2px; }
