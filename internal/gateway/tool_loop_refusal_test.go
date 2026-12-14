@@ -89,6 +89,44 @@ func TestToolLoopRefusalMatchesTheCall(t *testing.T) {
 	}
 }
 
+func TestToolLoopRefusalNeedsACallID(t *testing.T) {
+	// An output with no call_id is a standalone Responses notification,
+	// even when the preceding call also has no id.
+	body := refusedExec(toolLoopStops)
+	for i := range toolLoopStops {
+		body = strings.ReplaceAll(body, fmt.Sprintf(`"call_id":"call_%d",`, i), "")
+	}
+	_, loop, ok := loopIn(provider.Responses, []byte(body))
+	if !ok || strings.Contains(loop.notice(langEN), execRefusal) || strings.Contains(loop.why(), execRefusal) {
+		t.Fatalf("standalone notification: loop=%v, reason=%s", ok, loop.why())
+	}
+}
+
+func TestToolLoopRefusalFollowsParallelCallIDs(t *testing.T) {
+	for _, tc := range []struct {
+		exec, read string
+		want       bool
+	}{
+		{"done", execRefusal, false},
+		{execRefusal, "done", true},
+	} {
+		var msgs []Message
+		for range toolLoopStops {
+			msgs = append(msgs, Message{Role: "assistant", Parts: []Part{
+				{Kind: ToolCall, ID: "a", Name: "read_file"},
+				{Kind: ToolCall, ID: "b", Name: "exec"},
+			}}, Message{Role: "user", Parts: []Part{
+				{Kind: ToolResult, CallID: "b", Text: tc.exec},
+				{Kind: ToolResult, CallID: "a", Text: tc.read},
+			}})
+		}
+		loop, ok := toolLoopOf(msgs)
+		if !ok || strings.Contains(loop.notice(langEN), execRefusal) != tc.want || strings.Contains(loop.why(), execRefusal) != tc.want {
+			t.Errorf("exec returned %q: loop=%v, reason=%s", tc.exec, ok, loop.why())
+		}
+	}
+}
+
 func TestToolLoopKeepsResultBodiesPrivate(t *testing.T) {
 	const secret = "private-token"
 	for _, p := range []Part{

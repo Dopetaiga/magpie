@@ -270,7 +270,7 @@ var customToolName = lazyre.New(`^[a-zA-Z0-9_-]+$`)
 func toolRefusal(calls, said []Part) string {
 	const prefix = "unsupported custom tool call: "
 	for _, p := range said {
-		if p.Kind != ToolResult || len(p.Images) != 0 || len(p.Audio) != 0 {
+		if p.Kind != ToolResult || p.CallID == "" || len(p.Images) != 0 || len(p.Audio) != 0 {
 			continue
 		}
 		name, ok := strings.CutPrefix(p.Text, prefix)
