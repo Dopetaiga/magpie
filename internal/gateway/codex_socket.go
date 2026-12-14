@@ -496,6 +496,9 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 			// a relay that never answers the handshake costs a turn
 			// codexSocketDial each time it is asked
 			shunCodexSocket(u.Host, err.Error(), codexRelayShun)
+		case hs == nil && provider.CodexTurnURL(req.URL):
+			// A proxy can drop the dial before ChatGPT answers (#7156).
+			// Fall back for this turn and try the socket again next turn.
 		case hs == nil:
 			shunCodexSocket(u.Host, err.Error(), codexSocketShun)
 		case relay && (hs.StatusCode == http.StatusTooManyRequests || hs.StatusCode >= 500):

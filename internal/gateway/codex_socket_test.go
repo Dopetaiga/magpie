@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -66,6 +67,8 @@ type fakeSocketBackend struct {
 	posts   int
 	// handshakes counts the sockets opened, a refused message's too
 	handshakes int
+	attempts   atomic.Int32 // includes refused and unanswered upgrades
+	drop       int32        // close the first drop upgrades without answering
 	refuse     int
 	frames     func(socketTurn) []string
 	// limit is the socket's read limit (0: none); a bigger message is
@@ -92,6 +95,9 @@ func (f *fakeSocketBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if f.attempts.Add(1) <= f.drop {
+			panic(http.ErrAbortHandler)
+		}
 		if f.refuse != 0 {
 			http.Error(w, "no sockets here", f.refuse)
 			return
@@ -263,29 +269,94 @@ func TestCodexTurnGoesOverWebSocket(t *testing.T) {
 	}
 }
 
-// A backend that won't take the socket is asked over HTTP, the same turn,
-// and isn't asked for a socket again for a while.
-func TestCodexSocketRefusedGoesOverHTTP(t *testing.T) {
+// A proxy can drop the upgrade before the backend answers (#7156).
+// Only an actual refusal leaves native Codex on HTTP for later turns.
+func TestCodexSocketHandshake(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		drop    int32
+		refuse  int
+		relay   bool
+		dials   int32
+		posts   int
+		backoff time.Duration
+	}{
+		{name: "EOF twice", drop: 2, dials: 2, posts: 2},
+		{name: "second succeeds", drop: 1, dials: 2, posts: 1},
+		{name: "refused", refuse: http.StatusForbidden, dials: 1, posts: 2, backoff: 10 * time.Minute},
+		{name: "relay EOF", relay: true, drop: 2, dials: 1, posts: 2, backoff: 6 * time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			socketOn(t)
+			f := &fakeSocketBackend{whole: true, frames: wholeReply, refuse: c.refuse, drop: c.drop}
+			var up *httptest.Server
+			if c.relay {
+				up, _ = relaySocket(t, f, provider.SocketAuto)
+			} else {
+				up = chatgpt(t, f.ServeHTTP)
+			}
+			start := time.Now()
+			for i := range 2 {
+				if c.relay {
+					relayPost(t, relayPing)
+					continue
+				}
+				code, body := codexPost(t, `{"model":"gpt-5.5","stream":true,"input":"ping"}`)
+				if code != 200 || !strings.Contains(body, "pong") || !strings.Contains(body, `"type":"response.completed"`) {
+					t.Fatalf("turn %d: %d %s", i+1, code, body)
+				}
+			}
+			if posts, sockets := f.counts(); f.attempts.Load() != c.dials || posts != c.posts || sockets != 2-c.posts {
+				t.Fatalf("%d handshakes, %d POSTs, %d socket turns, want %d, %d, %d", f.attempts.Load(), posts, sockets, c.dials, c.posts, 2-c.posts)
+			}
+			codexShunMu.Lock()
+			until := codexShun[up.Listener.Addr().String()]
+			codexShunMu.Unlock()
+			if c.backoff == 0 {
+				if !until.IsZero() {
+					t.Errorf("unexpected HTTP-only period until %v", until)
+				}
+			} else if until.Before(start.Add(c.backoff)) || until.After(time.Now().Add(c.backoff)) {
+				t.Errorf("HTTP only until %v, want %v from refusal", until, c.backoff)
+			}
+		})
+	}
+}
+
+func TestUnansweredSocketOutsideCodexStaysOnHTTP(t *testing.T) {
 	socketOn(t)
-	f := &fakeSocketBackend{refuse: http.StatusForbidden}
-	chatgpt(t, f.ServeHTTP)
-	var handshakes atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Upgrade") != "" {
-			handshakes.Add(1)
-		}
-		f.ServeHTTP(w, r)
-	}))
-	t.Cleanup(up.Close)
-	provider.CodexBase = up.URL + "/backend-api/codex"
-	for i := range 2 {
-		code, body := codexPost(t, `{"model":"gpt-5.5","stream":true,"input":"ping"}`)
-		if code != 200 || !strings.Contains(body, `"delta":"po"`) {
-			t.Fatalf("turn %d: %d %s", i, code, body)
+	transport := codexSocket{next: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.EOF })}
+	for _, url := range []string{"https://api.openai.com/v1/responses", "https://api.githubcopilot.com/responses"} {
+		req := httptest.NewRequest(http.MethodPost, url, nil)
+		_, err := transport.socket(req, nil, "", nil, true, false, req.URL.Path == "/responses")
+		if !errors.Is(err, errCodexSocketFallBack) || !codexShunned(req.URL.Host) {
+			t.Errorf("%s: got %v, shunned=%v, want HTTP fallback and host backoff", url, err, codexShunned(req.URL.Host))
 		}
 	}
-	if posts, _ := f.counts(); posts != 2 || handshakes.Load() != 1 {
-		t.Fatalf("%d posts, %d handshakes; want 2 posts and one handshake", posts, handshakes.Load())
+}
+
+func TestCodexSocketCanceledDial(t *testing.T) {
+	socketOn(t)
+	setHome(t, t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.CodexBase+"/responses", strings.NewReader(`{"model":"gpt-5.5","stream":true,"input":"ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dials, posts atomic.Int32
+	transport := codexSocket{next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		} else {
+			dials.Add(1)
+			cancel()
+		}
+		return nil, io.EOF
+	})}
+	_, err = transport.RoundTrip(req)
+	if !errors.Is(err, context.Canceled) || dials.Load() != 1 || posts.Load() != 0 || codexShunned(req.URL.Host) {
+		t.Fatalf("got %v, %d dials, %d POSTs, shunned=%v", err, dials.Load(), posts.Load(), codexShunned(req.URL.Host))
 	}
 }
 
