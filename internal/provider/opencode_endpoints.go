@@ -69,6 +69,10 @@ func openCodeGateway(base string) string {
 	return "zen"
 }
 
+// OpenCodeGoURL reports whether this request goes to Go, even when the
+// provider sends its other APIs elsewhere.
+func OpenCodeGoURL(target string) bool { return openCodeGateway(target) == "go" }
+
 // openCodeGemini is the base of Gemini's generateContent at the gateway
 // root is: models/{model}:streamGenerateContent is asked under it. Zen's
 // /zen/v1 relays it to the inference API's Google route, reading the key

@@ -761,6 +761,15 @@ rule. This changes the trace, not the candidates' routing order.
 
 ## Constraints and failure behavior
 
+- OpenCode Go refuses Messages histories containing MCP connector blocks
+  (#9469). A previous group member can supply them even if the client has
+  no MCP servers. After choosing the destination, `forwardOnce` describes
+  each call and result in place as text for Go, including on compaction
+  and token counts. Other Messages endpoints and retries at Zen keep the
+  original blocks, regardless of the provider's Chat URL.
+  See [`describeMCPHistory`](../../internal/gateway/opencode_mcp.go) and
+  [the routing tests](../../internal/gateway/opencode_mcp_test.go).
+
 - A request `serve` answers itself before routing it (`turnedAway`: an unknown or switched-off model, a paused key, an account outside a key's accounts, every account held at its usage cap, a sealed subagent task and the rest) gets a finished row on the Routing page with its status and reason (`turnedAwayRoute` in [`turned_away_route.go`](../../internal/gateway/turned_away_route.go)) beside its usage row. Before, it had the usage row only. A Codex compaction held at the cap set in magpie answered "You've hit your usage limit" every turn, and the Routing page showed nothing (canlee886 on X; `TestTurnedAwayRequestHasARoute`, `TestCodexPathCappedLeavingModelCompactsLocally`).
 - A client's tool search on a Responses request tells the model every tool it loaded: functions and freeform `custom` tools, a namespace's under their flattened names (#8805). `searchFound` reads the same `foundNames` list as the loading metadata, on a translated request and a Responses relay alike, so a search that found only custom tools no longer reads "No tools matched the search." ([`responses.go`](../../internal/gateway/responses.go); `TestToolSearchSummaryIncludesCustomTools`, `TestToolSearchCustomSummaryThroughGateway`).
 - An upstream that explicitly refuses optional request fields is retried without those fields (`refusedOptional`, `unsupportedFieldList` in [`gateway.go`](../../internal/gateway/gateway.go)), and that provider's later requests on the same API leave them out while the gateway runs. NVIDIA NIM's ``Validation: Unsupported parameter(s): `enable_thinking` `` is such a refusal (#6132, shileixiansheng), as is a comma-separated list of unsupported parameters. Only named root fields are dropped: a value error, a nested location, an input echo or another provider's accepted field stays. A client's `reasoning_effort`, native `thinking` object and other fields survive when only `enable_thinking` is refused. `TestNIMUnsupportedParameterList` and `TestNIMUnsupportedThinkingRetriedWithEffort` cover the literal error, wrapped errors and high/max Chat requests, whole and streamed.

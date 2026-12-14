@@ -8509,6 +8509,12 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			target = u
 		}
 	}
+	var originalMCP []byte
+	if to == provider.Anthropic && provider.OpenCodeGoURL(target) {
+		if described := describeMCPHistory(body); !bytes.Equal(described, body) {
+			originalMCP, body = body, described
+		}
+	}
 	body = p.VibeAttributed(ctx, target, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
@@ -8755,11 +8761,21 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// a request asked again in the same ask (RetryOneAuth and the others
 	// below) goes on the wire again too, as long as it went
 	again := func(r *http.Request) (*http.Response, error) {
-		n := sent
+		n, plain := sent, len(body)
+		// Go may hand a free model to Zen. Only Go needs the text
+		// version, so send Zen its own copy with the original blocks.
+		if originalMCP != nil && !provider.OpenCodeGoURL(r.URL.String()) {
+			r = r.Clone(r.Context())
+			r.Header.Del("Content-Encoding")
+			provider.SetBody(r, originalMCP)
+			provider.OpenCodeCompressed(r, originalMCP)
+			defer provider.LetGo(r)
+			plain = len(originalMCP)
+		}
 		if r.ContentLength > 0 {
 			n = int(r.ContentLength)
 		}
-		sentUp(ctx, n, len(body))
+		sentUp(ctx, n, plain)
 		res, err := p.Do(s.client, r)
 		return gotDown(ctx, res), err
 	}
