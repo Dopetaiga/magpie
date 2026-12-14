@@ -118,6 +118,18 @@ func TestOpenCodeGoMCPRetryAtZen(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGoMCPEscapedTypes(t *testing.T) {
+	escaped := strings.ReplaceAll(readerHistory, "mcp_tool_", `mcp\u005ftool_`)
+	got := describeMCPHistory([]byte(escaped))
+	if string(got) != string(describeMCPHistory([]byte(readerHistory))) {
+		t.Errorf("escaped call and result differ from their literal forms: %s", got)
+	}
+	const text = `{"messages":[{"role":"user","content":[{"type":"text", "text":"mcp\u005ftool_use and mcp\u005ftool_result"}]}]}`
+	if got := describeMCPHistory([]byte(text)); string(got) != text {
+		t.Errorf("ordinary text changed: %s", got)
+	}
+}
+
 func TestOpenCodeGoMCPBlocks(t *testing.T) {
 	const ordinary = `{"role":"assistant","content":[{"type":"text", "text":"mcp_tool_use"},{"type":"tool_use","id":"a","name":"local","input":{"type":"mcp_tool_result"}}]}, {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}`
 	plain := `{"messages":[` + ordinary + `]}`

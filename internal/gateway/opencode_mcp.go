@@ -11,7 +11,8 @@ import (
 // when it was another group member that called the tool (#9469). Tell Go
 // what happened in place, keeping the original bytes for other attempts.
 func describeMCPHistory(body []byte) []byte {
-	if !bodyHas(body, "mcp_tool_") {
+	// A JSON escape can hide any letter or underscore in the block type.
+	if !bodyHas(body, "mcp_tool_") && !bodyHas(body, `\u`) {
 		return body
 	}
 	messages := topView(body, "messages")
