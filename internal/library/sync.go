@@ -66,8 +66,8 @@ type Result struct {
 	// run are the servers given Codex as the gateway's, which magpie runs
 	// for it (mcp_run.go), by name
 	run map[string]runSpec
-	// runAgents can take commands through this gateway, even when none are assigned.
-	runAgents []string
+	// runTargets can take commands through this gateway, even when none are assigned.
+	runTargets []*Target
 	// mcpOnly: the agents' MCP files alone were written (changeMCP)
 	mcpOnly bool
 }
@@ -108,7 +108,7 @@ func (l *Library) sync() *Result {
 	if b.dir != "" {
 		pruneBackups()
 	}
-	runGiven(res.run, res.runAgents...)
+	runGiven(res.run, res.runTargets...)
 	return res
 }
 
@@ -143,7 +143,7 @@ func (l *Library) syncMCPOnly() *Result {
 	if b.dir != "" {
 		pruneBackups()
 	}
-	runGiven(res.run, res.runAgents...)
+	runGiven(res.run, res.runTargets...)
 	return res
 }
 
@@ -334,8 +334,29 @@ func Sync() (*Result, error) {
 		ending(res.dropped)
 	}
 	npxPrune(npxDirs)
-	runGiven(res.run, res.runAgents...)
+	runGiven(res.run, res.runTargets...)
 	return res, nil
+}
+
+// prepareMCP checks and transforms a server the same way for the
+// agent's file and for a gateway picking up another process's save.
+func (t *Target) prepareMCP(s *Server) (*Server, error) {
+	if err := t.MCP.supports(s); err != nil {
+		return nil, err
+	}
+	// Before side, which names its variables for WSL. An app's own
+	// server (ChatGPT's node_repl) stays as its app writes it.
+	if !appOwned(s, t.Agent) {
+		s = noTrack(s)
+	}
+	s, err := t.MCP.side(s)
+	if err != nil {
+		return nil, err
+	}
+	if !t.MCP.WSL {
+		s = npxDirect(s)
+	}
+	return forSerena(s, t.Agent.ID), nil
 }
 
 func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
@@ -357,7 +378,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		runs.wired[id] = run
 		runs.Unlock()
 		if run && !t.Gone {
-			res.runAgents = append(res.runAgents, id)
+			res.runTargets = append(res.runTargets, t)
 		}
 	}
 	a := l.applied(id)
@@ -462,20 +483,12 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		if s != hub {
 			s = through(s, base)
 		}
-		if err := t.MCP.supports(s); err != nil {
+		prepared, err := t.prepareMCP(s)
+		if err != nil {
 			res.fail(id, "mcp:"+s.Name, err)
 			continue
 		}
-		// before side, which names its variables for WSL; an app's own
-		// server (ChatGPT's node_repl) stays as its app writes it
-		if !appOwned(s, t.Agent) {
-			s = noTrack(s)
-		}
-		s, _ = t.MCP.side(s)
-		if !t.MCP.WSL {
-			s = npxDirect(s)
-		}
-		s = forSerena(s, id)
+		s = prepared
 		// a server the user keeps direct is started by Codex itself, in
 		// the thread's folder (#4382): magpie would start it from home
 		if run && s.Hub != HubDirect {

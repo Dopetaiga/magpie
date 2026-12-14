@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/proc"
 )
@@ -83,7 +84,7 @@ func specOf(s *Server) (runSpec, bool) {
 	if s.Remote() || s.Command == "" {
 		return runSpec{}, false
 	}
-	cmd, args, own := launchCmd(s, "")
+	cmd, args, own := expandLaunchCmd(s, "")
 	env, unset := expandAll(own)
 	if len(unset) > 0 {
 		return runSpec{}, false
@@ -174,22 +175,22 @@ func runVia(s *Server, base string) (*Server, runSpec, bool) {
 // library lock here: a sync can already hold it.
 var runRefresh struct {
 	sync.Mutex
-	agents []string
-	sum    [sha256.Size]byte
+	targets []*Target
+	sum     [sha256.Size]byte
 }
 
-func runGiven(given map[string]runSpec, agents ...string) {
+func runGiven(given map[string]runSpec, targets ...*Target) {
 	runRefresh.Lock()
 	defer runRefresh.Unlock()
 	runRefresh.sum = [sha256.Size]byte{}
-	runRefresh.agents = agents
+	runRefresh.targets = targets
 	applyRuns(given)
 }
 
 // refreshRuns picks up another process's save (#8950). Compare the bytes:
 // two saves can have the same size and modification time.
 func refreshRuns() {
-	if len(runRefresh.agents) == 0 {
+	if len(runRefresh.targets) == 0 {
 		return
 	}
 	savedMu.RLock()
@@ -203,7 +204,7 @@ func refreshRuns() {
 		return
 	}
 	var l Library
-	if json.Unmarshal(b, &l) != nil || l.MCP == nil {
+	if json.Unmarshal(edit.TrimBOM(b), &l) != nil || l.MCP == nil {
 		return
 	}
 	for _, s := range l.MCP {
@@ -218,17 +219,17 @@ func refreshRuns() {
 		if s.Hub == HubDirect || s.Remote() || s.Plugin != "" {
 			continue
 		}
-		for _, id := range s.Agents {
-			if !slices.Contains(runRefresh.agents, id) {
+		for _, t := range runRefresh.targets {
+			id := t.Agent.ID
+			if !slices.Contains(s.Agents, id) {
 				continue
 			}
 			if a := l.Applied[id]; l.MCPHub && a != nil && slices.Contains(a.MCP, HubEntry) && l.server(HubEntry) == nil {
 				continue
 			}
-			if spec, ok := specOf(forSerena(npxDirect(noTrack(s)), id)); ok {
+			if spec, ok := t.runSpec(s); ok {
 				given[s.Name] = spec
 			}
-			break
 		}
 	}
 	runRefresh.sum = sum
@@ -291,7 +292,16 @@ func runSpecOf(name string) (runSpec, bool) {
 	if s == nil || !slices.Contains(s.Agents, "codex") || s.Hub == HubDirect {
 		return runSpec{}, false
 	}
-	return specOf(forSerena(npxDirect(s), "codex"))
+	t := Target{Agent: &agent.Agent{ID: "codex", Name: "Codex"}, MCP: &mcpFile{Format: fmtCodex}}
+	return t.runSpec(s)
+}
+
+func (t *Target) runSpec(s *Server) (runSpec, bool) {
+	prepared, err := t.prepareMCP(s)
+	if err != nil {
+		return runSpec{}, false
+	}
+	return specOf(prepared)
 }
 
 type runSession struct {
@@ -419,14 +429,14 @@ func (s *runSession) ensure() (*runChild, json.RawMessage, error) {
 // deliver passes a message of the server's that isn't a reply to the
 // newest stream open; a request with none open is refused, as it would
 // wait for an answer that never comes.
-func (s *runSession) deliver(c *runChild, spec runSpec, line []byte, id json.RawMessage, method string) {
+func (s *runSession) deliver(c *runChild, line []byte, id json.RawMessage, method string) {
 	switch method {
 	case "notifications/tools/list_changed":
-		forget(spec, "tools/list")
+		forget(c.spec, "tools/list")
 	case "notifications/prompts/list_changed":
-		forget(spec, "prompts/list")
+		forget(c.spec, "prompts/list")
 	case "notifications/resources/list_changed":
-		forget(spec, "resources/list", "resources/templates/list")
+		forget(c.spec, "resources/list", "resources/templates/list")
 	case "notifications/subscriptions/acknowledged":
 		// magpie's own listen (runStart), not the client's
 		return
@@ -474,6 +484,7 @@ func (s *runSession) close(ch chan []byte) {
 
 // runChild is a server magpie started for a session.
 type runChild struct {
+	spec  runSpec // the launch that answered, even after the session changes
 	tree  *proc.Tree
 	in    io.WriteCloser
 	errs  *tail
@@ -586,7 +597,7 @@ func runStart(s *runSession, spec runSpec, init json.RawMessage) (*runChild, jso
 		out.Close()
 		return nil, nil, fmt.Errorf("couldn't start %s: %w", spec.Command, err)
 	}
-	c := &runChild{tree: tree, in: in, errs: errs, waits: map[string]chan json.RawMessage{}, done: make(chan struct{})}
+	c := &runChild{spec: spec, tree: tree, in: in, errs: errs, waits: map[string]chan json.RawMessage{}, done: make(chan struct{})}
 	waited := make(chan struct{})
 	before, grace := beforeServerRead, proc.OutputGrace
 	go func() {
@@ -627,7 +638,7 @@ func runStart(s *runSession, spec runSpec, init json.RawMessage) (*runChild, jso
 				c.arrived(m.ID, line)
 				continue
 			}
-			s.deliver(c, spec, line, m.ID, m.Method)
+			s.deliver(c, line, m.ID, m.Method)
 		}
 	}()
 	// initialized with the session's own params, as Codex would have; a
@@ -876,6 +887,16 @@ func withID(b json.RawMessage, id json.RawMessage, result json.RawMessage) json.
 // said before.
 var runLists = []string{"tools/list", "prompts/list", "resources/list", "resources/templates/list"}
 
+func (s *runSession) cachedReply(what string) json.RawMessage {
+	s.mu.Lock()
+	spec, gone := s.spec, s.gone
+	s.mu.Unlock()
+	if gone {
+		return nil
+	}
+	return said(spec, what)
+}
+
 func said(spec runSpec, what string) json.RawMessage {
 	runs.Lock()
 	defer runs.Unlock()
@@ -1025,7 +1046,7 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 	}
 	first := slices.Contains(runLists, m.Method) && !hasCursor(m.Params)
 	if first {
-		if v := said(spec, m.Method); v != nil {
+		if v := s.cachedReply(m.Method); v != nil {
 			runReply(w, rpcResult(m.ID, v))
 			return
 		}
@@ -1067,7 +1088,7 @@ func ServeRun(w http.ResponseWriter, r *http.Request, name string) {
 			Result json.RawMessage `json:"result"`
 		}
 		if json.Unmarshal(b, &r) == nil && len(r.Result) > 0 {
-			remember(spec, m.Method, r.Result)
+			remember(c.spec, m.Method, r.Result)
 		}
 	}
 	if events == nil {
@@ -1118,7 +1139,7 @@ func runInitialize(w http.ResponseWriter, name string, spec runSpec, m rpcIn) {
 	s := session(sid, name, spec, m.Params)
 	w.Header().Set("Mcp-Session-Id", sid)
 	what := "initialize " + p.Version
-	if v := said(spec, what); v != nil {
+	if v := s.cachedReply(what); v != nil {
 		runReply(w, rpcResult(m.ID, v))
 		return
 	}
@@ -1131,14 +1152,14 @@ func runInitialize(w http.ResponseWriter, name string, spec runSpec, m rpcIn) {
 		s.last = time.Now()
 		s.mu.Unlock()
 	}()
-	_, res, err := s.ensure()
+	c, res, err := s.ensure()
 	if err != nil {
 		runReply(w, rpcError(m.ID, -32603, err.Error()))
 		return
 	}
 	if res != nil {
-		remember(spec, what, res)
-	} else if res = said(spec, what); res == nil {
+		remember(c.spec, what, res)
+	} else if res = said(c.spec, what); res == nil {
 		runReply(w, rpcError(m.ID, -32603, "the server "+name+" was started already"))
 		return
 	}

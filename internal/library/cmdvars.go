@@ -233,7 +233,12 @@ func lookCmdVar(n string) (string, bool) {
 // (homeEnv): each ~ and variable put in, and the telemetry opt-outs
 // (noTrack).
 func launchCmd(s *Server, distro string) (string, []string, map[string]string) {
-	s = noTrack(s)
+	return expandLaunchCmd(noTrack(s), distro)
+}
+
+// expandLaunchCmd also serves an agent entry whose telemetry settings
+// have already been chosen, including an app's own server.
+func expandLaunchCmd(s *Server, distro string) (string, []string, map[string]string) {
 	if !hasCmdVars(s) {
 		return s.Command, s.Args, s.Env
 	}

@@ -26,12 +26,7 @@ func TestRunSeesExternalMCPEnvEdit(t *testing.T) {
 		ok(t)(SetServer("fake", opts))
 		return
 	}
-	h := sandbox(t)
-	resetRuns(t)
-	wasOn, wasWired := runOn, runWired
-	runOn = true
-	runWired = func(_ *agent.Agent) bool { return true }
-	t.Cleanup(func() { resyncs.Wait(); runOn, runWired = wasOn, wasWired })
+	h := wiredCodexHome(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -162,4 +157,147 @@ func TestRunSeesExternalMCPEnvEdit(t *testing.T) {
 	}
 	save(&other)
 	refused()
+}
+
+func wiredCodexHome(t *testing.T) string {
+	t.Helper()
+	h := sandbox(t)
+	resetRuns(t)
+	wasOn, wasWired := runOn, runWired
+	runOn = true
+	runWired = func(_ *agent.Agent) bool { return true }
+	t.Cleanup(func() { resyncs.Wait(); runOn, runWired = wasOn, wasWired })
+	return h
+}
+
+func TestRunExternalBOM(t *testing.T) {
+	wiredCodexHome(t)
+	ok(t)(SaveServer("", Server{Name: "fake", Transport: "stdio", Command: "before", Agents: []string{"codex"}}))
+	if _, ok := runSpecOf("fake"); !ok {
+		t.Fatal("not given initially")
+	}
+	write(t, path(), "\xef\xbb\xbf"+read(t, path()))
+	l, err := readSaved()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := l.server("fake")
+	s.Command = "after"
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(read(t, path()), "\xef\xbb\xbf") {
+		t.Fatal("save lost BOM")
+	}
+	if spec, ok := runSpecOf("fake"); !ok || spec.Command != "after" {
+		t.Error("missed update with BOM")
+	}
+	s.Agents = nil
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := runSpecOf("fake"); ok {
+		t.Error("missed unassignment with BOM")
+	}
+}
+
+func TestRunExternalDelivery(t *testing.T) {
+	wiredCodexHome(t)
+	ok(t)(SetMCPNoTrack(true))
+	ok(t)(SaveServer("", Server{Name: "node_repl", Transport: "stdio", Command: "/cua_node/bin/node_repl", Agents: []string{"codex"}}))
+	res, err := SaveServer("", Server{Name: "invalid", Transport: "stdio", Command: "node", Env: map[string]string{"X": "${PATH}"}, Agents: []string{"codex"}})
+	if err != nil || len(res.Problems) != 1 || res.Problems[0].What != "mcp:invalid" {
+		t.Fatalf("expected Codex to reject the reference: %v", err)
+	}
+	runs.Lock()
+	local, given := runs.given["node_repl"]
+	_, invalid := runs.given["invalid"]
+	runs.Unlock()
+	if !given || local.Env["DO_NOT_TRACK"] != "" || invalid {
+		t.Errorf("local sync: given=%v opt-out=%q invalid=%v", given, local.Env["DO_NOT_TRACK"], invalid)
+	}
+	check := func(stage, want string) {
+		t.Helper()
+		spec, ok := runSpecOf("node_repl")
+		if !ok || spec.Env["DO_NOT_TRACK"] != "" || spec.Env["TEST_MCP_VALUE"] != want {
+			t.Errorf("%s: given=%v opt-out=%q value=%q", stage, ok, spec.Env["DO_NOT_TRACK"], spec.Env["TEST_MCP_VALUE"])
+		}
+		if _, ok := runSpecOf("invalid"); ok {
+			t.Errorf("%s: gave a server Codex cannot take", stage)
+		}
+	}
+	check("unchanged", "")
+	l, err := readSaved()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.server("node_repl").Env = map[string]string{"TEST_MCP_VALUE": "after"}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	check("external edit", "after")
+}
+
+// Change the server when the handler sets the session header, after
+// looking up A and before starting the child.
+type switchRunWriter struct {
+	*httptest.ResponseRecorder
+	switchTo func()
+}
+
+func (w *switchRunWriter) Header() http.Header {
+	if w.switchTo != nil {
+		w.switchTo()
+		w.switchTo = nil
+	}
+	return w.ResponseRecorder.Header()
+}
+
+func TestRunCacheFollowsChild(t *testing.T) {
+	for _, method := range []string{"initialize", "tools/list"} {
+		t.Run(method, func(t *testing.T) {
+			srv, logf, a := runFixture(t)
+			b := a
+			b.Env = map[string]string{"MAGPIE_FAKE_RUN": filepath.Join(t.TempDir(), "starts-b")}
+			body := fmt.Sprintf(runInit, "switch")
+			if method != "initialize" {
+				body = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+			}
+			switchServer := func(next runSpec) {
+				t.Helper()
+				req := httptest.NewRequest("POST", RunPath+"fake", strings.NewReader(body))
+				req.Header.Set("Mcp-Session-Id", newSessionID())
+				w := &switchRunWriter{httptest.NewRecorder(), func() { runGiven(map[string]runSpec{"fake": next}) }}
+				ServeRun(w, req, "fake")
+				if !strings.Contains(w.Body.String(), `"result"`) {
+					t.Fatalf("switch: %s", w.Body)
+				}
+			}
+			switchServer(b)
+			if startCount(b.Env["MAGPIE_FAKE_RUN"]) != 1 {
+				t.Fatal("B did not start")
+			}
+			sid := ""
+			if method != "initialize" {
+				sid = "fresh"
+			}
+			call(t, srv, sid, body)
+			if startCount(b.Env["MAGPIE_FAKE_RUN"]) != 1 {
+				t.Error("B missed its own cached reply")
+			}
+			runGiven(map[string]runSpec{"fake": a})
+			call(t, srv, sid, body)
+			if startCount(logf) != 1 {
+				t.Error("A reused the reply from B")
+			}
+			// A now has a cached reply. A switch to a fresh command must
+			// miss it even if the lookup returned A.
+			c := a
+			c.Env = map[string]string{"MAGPIE_FAKE_RUN": filepath.Join(t.TempDir(), "starts-c")}
+			switchServer(c)
+			if startCount(c.Env["MAGPIE_FAKE_RUN"]) != 1 {
+				t.Error("C reused the reply from A")
+			}
+		})
+	}
 }
