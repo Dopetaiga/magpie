@@ -138,4 +138,40 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
     assert.deepEqual(errors, []);
   });
+
+  // #9889: an update reply that leaves agents out (or null) is drawn like
+  // an empty one: the page says updated, no exception, no invented rows
+  test(engine + ": an update reply without agents says updated over the empty state", async (t) => {
+    assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    const errors = [];
+    t.after(async () => {
+      if (errors.length) console.log(errors);
+      await browser.close();
+    });
+    const calls = [];
+    const ctx = await browser.newContext({ viewport: { width: 980, height: 900 } });
+    await ctx.addInitScript(() => { try { localStorage.setItem("magpie.libTab", "ctxmode"); } catch {} });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(60000);
+    recordNavigationErrors(page, engine, errors);
+    await page.route("**/*", server("en", calls, { promise: new Promise(() => {}) }));
+    await page.route("**/api/library/ctxmode/update", (route) => {
+      calls.push(route.request().postDataJSON());
+      return route.fulfill({ json: { nodeOK: true, latest: "2.2.17" } });
+    });
+    await page.goto("http://magpie.test/");
+    await page.locator('button[data-view="library"]').click();
+    const v = page.locator("#view-library");
+    await v.locator(".lib-ctx").waitFor();
+    await v.locator(".lib-row").filter({ has: page.locator(".name", { hasText: /^OpenCode$/ }) }).locator(".lib-ctx-update").click();
+    await page.waitForFunction((want) => document.querySelector("#status").textContent === want, words.en.oc).catch(() => {});
+    assert.equal(await page.locator("#status").textContent(), words.en.oc);
+    await v.locator(".lib-none").waitFor();
+    assert.equal(await v.locator(".lib-row").count(), 0);
+    assert.deepEqual(calls, [{ agent: "opencode" }]);
+    await ctx.close();
+    assert.deepEqual(errors, []);
+  });
 }

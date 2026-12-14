@@ -2791,7 +2791,9 @@ magpie.plugin("library", (ctx) => {
     const was = a.version;
     try {
       cmode = await api("library/ctxmode/update", { agent: a.id });
-      const now = cmode.agents.find((x) => x.id === a.id)?.version;
+      // a partial update reply can leave agents out or null: read the
+      // agent's version from what it sent, and say updated when it names none
+      const now = (cmode.agents ?? []).find((x) => x.id === a.id)?.version;
       if (was && now && !vNewer(now, was)) status(t("{agent}'s update ran, and context-mode is still v{v}", { agent: a.name, v: now }), "warn", 10000);
       else if (a.id.split("#")[0] === "codex") status(t("context-mode is updated for {agent} — restart it, then trust its new hooks: “Trust all and continue”, or /hooks", { agent: a.name }), "ok", 12000);
       else status(t("context-mode is updated for {agent} — restart it to use it", { agent: a.name }), "ok", 6000);
