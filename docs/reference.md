@@ -687,12 +687,26 @@ says its auto check-in is off. The choice is kept in `checkinOff` in
 (`workbuddy|<uid>`), and set with `POST /api/settings/checkin-account
 {key, on}`.
 
+*Check in all* (the Usage page's, `magpie accounts checkin` and the TUI's
+`c`) can leave a vendor's check-in out, or one of its accounts (#9907):
+*Take part in Check in all*, the last row of each check-in list in the
+provider's editor, is Off/On for one account and, for two or more, a menu
+of the ones it takes. The daily check-in and *Check in now* still check
+them in. The choice is kept in `checkinAllOffBy` (by the check-in's key:
+`workbuddy`, `trae`, `plugin:<provider>`, `relay:<provider>`) and
+`checkinAllOff` (by account, as `checkinOff`), and set with `POST
+/api/settings/checkin-all {by, off, skip}`.
+
 A plugin whose `auth` hook has `checkin` checks its own accounts in the same
 way: once a day while its switch under **Settings → Usage → Plugins** is on,
 with the result on each account's Usage card. A check-in the vendor wants a
 captcha for is shown as such, with the plugin's message saying where to
 answer it when it gives one (plugins#2220), else "check in in its own app";
-magpie never solves captchas. See [provider-plugins.md](subsystems/provider-plugins.md#a-plugins-daily-check-in).
+magpie never solves captchas. A claim only the user can finish on the
+vendor's page, such as picking a billing account and accepting its terms,
+is shown as "Needs your action" with the plugin's message (`action_required`,
+#9960); it isn't counted as checked in or failed, and *Check in now* asks
+again once you have done it. See [provider-plugins.md](subsystems/provider-plugins.md#a-plugins-daily-check-in).
 
 A plugin can also declare its own switches for its provider (`auth.options`).
 They are listed under **Plugin options** in the provider's editor, an Off/On
@@ -761,6 +775,7 @@ magpie gateway-key mcp <id> none        # no MCP server (all: every one)
 magpie gateway-key quotas <id> on      # told the quotas of what it may use
 magpie gateway-key kinds <id> all      # /v1/models lists its image, video, embedding and rerank models too (chat: chat models alone)
 magpie gateway-key admin <id> local     # may manage magpie through /v1/magpie/admin/, from this computer (any: from the network too; off)
+magpie gateway-key library <id> any     # may write the Library's instructions and skills through /v1/magpie/admin/library/, and nothing else there (local; off)
 ```
 
 Each gateway key can have its own **limit**: a token total, an estimated
@@ -1032,13 +1047,22 @@ A request that reaches loopback through a proxy or tunnel on this computer
 HTTP proxy, Caddy, nginx) is someone else's, and is answered as one from
 another machine (#1022): it carries a forwarding header (`Forwarded`,
 `X-Forwarded-For`, `X-Real-IP`, `Cf-Connecting-IP`, `True-Client-IP`,
-`Tailscale-User-Login`), which no agent sends. Without sharing it is refused;
-with sharing, or a `MAGPIE_ADDR` on the network, it needs an enabled gateway
-key, as from the network. This
+`Tailscale-User-Login`, or a tunnel's own mark: `Cf-Ray`, `Cdn-Loop`,
+`Tailscale-Funnel-Request`, `X-Forwarded-Host`, `Via`), which no agent sends. Without sharing it is refused;
+with sharing, a `MAGPIE_ADDR` on the network, or **Settings → Network and
+sharing → Advanced → Answer tunnels on this computer** on, it needs an
+enabled gateway key, as from the network. This
 covers every route: the model APIs, quotas, MCP sign-ins. To serve magpie
-through a Cloudflare Tunnel, turn on **Settings → Network and sharing → Share on local network**,
-add a gateway key for each client, point the tunnel's service at
-`http://127.0.0.1:3425`, and give clients the tunnel's address with that key.
+through a Cloudflare Tunnel (a named one or a quick
+`cloudflared tunnel --url http://127.0.0.1:3425`), Tailscale Funnel or
+ngrok, to a cloud agent for instance, turn on **Answer tunnels on this
+computer** (`magpie lan tunnels on`), add a gateway key for each client,
+point the tunnel's service at `http://127.0.0.1:3425`, and give clients the
+tunnel's address with that key. The gateway keeps listening on loopback
+alone, so other computers on the network still don't reach it; **Share on
+local network** answers tunnels too, and opens it to them. A tunnel to
+`magpie web`'s page port still needs sharing on: that port may listen on
+the network, and passes on whoever reached it with an `X-Forwarded-For`.
 A tunnel that forwards bare TCP (frp's `tcp`, `ssh -R`, socat) adds no header
 and can't be told from an agent here: point it at this computer's LAN
 address with sharing on, not at loopback. A proxy here that signs its
@@ -1324,6 +1348,34 @@ reached loopback under another name (a rebound page's GET has neither).
 Answers are `Cache-Control: no-store`. The import and export of sign-ins
 is left out on purpose: it would hand a script every account's secrets
 ([#6307](https://github.com/yetone/magpie/issues/6307)).
+
+#### The Library's instructions and skills
+
+A key can be let write the Library's instructions (what agents are given
+as their system prompt) and its skills from a script, with no Git sync
+(new_niu_ma on X), and with it nothing else of magpie's:
+
+| Route | What it does |
+| --- | --- |
+| `GET library/instructions` | the instructions, as the Library page shows them |
+| `POST library/instructions/save` | the page's own save (`shared`, `sets`, `agents`, …) |
+| `GET library/skills` | `skills`, and `autoUpdateSkills` (Update by themselves) |
+| `POST library/skills/{action}` | `install` (`source`), `update` (`name`), `update-all`, `remove` (`name`), `auto-update` (`on`) |
+
+Who may call them: a key set with `magpie gateway-key library <id>
+local|any`, or in the app from the key's menu, Advanced, Library API; such
+a key says Writes the Library in its row. It is apart from `admin`: a
+Library key gets 403 on every other route, and a key that manages magpie
+gets 403 here, since what these write goes into every agent's prompt.
+Who can hold it, `local` and `any`, Origin and rebinding are as above,
+and neither the API nor a managing key can set it, rotate or remove such
+a key. A skill is installed only from a repository over https (a GitHub
+`owner/repo`, or an `https://` git address): a folder on this computer, a
+`file://` or SSH address (which git reaches with this computer's own key)
+and a project's folder (`dir`) are 400. The answers carry the
+instructions or the skills alone, never the MCP servers and their keys,
+which stay out, as do skill files one by one, plugins, hooks and
+subagents.
 
 ### Embeddings and rerank
 
@@ -2586,8 +2638,11 @@ each of these groups ordered by the share used.
   Those within a tenth of each other count as alike and keep their order.
   One with no answer in the last hour isn't measured: one request in five
   goes to such a one, so a channel that was slow once is tried again, and
-  so it is before any is measured. A conversation kept where it is for its
-  cache isn't counted in the five. One
+  so it is before any is measured. An agent's conversation is counted by
+  its new turns: the turn a probe falls on goes to the one not measured,
+  its tool calls stay there, and the turn after goes back to the fastest.
+  Tool calls within a turn, and a conversation kept where it is by Stays:
+  Session or Strict, aren't counted in the five. One
   resting after a failure goes behind the others, as in any routing.
   Replies that aren't streamed tell no speed, and a restart starts the
   measuring over. The Routing page says why the first went first:
@@ -3463,6 +3518,19 @@ access, from this computer too, and never answers a browser page: a
 read-only key is refused 403 `gateway_key_read_only` and a held key 403
 `gateway_key_held`.
 
+A Remote magpie can also be pushed its update from here, for a computer
+whose own link to GitHub is poor: a saved Remote magpie's editor shows
+Update, with the version it runs and the one out, and Push update, while
+it is behind and can take one. This magpie downloads the release file
+for that computer's system (or sends its own copy) with the release's
+signed checksums and signature, `POST /v1/magpie/update-push`, and the
+remote checks it as its own download: the signature against its
+built-in key, the checksum, a version newer than its own and the file it
+installs from. It refuses anything else with the reason, which the
+editor shows, and restarts into the update once nothing is in flight. It
+takes the same key as the ask above. A container, a package manager's
+copy, a folder it can't write and a build from source take no push.
+
 An app of your own can read the Usage page's numbers too.
 `GET /v1/magpie/usage?period=<today|7d|30d|all>` is the gateway summary,
 the same JSON as the window's `/api/usage` (`path` is left out for another
@@ -4075,11 +4143,45 @@ testing, lifts the requirement (a signature the server does give is still
 checked). `install.sh` does not verify the signature: its first download is
 trusted to the site over HTTPS and the SHA-256 the site gives.
 
+### Patches
+
+A release carries, beside each file an update installs, a patch from the
+release just before it, and `DELTAS.json` listing them: each patch's
+file, the release it is from, and the SHA-256 of what it applies to and
+of what it makes. A magpie that runs that release's file as it came takes
+the patch, about 4.5 MB, in place of the whole file (45 to 115 MB):
+between v0.1.6314 and v0.1.6315 the Linux app's patch is 4,440,457 bytes
+for 115,740,504, the Mac app's (arm64) 4,587,443 for its 45,481,383-byte
+zip. From further back, or from a build of its own, there is no patch
+and the whole file is downloaded as before.
+
+The patches are `zstd -19 --long --patch-from` frames, made in
+`yetone/magpie-releases`' publish job by `build/delta` before
+`SHA256SUMS` is written, so they and `DELTAS.json` are in the signed list
+and attested like every other file (a release has 31 files with them, 17
+without). The job decodes each one again with magpie's decoder and fails
+when one doesn't make its file. A Mac app's zip changes almost whole from
+one version to the next, so its patch is between the two apps' files laid
+end to end (`internal/update/delta`, a Tree), and the app is unpacked from
+what the patch makes.
+
+Nothing is trusted more for it (`internal/update/patch.go`). The manifest
+and the patch are downloaded and checked as any release file is (signed
+SHA-256, attestation); what a patch makes for Windows and Linux must have
+the signed SHA-256 of the file it stands for, and a Mac's app must match
+the manifest's Tree checksum and then passes the same `codesign` and
+team check as an app from the zip. A patch that can't be had, doesn't
+apply or makes anything else is logged and dropped, and the whole file
+is downloaded. An update pushed by another magpie is the whole file.
+A Mac updated from a patch keeps no zip, so it can't hand that zip on to
+another magpie that updates through it; that one downloads its own.
+
 ### Automatic downloads
 
 The app checks for a newer version every six hours by default
 (*Settings → About → Update check interval*: 30 minutes, 1, 6 or 24
-hours). Each update is the whole app, 43 to 111 MB, and magpie releases
+hours). Each update is the whole app, 43 to 115 MB (a patch of about
+4.5 MB from the release just before, above), and magpie releases
 many times a day, so with *Download updates automatically* on, magpie
 downloads one by itself at most once a day: the newest out when the day
 since the last download is over. A check in between only shows that a
@@ -4105,7 +4207,7 @@ in settings.json, and the app and `magpie update` both follow it.
 
 Daily is one version a day. Each day at 20:00 UTC it becomes the newest
 release out by then whose Test run on `main` passed (the run on the
-release's own commit) and that has all of its 17 files; a day with no
+release's own commit) and that has all of its 31 files; a day with no
 such release keeps the day before's. A release marked urgent goes to Daily
 at once. What's new lists every version since yours as one list, and the
 Version row names the newest out on Every version as it does on Stable.
@@ -4451,9 +4553,12 @@ through this gateway, never this machine's agents' session files
 model names) and the desktop's alerts and tray. Codex's and Claude Code's own
 settings (Codex subagents, long conversations, Codex thread titles and the
 rest) are on the Agents page, in the agent's opened row, so a gateway has
-none of them. `magpie web` is in it by itself in a container
-(`gateway.InContainer`), even when it finds a CLI there that a
-subscription's sign-in installed (Cursor's, Devin's), when it finds no
+none of them. `magpie web` is in it by itself in a container that runs
+magpie as its app (`gatewaymode.ContainerApp`: PID 1 is magpie or starts
+it, as the Docker image does), even when it finds a CLI there that a
+subscription's sign-in installed (Cursor's, Devin's); a container that is
+a machine you log into (an LXC VPS, a cloud server or GPU box that is a
+Docker container) is decided by its agents, as any server is; and when it finds no
 agents on its machine, and with `magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
 On or Off for this machine (it wins over both); Off brings every page back.
 The app's own window is never in gateway mode.

@@ -187,6 +187,19 @@ counts as in its list, and on `/api/sessions/delete`, a native session is any
 session file the agent keeps, one nothing was said in too, with no limit
 (`sessions.NativeIDs`); one pass over the agents' files (`sessions.Manage`)
 reads only the agent shown and the agents with gateway sessions (#2776).
+The page asks for the agent's newest 500 rows (`?limit=500`), and the next
+500 (`&offset=`) when the reader scrolls to the list's end or clicks Show
+older sessions; `total` is the agent's rows and `more` says there are rows
+after the page. The rows are placed by their last activity first, from what
+is known of them already, and only the page's are given a title, a size and
+their calls (`usage.Vias` from the page's oldest start). One
+`sessions.ReadGatewayRecords` a request indexes the recording store once
+for every title and size: each gateway row's title walked every day folder
+again before, and ~12,000 gateway sessions held the page for minutes
+(choco9527 on Discord). With no limit every row comes, as before; a filter,
+and a session opened from Usage, ask for every one. See
+[`internal/sessions/gateway_records.go`](../../internal/sessions/gateway_records.go),
+`TestSessionsManagePages` and `sessions-manage-older.test.cjs`.
 It answers before a first read of a long history (hey_boyce on X: the page
 stood on its placeholder rows on its first open). A file it would read whole
 (no parse kept, an older index, a file written over, or a Claude Code or
@@ -241,7 +254,7 @@ Gateway projections have no path,
 resume command or terminal action: the agent's own files of them are not on
 this computer. Their rows carry `gateway: true`; the Sessions page groups them
 under "Seen through the gateway" rather than "No folder", and their size is the
-text magpie recorded of them (`sessions.GatewaySizes`), shown only when there
+text magpie recorded of them (`GatewayRecords.Size`), shown only when there
 is some. The overview's top summaries (`MergeExternalStats`) carry
 `gateway: true` too, and Usage › Sessions names such a row "Gateway session"
 where a folder would be, with "(prompt not recorded)" when no text was kept,
@@ -888,6 +901,11 @@ you is left out (`/api/tune` says `gateway: true`, and Use and Undo are
 refused): it replays this computer's agent files, so it said Claude Code
 made 0 requests (`TestTuneInGatewayModeIsLeftOut`,
 `context-tune-gateway.test.cjs`).
+What other computers' requests said is not shown in gateway mode unless
+the admin turned Show request content on there (`ShowRequestText`;
+TuChuan9527 on X): the gateway keeps no call's bodies, and the masking
+records keep no text ([GUI shell](gui-shell.md), `HidesRequestText`).
+Recording their conversations stays its own choice, with its confirm.
 The app's windows are never in gateway mode. Tests:
 `TestGatewayModeListsNoOwnSessions`, `gateway-mode-sessions.test.cjs`.
 
@@ -1019,6 +1037,22 @@ transaction on a read-only connection; magpie never writes, locks or
 migrates the file. A read that fails (Dim's daemon holding it) is
 "unknown", not "no sessions": the last listing stands, cold, and so does
 each parse (`parseDim` is a grow parser and gives back the last one).
+The listing never adds up every event (seconds a pass, under `mu`, over
+millions of them; yyhhyyyyyy on X). What each line of a session adds
+up to (rows, their `last_sequence`s, bytes, prompts: what the session's
+`rev` is made of) is kept in `dimIdx` ([`dim_index.go`](../../internal/sessions/dim_index.go)),
+and a pass reads `timeline_branches`' heads, which Dim moves in the
+transaction that writes the line, then only the lines whose head moved,
+from their last row counted on (a key range; Dim grows a line's last row
+in place, so that row is read again, and a line gone back is read
+whole). Nothing is read while the database's files stand as they were
+(`dimRevision`, never while a rollback journal is there). More than
+`dimInline` sequences to read (the first pass over a large store) are
+read behind, on a connection of their own and outside `mu`; meanwhile the
+pass lists the last listing's sessions, and those Dim's own
+`timeline_events_users` index has a prompt of, cold, so their parses
+stand. A body Dim rewrites in place without writing its line (an image
+upgrade's migration) keeps its old size until the line is written again.
 Dim sends no session header and no `prompt_cache_key` (its session and
 request ids stay in its own recording), so its requests are matched to
 these sessions by the first prompt typed in the session: every request
@@ -1042,7 +1076,10 @@ source's first prompt, so its requests and its source's name neither
 once both are listed; a member's requests (its task) and Dim's own
 title and suggestion calls are not matched. Read only, no resume or
 delete. Tests: `TestDimSessions`, `TestDimTranscript`,
-`TestDimBusyKeepsLastRead`, `TestDimDir` (rows made from Dim's own
+`TestDimBusyKeepsLastRead`, `TestDimListReadsWhatChanged` (each pass
+equals adding up every event, and reads only what changed),
+`TestDimReadsBehindOutsideMu`, `TestDimScale` (with
+`MAGPIE_DIM_SCALE_HOME`: a generated store's pass times), `TestDimDir` (rows made from Dim's own
 CREATE statements and event types), `TestDimSessionConvIsItsFirstPrompt`
 and the gateway's `TestDimRequestsAreKeyedByTheirFirstPrompt` and
 `TestDimRoutesCarryTheirFirstPrompt` (the rows and requests real dim
@@ -1142,6 +1179,19 @@ before the next append; complete earlier lines remain available. No headers are
 stored. Known secrets and secret-named JSON
 fields are scrubbed, but arbitrary sensitive text is not guaranteed removable.
 Response capture uses an 8 MiB temporary spool; input is bounded to 8 MiB too.
+Each direction of a turn keeps 64 KiB of parts
+([`gatewayBound`](../../internal/sessions/gateway.go)). The input's budget
+goes first to the request's own user text, the text parts of the user
+message it ends on (`gatewayAsked`), shared evenly when they are over it;
+a request that ends on a tool's result asks nothing new and reserves
+nothing, so its question isn't shown again as new. What is
+left goes to the system prompt, tool list and history in request order. Kept
+parts stay in request order. A system prompt and tool list over the budget
+would otherwise leave a short new question out of the recording, so it
+could be neither read nor searched (#6541). Every message is the end of the request
+sent right after it, so each is recorded at least once; history
+dropped from a later turn is not repeated in the transcript. The output's
+budget is spent in order, from the reply's start.
 Normalized turns are bounded to 1 MiB on disk, individual parts to 64 KiB,
 and each daily session file to 256 MiB, or the store's limit when that is
 lower. A full daily session file rejects further recording that day. Hourly
@@ -1460,7 +1510,35 @@ offered for a read-only or WSL session, or one with no file or folder. There
 are two kinds:
 
 - **From the file as it is.** oh-my-pi forks a Pi session: `Carry.Command`
-  is `omp --fork <file>` run in the session's folder (#845).
+  is `omp --fork <file>` run in the session's folder (#845). A Claude Code
+  session goes on between plain `claude` and `claude-magpie`
+  ([`carry_claude.go`](../../internal/sessions/carry_claude.go), baranwang
+  on X): both read the same file, so the line is the other one's
+  `--resume <id>` in the session's folder. `claude --resume` finds a
+  session only under the config folder it was made with, so `Resume` and
+  this carry name that folder
+  ([`claude_folder.go`](../../internal/sessions/claude_folder.go):
+  `CLAUDE_CONFIG_DIR=~/.claude-work claude --resume <id>`, PowerShell's
+  `$env:CLAUDE_CONFIG_DIR=…;`), every folder but `~/.claude` while magpie
+  runs with no `CLAUDE_CONFIG_DIR` (v0.1.6371 named none, and a session
+  of Claude Magpie's `~/.claude-magpie-desktop` answered "No conversation
+  found"). claude-magpie hands claude the shell's environment, its
+  `--settings` over that folder's own. A session converted into Claude
+  Code is written to `ClaudeDir` and named the same way. Offered only
+  while magpie's `claude-magpie` launcher is beside the magpie command a
+  terminal runs (`update.Launcher`) and plain claude on the session's
+  folder isn't wired to the gateway itself
+  (`provider.ClaudeFolderThroughMagpie`, that folder's settings.json),
+  checked at most every 30s a folder. Listed, it is claude-magpie's carry; `sessions.ClaudeSide` turns a
+  session whose last call through the gateway (the gateway's `Via`) came
+  within 5 minutes of its last turn around: `Resume` is claude-magpie's
+  line and the carry plain claude's. The list, `sessions/one`,
+  `sessions/manage`, `sessions/terminal` (`usage.ClaudeSides`) and the
+  TUI's list turn it the same way. The page names each by its command,
+  under Claude Code's logo. Thinking another model wrote is left to Claude
+  Code (it strips thinking signed by another model and, on a signature
+  refusal, strips it all and retries) and to the gateway
+  (`withoutForeignThinking`).
 - **Converted** (`Carry.Convert`, no command). Claude Code, Codex,
   OpenCode, Grok Build, Pi and omp sessions each go on in any of the other
   five (`convertsTo`; OpenCode, Grok Build, Pi and omp from @Crayon_CN on
@@ -2139,8 +2217,9 @@ however old, so a client's history can be backfilled.
   without `served` says nothing of what answered, so it is never filled
   from `model`. `TestUsageIngestRequestedAndServed`.
 - **Pricing:** a record with `cost` keeps it (`Record.OwnCost`, the
-  `rowOwnCost` flag on a packed row). Without one it is priced at magpie's
-  own prices, like a gateway row.
+  `rowOwnCost` flag on a packed row), as a gateway media call's own cost
+  is (providers-accounts.md, "A media model's price"). Without one it is
+  priced at magpie's own prices, like a gateway row.
 - **Speed:** `first_text_ms` and `flow_ms` (#2637) mean what they do in
   `usage.jsonl` (`Record.FirstText`, `Record.Flow`), so a reported row's
   speed is `usage.DecodeOf`'s, as a gateway row's is, on the server
@@ -2494,6 +2573,12 @@ gone, `MoveCodexProvider` moves it to the one Codex is on first (its files
 in magpie's trash), and it resumes there (mrten_95615 on Discord). A WSL
 distro's Codex session is as listed. `TestCodexResumeOnItsProvider`; both
 cases were resumed by a real Codex 0.166.0 in a sandbox `CODEX_HOME`.
+`codex resume <id>` looks only in its own home's `sessions`, so a
+session of another Codex home (`~/.codex-work`, `CodexDirs`) is listed as
+`CODEX_HOME=~/.codex-work codex resume <id>`, every home but `~/.codex`
+while magpie runs with no `CODEX_HOME`, as a Claude Code session names its
+config folder ([`claude_folder.go`](../../internal/sessions/claude_folder.go),
+`TestCodexSessionResumedInItsHome`); `ResumeNow` keeps that prefix.
 
 The Sessions page draws only main sessions on top. A session's subagents are
 folded under its row ("2 subagents"); unfolded, each is a row of its task and

@@ -424,6 +424,17 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			writeJSON(rw, map[string]any{"texts": make([]string, len(in.Items))})
 			return
 		}
+		if translateAsks() {
+			// not asked yet: shown as written, and the page asks whether
+			// to translate them with the model it would be (none: nothing
+			// to ask)
+			out := map[string]any{"texts": make([]string, len(in.Items))}
+			if m, _ := translateAuto(); m != "" {
+				out["ask"] = map[string]string{"model": m}
+			}
+			writeJSON(rw, out)
+			return
+		}
 		writeJSON(rw, map[string]any{"texts": library.TranslateAbouts(r.Context(), in.Lang, in.Items)})
 	})
 	mux.HandleFunc("GET /api/library/icon", func(rw http.ResponseWriter, r *http.Request) {
@@ -842,7 +853,31 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 	// context-mode: which agents have it, and switching one on or off with
 	// that agent's own install and uninstall
 	mux.HandleFunc("GET /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, library.ReadCtxMode())
+		v := library.ReadCtxMode()
+		// npm's latest context-mode, as billion-context's below: drawn
+		// without it when the registry doesn't answer in time
+		checked := make(chan *library.CtxModeView, 1)
+		go func() { c := *v; c.CheckLatest(); checked <- &c }()
+		select {
+		case v = <-checked:
+		case <-time.After(3 * time.Second):
+		}
+		writeJSON(rw, v)
+	})
+	// updating context-mode for one agent that has it, with that agent's
+	// own update command
+	mux.HandleFunc("POST /api/library/ctxmode/update", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Agent string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.UpdateCtxMode(in.Agent)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
 	})
 	mux.HandleFunc("POST /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -1121,6 +1156,34 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		writeJSON(rw, map[string]any{"servers": m})
+	})
+	// Reconnect: the server connected to anew where magpie holds it (the
+	// router, Codex's sessions), so a change in its tools reaches the
+	// agents without a restart (zhao_jiaxi_3261 on X), then checked afresh
+	// for the page. The connections are the gateway's: in the magpie
+	// serving it when that isn't this one.
+	mux.HandleFunc("POST /api/library/mcp/reconnect", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Name string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" {
+			http.Error(rw, "name the server to reconnect", http.StatusBadRequest)
+			return
+		}
+		var err error
+		if served.Load() != nil {
+			err = library.ReconnectServer(r.Context(), in.Name)
+		} else {
+			err = ownerReconnect(r.Context(), in.Name)
+		}
+		m, cerr := library.CheckServers(r.Context(), []string{in.Name}, true)
+		if cerr != nil {
+			fail(rw, cerr)
+			return
+		}
+		out := map[string]any{"servers": m}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		writeJSON(rw, out)
 	})
 	// the servers as an agent's project file has them, for the user to
 	// paste into a project magpie doesn't keep (#1478); nothing is written

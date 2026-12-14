@@ -270,6 +270,15 @@ type Settings struct {
 	UpdateProxy string `json:"updateProxy,omitempty"`
 	// UpdateProxyCustom is UpdateProxy's ProxyCustom.
 	UpdateProxyCustom string `json:"updateProxyCustom,omitempty"`
+	// SyncProxy is the proxy Sync and backup reaches its server through:
+	// WebDAV, S3, Azure, Google Drive and GitHub, the sign-in's token
+	// exchange too (yue_chen_0218 on X: the sync server needs a route of
+	// its own). "" follows Proxy, as sync always did; "direct" uses none;
+	// anything else is the proxy, as Proxy takes it. This computer's own
+	// (KeepOwn), as Proxy is.
+	SyncProxy string `json:"syncProxy,omitempty"`
+	// SyncProxyCustom is SyncProxy's ProxyCustom.
+	SyncProxyCustom string `json:"syncProxyCustom,omitempty"`
 	// UpdateSource is where magpie's update is read and downloaded from
 	// (RootSir and Sakugar_ on X: usemagpie.ai's download is slow, or
 	// github.com is the one that works). "" is automatic: usemagpie.ai,
@@ -294,7 +303,7 @@ type Settings struct {
 	UpdateHook      string `json:"updateHook,omitempty"`
 	UpdateHookToken string `json:"updateHookToken,omitempty"`
 	// Proxies are the proxies kept by name (NamedProxy); a proxy choice
-	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
+	// "@"+id anywhere (Proxy, PluginProxy, SyncProxy, a provider's, a key's, an
 	// account's) uses one. This computer's own (KeepOwn).
 	Proxies []NamedProxy `json:"proxies,omitempty"`
 	// ProxyNames remembers each saved proxy's name by id, so a choice that
@@ -362,6 +371,14 @@ type Settings struct {
 	// on Discord); off, the default, a word is found inside longer ones too.
 	RedactWordsWhole bool          `json:"redactWordsWhole,omitempty"`
 	RedactRules      []redact.Rule `json:"redactRules,omitempty"`
+	// RedactImagesOff sends the images a request carries as written:
+	// on, the default, the text masking finds in each is covered on this
+	// computer (internal/imgmask; rigentei on X). RedactImagesStrict holds
+	// a request back when an image's text couldn't be read there (no
+	// reader on this system, an image it can't open); off, the default,
+	// such an image goes as written and the request's record says so.
+	RedactImagesOff    bool `json:"redactImagesOff,omitempty"`
+	RedactImagesStrict bool `json:"redactImagesStrict,omitempty"`
 	// RedactActions is what is done with a value of a kind (redact.Hit's
 	// Kind: API_KEY, EMAIL, a rule's own…) other than masking it, where
 	// the user chose: redact.Warn sends it as written and records it,
@@ -407,6 +424,14 @@ type Settings struct {
 	// without a good certificate is refused. This computer's own
 	// (KeepOwn), as LAN is.
 	MTLS bool `json:"mtls,omitempty"`
+	// Tunnels answers a tunnel or proxy on this computer (cloudflared,
+	// Tailscale Funnel, ngrok) with a gateway key while LAN is off
+	// (ZhenZhi on Discord, a cloud agent through a Cloudflare Tunnel): a
+	// request on loopback that carries a forwarding header is asked for an
+	// enabled gateway key, as one from the local network is, instead of
+	// refused, and the gateway still listens on loopback alone. This
+	// computer's own (KeepOwn), as LAN is.
+	Tunnels bool `json:"tunnels,omitempty"`
 	// HTTPS serves the gateway and magpie web's page to other computers
 	// over https:// (zhangly1 on X: Claude on another computer on the LAN
 	// needed https), with the certificate imported in Settings (kept in
@@ -461,6 +486,11 @@ type Settings struct {
 	// memory, and the Routing and Gateway pages show none
 	// (gateway/request_text.go). The request archive is apart from it.
 	HideRequestText bool `json:"hideRequestText,omitempty"`
+	// ShowRequestText is Show request content turned on by the user. In
+	// gateway mode request content is off unless they did (TuChuan9527 on
+	// X): a shared gateway's users' prompts aren't the admin's to read
+	// by default, so only a choice made here shows them.
+	ShowRequestText bool `json:"showRequestText,omitempty"`
 	// RequestArchive keeps each call the gateway serves — its headers and
 	// bodies both ways, secrets taken out — in the S3 bucket (or Azure Blob container) sync keeps
 	// its backup in (gateway/archive.go), for looking into a request later.
@@ -630,6 +660,14 @@ type Settings struct {
 	// "<provider>|<display name>", which provider.adoptLegacyPluginCheckins
 	// carries over).
 	CheckinOff []string `json:"checkinOff,omitempty"`
+	// CheckinAllOff are the accounts Check in all leaves out (the Usage
+	// page's, the TUI's and `magpie accounts checkin`), each by its entry
+	// in its vendor's check-in file as CheckinOff; CheckinAllOffBy are
+	// the check-ins it leaves out whole, by CheckinKey (#9907, wxkwxk666
+	// on X: 参与一键签到). The daily check-in and a press for one account
+	// or one vendor still check them in.
+	CheckinAllOff   []string `json:"checkinAllOff,omitempty"`
+	CheckinAllOffBy []string `json:"checkinAllOffBy,omitempty"`
 	// CheckinAt is the time of day ("15:04"), in the zone it was set in
 	// (ClockIn of ClockCheckin), every daily check-in,
 	// built-in and plugin, waits for before it asks for the vendor's day
@@ -839,6 +877,12 @@ type Settings struct {
 	// it reads, else Image recognition's, else the automatic one
 	// (gui.translateModel).
 	Translate string `json:"translate,omitempty"`
+	// TranslateOK is the user's yes to translating the listings with
+	// magpie's choice (Translate empty): until it is given, or a model or
+	// "off" is picked, nothing is translated and the Plugins page and the
+	// Library ask first (freefcw on X: "不要擅自发起请求"). A model or
+	// "off" picked is an answer of its own, and this is not asked for.
+	TranslateOK bool `json:"translateOK,omitempty"`
 	// GroupDraft is the model Smart create and Smart edit draft a routing
 	// group with (YALLFM on X: a cheap Image recognition pick drafted
 	// them, with no way to ask a stronger one): a model's id
@@ -1227,6 +1271,11 @@ type Settings struct {
 	// CLI (originator codex_cli_rs), "desktop" the Codex app (originator
 	// "Codex Desktop"), each with the User-Agent that client sends.
 	CodexClient string `json:"codexClient,omitempty"`
+	// OrcaCodexAsTUI sends the Codex Orca runs under the name the Codex
+	// TUI gives itself (ALL on Discord): its originator orca_desktop, and
+	// the User-Agent's client name, go upstream as codex-tui. Off, they go
+	// as Orca's Codex sent them. Set in Orca's Agents row, under Advanced.
+	OrcaCodexAsTUI bool `json:"orcaCodexAsTUI,omitempty"`
 	// CodexOpen is what Codex opens in from its Agents row menu
 	// (Yink88564391 on X): "app" the Codex desktop app, "terminal" the CLI
 	// in a terminal. "" is the app where one is installed, else the
@@ -2418,6 +2467,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.ProxyCustom, s.Proxies, s.ProxyNames = cur.ProxyCustom, cur.Proxies, cur.ProxyNames
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
 	s.UpdateProxy, s.UpdateProxyCustom = cur.UpdateProxy, cur.UpdateProxyCustom
+	s.SyncProxy, s.SyncProxyCustom = cur.SyncProxy, cur.SyncProxyCustom
 	s.UpdateSource = cur.UpdateSource
 	s.UpdateHook, s.UpdateHookToken = cur.UpdateHook, cur.UpdateHookToken // this container's
 	s.WindowMaximised, s.KeepAwake, s.KeepAwakeDisplay = cur.WindowMaximised, cur.KeepAwake, cur.KeepAwakeDisplay
@@ -2429,6 +2479,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.QuotaReads, s.QuotaEvery = cur.QuotaReads, cur.QuotaEvery
 	s.NoAccountDiscovery = cur.NoAccountDiscovery
 	s.LAN, s.AllowIPs, s.MTLS, s.HTTPS = cur.LAN, cur.AllowIPs, cur.MTLS, cur.HTTPS
+	s.Tunnels = cur.Tunnels
 	s.DesktopGateway = cur.DesktopGateway // an address of this computer
 	s.RouterNote, s.RouterAllTools, s.RouterNoCode = cur.RouterNote, cur.RouterAllTools, cur.RouterNoCode
 	s.MCPTelemetry = cur.MCPTelemetry
@@ -3010,6 +3061,18 @@ func SetMTLS(on bool) error {
 	return save(s, false)
 }
 
+// SetTunnels sets Tunnels alone, from what the file holds now. A settings
+// file that can't be read is left as it is, with the error.
+func SetTunnels(on bool) error {
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.Tunnels = on
+	return save(s, false)
+}
+
 // SetHTTPS sets HTTPS alone, from what the file holds now. A settings
 // file that can't be read is left as it is, with the error.
 func SetHTTPS(on bool) error {
@@ -3521,6 +3584,13 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if s.UpdateProxy != "" && s.UpdateProxy != "direct" && !IsProxyRef(s.UpdateProxy) {
 		s.UpdateProxyCustom = s.UpdateProxy
+	}
+	s.SyncProxy = strings.TrimSpace(s.SyncProxy)
+	if err := CheckProxyIn(s.SyncProxy, s.Proxies); err != nil {
+		return fmt.Errorf("sync and backup: %w", err)
+	}
+	if s.SyncProxy != "" && s.SyncProxy != "direct" && !IsProxyRef(s.SyncProxy) {
+		s.SyncProxyCustom = s.SyncProxy
 	}
 	switch s.UpdateSource {
 	case "", UpdateSourceSite, UpdateSourceGitHub:

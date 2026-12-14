@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"sync"
 
 	"github.com/tidwall/gjson"
 )
@@ -104,7 +105,7 @@ func phaseOutput(output []any, done bool) bool {
 // message is commentary at once when an item after it was added already.
 type phaseTidy struct {
 	sse  bool
-	buf  []byte   // a stream's part of an event, or a whole reply
+	buf  stageBuf // a stream's part of an event, or a whole reply
 	held [][]byte // events waiting on the first's message's phase
 	// heldAt is where the held message is in the reply
 	heldAt place
@@ -165,38 +166,173 @@ func (t *phaseTidy) addedAfter(msg place) bool {
 }
 
 func (t *phaseTidy) write(b []byte) []byte {
-	t.buf = append(t.buf, b...)
+	t.buf.add(b)
 	if !t.sse {
 		return nil
 	}
-	out, rest := tidyEvents(t.buf, t.event)
-	t.buf = rest
-	return out
+	return tidyEvents(&t.buf, t.event)
 }
 
-// tidyEvents is each whole event in buf through event, and buf's part of
-// an event that hasn't ended, moved to buf's front so the next write
-// appends into the same bytes. What event gives may be its ev, a slice of
-// buf, so it is copied out before buf is written again.
-func tidyEvents(buf []byte, event func(ev []byte) []byte) (out, rest []byte) {
+// stageBuf is what a stage of a relayed reply holds: the part of an
+// event or line that hasn't ended. What a stage gives on unchanged is a
+// view of these bytes, capped, so each event is not copied out only to be
+// copied again by the stage after it (each copies what it holds into its
+// own, as passthrough's write does into its pending). A view stays as it
+// was through the stage's next write: what is left over then moves with
+// the new bytes into a second array, and the first is written again only
+// at the write after.
+type stageBuf struct {
+	b     []byte
+	gone  int    // b's first gone bytes went on, as a view
+	spare []byte // the array views were given from before b's
+	// b's and spare's arrays when take gave what was held, for free
+	taken, takenSpare []byte
+}
+
+// stageArrays are the arrays finished replies' stages held, for the next
+// reply's: each stage grew two afresh for every reply, doubling to the
+// size of a read (~110 KB a stage, BenchmarkScratchLongStream).
+var stageArrays sync.Pool
+
+// stageArrayMost is the largest array kept for another reply: a stage
+// holding a reply asked whole grows to that reply's size. stageArrayLeast
+// is the smallest: a short reply's array would only grow again in a long
+// one's stage, the long one's own array never kept.
+const (
+	stageArrayLeast = 16 << 10
+	stageArrayMost  = 256 << 10
+)
+
+func stageArray() []byte {
+	if a, ok := stageArrays.Get().([]byte); ok {
+		return a
+	}
+	return nil
+}
+
+// add puts p after what is held, and is what is held.
+func (s *stageBuf) add(p []byte) []byte {
+	if s.gone > 0 {
+		if s.spare == nil {
+			s.spare = stageArray()
+		}
+		next := append(append(s.spare[:0], s.b[s.gone:]...), p...)
+		s.spare, s.b, s.gone = s.b[:0], next, 0
+		return s.b
+	}
+	if s.b == nil {
+		s.b = stageArray()
+	}
+	s.b = append(s.b, p...)
+	return s.b
+}
+
+// give is the first n bytes of what is held, gone on.
+func (s *stageBuf) give(n int) []byte {
+	v := s.b[s.gone : s.gone+n : s.gone+n]
+	s.gone += n
+	return v
+}
+
+// take is what is held, the stage done with it. Its arrays stay the
+// stage's until free, for what take gives, and what was given before it,
+// is read after.
+func (s *stageBuf) take() []byte {
+	b := s.b[s.gone:]
+	if s.taken == nil && s.takenSpare == nil {
+		s.taken, s.takenSpare = s.b, s.spare
+	}
+	s.b, s.spare, s.gone = nil, nil, 0
+	return b
+}
+
+// free gives the stage's arrays to the next reply's stages, once nothing
+// it gave on is read again: the reply is over and its writes copied out.
+func (s *stageBuf) free() {
+	for _, a := range [...][]byte{s.b, s.spare, s.taken, s.takenSpare} {
+		keepStageArray(a)
+	}
+	*s = stageBuf{}
+}
+
+func keepStageArray(a []byte) {
+	if c := cap(a); c >= stageArrayLeast && c <= stageArrayMost {
+		stageArrays.Put(a[:0])
+	}
+}
+
+// tidyEvents is each whole event held through event, the events gone from
+// what is held. Events event gives back as they came go on as a view of
+// the held bytes; from the first it changes or holds back, what goes on is
+// built anew.
+func tidyEvents(s *stageBuf, event func(ev []byte) []byte) (out []byte) {
+	held := s.b[s.gone:]
 	at := 0
+	var built []byte
 	for {
-		n := eventEnd(buf[at:])
+		n := eventEnd(held[at:])
 		if n < 0 {
 			break
 		}
-		if out == nil {
-			out = make([]byte, 0, len(buf))
+		ev := held[at : at+n : at+n]
+		r := event(ev)
+		if built == nil && sameBytes(r, ev) {
+			at += n
+			continue
 		}
-		out = append(out, event(buf[at:at+n])...)
+		if built == nil {
+			built = append(make([]byte, 0, len(held)), held[:at]...)
+		}
+		built = append(built, r...)
 		at += n
 	}
-	return out, append(buf[:0], buf[at:]...)
+	v := s.give(at)
+	if built != nil {
+		return built
+	}
+	if at == 0 {
+		return nil
+	}
+	return v
+}
+
+// lineEdits is a stage's lines with some of their data written anew: nil
+// until a line changes, then the lines before it and every one after.
+type lineEdits struct{ b []byte }
+
+// same is line, gone on as it came.
+func (e *lineEdits) same(line []byte) {
+	if e.b != nil {
+		e.b = append(e.b, line...)
+	}
+}
+
+// data is the line at at in lines, its data now nb, ending in end.
+func (e *lineEdits) data(lines []byte, at int, nb, end []byte) {
+	if e.b == nil {
+		e.b = append(make([]byte, 0, len(lines)+len(nb)), lines[:at]...)
+	}
+	e.b = append(append(append(e.b, "data: "...), nb...), end...)
+}
+
+// or is the lines written anew, or lines when none changed.
+func (e *lineEdits) or(lines []byte) []byte {
+	if e.b == nil {
+		return lines
+	}
+	return e.b
+}
+
+// nextLine is b's first line, with its newline, or all of b.
+func nextLine(b []byte) []byte {
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		return b[: i+1 : i+1]
+	}
+	return b
 }
 
 func (t *phaseTidy) flush() []byte {
-	b := t.buf
-	t.buf = nil
+	b := t.buf.take()
 	if !t.sse {
 		if out, ok := phaseWhole(b); ok {
 			return out

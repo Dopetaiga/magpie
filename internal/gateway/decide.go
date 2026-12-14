@@ -630,7 +630,7 @@ func (s *Server) keepDecide(ctx context.Context, p provider.Provider, rec *usage
 	rec.RouteID = tr.ID
 	call := Call{Route: tr.ID, Time: rec.Time, From: provider.Chat, To: provider.Chat, Model: model, Provider: p.ID,
 		Agent: rec.Agent, Kind: "routing", Status: rec.Status, Millis: rec.Millis, Error: rec.Error,
-		Usage: Usage{Input: rec.Input, Output: rec.Output}}
+		Usage: Usage{Input: rec.Input, Output: rec.Output}, refused: d.off}
 	if d.sent != nil {
 		rec.Archive = archiveOwn(call, d.sent, d.body, d.status, d.header, d.answer)
 		call.Archive = rec.Archive
@@ -648,6 +648,9 @@ func (s *Server) keepDecide(ctx context.Context, p provider.Provider, rec *usage
 // sent and its body (in the provider's own shape), for the request archive,
 // and the answer's status, body and headers.
 type decided struct {
+	// off: the model is one the user disabled, so nothing was sent
+	// (Call.refused)
+	off    bool
 	sent   *http.Request
 	body   []byte
 	status int
@@ -666,7 +669,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	// classifier, a decision group's members: a model the user disabled
 	// (#1867) is never asked
 	if msg, off := modelOff(p, model, p.ID+"/"+model); off {
-		return decided{}, errors.New(msg)
+		return decided{off: true}, errors.New(msg)
 	}
 	ctx = s.metered(p.Via(ctx), p, "") // counted against its MaxRPM (rpm.go)
 	u, err := p.DecideModelURL(ctx, model)
@@ -860,10 +863,10 @@ func withEffort(proto provider.Protocol, body []byte, effort string) []byte {
 	}
 	switch proto {
 	case provider.Chat:
-		if v.ReasoningEffort == "" || v.ReasoningEffort == "none" {
+		if e := bodyEffort(proto, body); e == "" || e == "none" {
 			return body
 		}
-		return withFields(body, map[string]any{"reasoning_effort": effort})
+		return withChatEffort(body, effort)
 	case provider.Responses:
 		if v.Reasoning == nil || v.Reasoning.Effort == "" || v.Reasoning.Effort == "none" {
 			return body
@@ -944,6 +947,13 @@ func requestEffort(proto provider.Protocol, body []byte) string {
 // relay may keep when it drops the request's own) is asked at the last
 // of them.
 func outputConfigEffort(body []byte) string {
+	// a body with no member of that name, in any case, names none: an
+	// agent that asks no thinking and no effort (most of those on
+	// Anthropic's protocol but Claude Code) had its whole conversation
+	// decoded for it, for each of the two or three readers of the effort
+	if !hasNameFold(body, "output_config") {
+		return ""
+	}
 	var v struct {
 		OutputConfig struct {
 			Effort string `json:"effort"`
@@ -970,12 +980,64 @@ func outputConfigEffort(body []byte) string {
 	return ""
 }
 
+// hasNameFold is whether body holds name, ASCII letters matched without
+// case, as the decoder matches a member's name to a field. For a name
+// with no k or s, whose Unicode folds (K, ſ) are other letters, that is
+// every spelling the decoder takes but one escaped (\u0075 for u), which
+// no client writes.
+func hasNameFold(body []byte, name string) bool {
+	// name's first byte that isn't a letter (output_config's _), found
+	// fast, and the bytes around it compared: bytes.Contains of the name
+	// alone took longer, stopping at each o of the conversation
+	at := strings.IndexFunc(name, func(r rune) bool { return r|0x20 < 'a' || r|0x20 > 'z' })
+	if at < 0 {
+		for i := 0; i+len(name) <= len(body); i++ {
+			if asciiFold(body[i:i+len(name)], name) {
+				return true
+			}
+		}
+		return false
+	}
+	c := name[at]
+	for i := at; i < len(body); {
+		j := bytes.IndexByte(body[i:], c)
+		if j < 0 {
+			return false
+		}
+		i += j
+		if s := i - at; s >= 0 && s+len(name) <= len(body) && asciiFold(body[s:s+len(name)], name) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+// asciiFold is whether b is s with ASCII letters matched without case.
+func asciiFold(b []byte, s string) bool {
+	for i := range len(s) {
+		x, y := b[i], s[i]
+		if x == y {
+			continue
+		}
+		if x|0x20 != y|0x20 || x|0x20 < 'a' || x|0x20 > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
 // sentEffort is the reasoning a request goes to model at: what it asks
 // for, fitted to the model's levels as it is fitted on the way out.
 func sentEffort(proto provider.Protocol, body []byte, p provider.Provider, model string) string {
 	e := requestEffort(proto, body)
 	if e == "" {
 		return ""
+	}
+	if proto == provider.Responses && responsesEffort(e) == "persistent" {
+		// Codex's persistent by the API's word for it, as the account's
+		// list names it (takesEffort) and the log shows it
+		e = "persistent"
 	}
 	return fitFor(p, model, e)
 }
@@ -997,11 +1059,28 @@ func sentEffortIf(p provider.Provider, model string, proto provider.Protocol, bo
 // A model whose levels just aren't known is asked as the agent asked.
 func fitFor(p provider.Provider, model, want string) string {
 	levels := p.Efforts(model)
+	if want == "persistent" && (p.HasPersistent(model) || len(levels) == 0 && provider.OffersPersistent(model)) {
+		// GPT-6.3 Astra where it has it, or at a vendor whose levels
+		// aren't known, asked as the agent asked, as any level is there
+		// (persistentOn)
+		return want
+	}
 	e := fitEffort(want, levels)
 	if len(levels) == 0 && slices.Index(effortRank, e) > slices.Index(effortRank, "high") && p.Levelless(model) {
 		return "high"
 	}
 	return e
+}
+
+// persistentOn is the effort a request fitted to persistent goes to model
+// at, at p, on proto: the Responses API's "disabled", and on an API that
+// has no way to say it (Chat Completions, Anthropic's Messages, Gemini's),
+// the model's strongest level, max or the nearest below (fitFor).
+func persistentOn(p provider.Provider, model string, proto provider.Protocol) string {
+	if proto == provider.Responses {
+		return "disabled"
+	}
+	return fitFor(p, model, "max")
 }
 
 // fitLevel is the level of the model's own nearest the one picked for it
@@ -1053,7 +1132,7 @@ func withFixedEffort(proto provider.Protocol, body []byte, effort string) []byte
 	}
 	switch proto {
 	case provider.Chat:
-		return withFields(body, map[string]any{"reasoning_effort": effort})
+		return withChatEffort(body, effort)
 	case provider.Responses:
 		var v struct {
 			Reasoning map[string]any `json:"reasoning"`
@@ -1309,6 +1388,28 @@ func withinLevels(want string, levels []string) string {
 		return want
 	}
 	return fitEffort(want, levels)
+}
+
+// persistentFor is body with Codex's Persistent mode, which Codex sends as
+// reasoning effort "disabled" (provider.PersistentEffort), asked of a
+// member whose levels don't list it at its top level instead. A group
+// offers the mode where a member has it (a ChatGPT account's
+// gpt-6.3-astra), and a member of the same model elsewhere (Copilot's, a
+// relay's) would be sent an effort no API of theirs takes. A member whose
+// levels aren't known is asked high, as one is for any level
+// (fitLevel). Any other effort goes as it is.
+func persistentFor(proto provider.Protocol, body []byte, levels []string) []byte {
+	if proto != provider.Responses || slices.Contains(levels, provider.PersistentEffort) {
+		return body
+	}
+	if e := agentEffort(proto, body); e != "disabled" && e != provider.PersistentEffort {
+		return body
+	}
+	top := "high"
+	if own := slices.DeleteFunc(slices.Clone(levels), func(l string) bool { return l == "ultra" }); len(own) > 0 {
+		top = fitEffort("max", own)
+	}
+	return withEffort(proto, body, top)
 }
 
 // agentEffort is the reasoning level a request asks for in its own API's
