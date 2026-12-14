@@ -130,6 +130,15 @@ does (`mark` with a name).
    than "every agent already has it" (#9047,
    `TestLibraryAgentSelectionSavedWithoutLocalWrites`).
 
+For Codex on the gateway, [`runSpecOf`](../../internal/library/mcp_run.go)
+checks `library.json` when handling `/mcp/run/<name>` after a sync.
+A save by another process, including `magpie library mcp set`, takes
+effect on the next lookup even if the file's size and timestamp match.
+The gateway keeps the local sync's choice of agents. It ends children
+whose launch settings changed and stops serving removed or unassigned
+servers. An unreadable or malformed file leaves the last good settings
+in use until a valid save (`TestRunSeesExternalMCPEnvEdit`, #8950).
+
 ## Constraints and failure behavior
 
 - Project sync removes complete Magpie blocks in `.gitignore` and

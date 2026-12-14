@@ -66,6 +66,8 @@ type Result struct {
 	// run are the servers given Codex as the gateway's, which magpie runs
 	// for it (mcp_run.go), by name
 	run map[string]runSpec
+	// runAgents can take commands through this gateway, even when none are assigned.
+	runAgents []string
 	// mcpOnly: the agents' MCP files alone were written (changeMCP)
 	mcpOnly bool
 }
@@ -106,7 +108,7 @@ func (l *Library) sync() *Result {
 	if b.dir != "" {
 		pruneBackups()
 	}
-	runGiven(res.run)
+	runGiven(res.run, res.runAgents...)
 	return res
 }
 
@@ -141,7 +143,7 @@ func (l *Library) syncMCPOnly() *Result {
 	if b.dir != "" {
 		pruneBackups()
 	}
-	runGiven(res.run)
+	runGiven(res.run, res.runAgents...)
 	return res
 }
 
@@ -332,7 +334,7 @@ func Sync() (*Result, error) {
 		ending(res.dropped)
 	}
 	npxPrune(npxDirs)
-	runGiven(res.run)
+	runGiven(res.run, res.runAgents...)
 	return res, nil
 }
 
@@ -354,6 +356,9 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		}
 		runs.wired[id] = run
 		runs.Unlock()
+		if run && !t.Gone {
+			res.runAgents = append(res.runAgents, id)
+		}
 	}
 	a := l.applied(id)
 	// an agent given no server, with none of magpie's in it, isn't read:

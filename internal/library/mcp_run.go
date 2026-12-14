@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -169,10 +170,75 @@ func runVia(s *Server, base string) (*Server, runSpec, bool) {
 	return &c, spec, true
 }
 
-// runGiven records the servers a sync gave through the gateway, and ends
+// Serialize the read and publication with local syncs. Never take the
+// library lock here: a sync can already hold it.
+var runRefresh struct {
+	sync.Mutex
+	agents []string
+	sum    [sha256.Size]byte
+}
+
+func runGiven(given map[string]runSpec, agents ...string) {
+	runRefresh.Lock()
+	defer runRefresh.Unlock()
+	runRefresh.sum = [sha256.Size]byte{}
+	runRefresh.agents = agents
+	applyRuns(given)
+}
+
+// refreshRuns picks up another process's save (#8950). Compare the bytes:
+// two saves can have the same size and modification time.
+func refreshRuns() {
+	if len(runRefresh.agents) == 0 {
+		return
+	}
+	savedMu.RLock()
+	b, err := os.ReadFile(path())
+	savedMu.RUnlock()
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(b)
+	if sum == runRefresh.sum {
+		return
+	}
+	var l Library
+	if json.Unmarshal(b, &l) != nil || l.MCP == nil {
+		return
+	}
+	for _, s := range l.MCP {
+		if s == nil || s.Name == "" {
+			return
+		}
+	}
+	l.heal()
+	l.healPluginRefs()
+	given := map[string]runSpec{}
+	for _, s := range l.MCP {
+		if s.Hub == HubDirect || s.Remote() || s.Plugin != "" {
+			continue
+		}
+		for _, id := range s.Agents {
+			if !slices.Contains(runRefresh.agents, id) {
+				continue
+			}
+			if a := l.Applied[id]; l.MCPHub && a != nil && slices.Contains(a.MCP, HubEntry) && l.server(HubEntry) == nil {
+				continue
+			}
+			if spec, ok := specOf(forSerena(npxDirect(noTrack(s)), id)); ok {
+				given[s.Name] = spec
+			}
+			break
+		}
+	}
+	runRefresh.sum = sum
+	applyRuns(given)
+}
+
+// applyRuns records the servers a sync gave through the gateway, and ends
 // the servers of any session whose server is given no longer, or with
 // another command: the next call starts it as it is now.
-func runGiven(given map[string]runSpec) {
+func applyRuns(given map[string]runSpec) {
 	if given == nil {
 		given = map[string]runSpec{}
 	}
@@ -186,27 +252,35 @@ func runGiven(given map[string]runSpec) {
 	for _, s := range stop {
 		spec, ok := given[s.name]
 		s.mu.Lock()
-		changed := !ok || spec.key() != s.spec.key()
-		if changed {
+		var child *runChild
+		if !ok || spec.key() != s.spec.key() {
 			s.spec, s.gone = spec, !ok
+			child, s.child = s.child, nil
 		}
 		s.mu.Unlock()
-		if changed {
-			s.stop()
+		if child != nil {
+			child.end()
 		}
 	}
 }
 
-// runSpecOf is the spec of the server called name: as the last sync gave
-// it, or, before a sync has, as the library has it.
+// runSpecOf is the spec of the server called name: as saved for the agents
+// wired here, or before the first sync, as saved for Codex.
 func runSpecOf(name string) (runSpec, bool) {
+	runRefresh.Lock()
 	runs.Lock()
 	given := runs.given
 	runs.Unlock()
 	if given != nil {
+		refreshRuns()
+		runs.Lock()
+		given = runs.given
+		runs.Unlock()
+		runRefresh.Unlock()
 		spec, ok := given[name]
 		return spec, ok
 	}
+	runRefresh.Unlock()
 	mu.Lock()
 	l, err := load()
 	mu.Unlock()
@@ -251,7 +325,13 @@ func session(sid, name string, spec runSpec, init json.RawMessage) *runSession {
 	if runs.sessions == nil {
 		runs.sessions = map[string]*runSession{}
 	}
-	s := &runSession{id: sid, name: name, spec: spec, init: init, last: time.Now()}
+	gone := false
+	if runs.given != nil {
+		var ok bool
+		spec, ok = runs.given[name]
+		gone = !ok
+	}
+	s := &runSession{gone: gone, id: sid, name: name, spec: spec, init: init, last: time.Now()}
 	runs.sessions[sid] = s
 	runs.janitor.Do(func() { go runJanitor() })
 	return s
@@ -326,6 +406,11 @@ func (s *runSession) ensure() (*runChild, json.RawMessage, error) {
 		return nil, nil, err
 	}
 	s.mu.Lock()
+	if s.gone || s.spec.key() != spec.key() {
+		s.mu.Unlock()
+		c.end()
+		return nil, nil, errors.New("server changed while starting")
+	}
 	s.child = c
 	s.mu.Unlock()
 	return c, res, nil
@@ -334,14 +419,14 @@ func (s *runSession) ensure() (*runChild, json.RawMessage, error) {
 // deliver passes a message of the server's that isn't a reply to the
 // newest stream open; a request with none open is refused, as it would
 // wait for an answer that never comes.
-func (s *runSession) deliver(c *runChild, line []byte, id json.RawMessage, method string) {
+func (s *runSession) deliver(c *runChild, spec runSpec, line []byte, id json.RawMessage, method string) {
 	switch method {
 	case "notifications/tools/list_changed":
-		forget(s.spec, "tools/list")
+		forget(spec, "tools/list")
 	case "notifications/prompts/list_changed":
-		forget(s.spec, "prompts/list")
+		forget(spec, "prompts/list")
 	case "notifications/resources/list_changed":
-		forget(s.spec, "resources/list", "resources/templates/list")
+		forget(spec, "resources/list", "resources/templates/list")
 	case "notifications/subscriptions/acknowledged":
 		// magpie's own listen (runStart), not the client's
 		return
@@ -542,7 +627,7 @@ func runStart(s *runSession, spec runSpec, init json.RawMessage) (*runChild, jso
 				c.arrived(m.ID, line)
 				continue
 			}
-			s.deliver(c, line, m.ID, m.Method)
+			s.deliver(c, spec, line, m.ID, m.Method)
 		}
 	}()
 	// initialized with the session's own params, as Codex would have; a
