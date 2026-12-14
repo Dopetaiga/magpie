@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -300,4 +301,62 @@ func TestRunCacheFollowsChild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Codex gets a plugin's server through /mcp/run only while the plugin
+// is delivered as loose parts. Its saved assignment survives both ways.
+func TestRunExternalNativePlugin(t *testing.T) {
+	h := wiredCodexHome(t)
+	pluginAgents(t, h)
+	src := filepath.Join(t.TempDir(), "acme")
+	writePlugin(t, src)
+	ok(t)(InstallPlugins(src, nil, []string{"codex"}))
+	config := filepath.Join(h, ".codex/config.toml")
+	const name = "acme-db"
+	check := func(stage, value string, loose bool) {
+		t.Helper()
+		if strings.Contains(read(t, config), RunPath+name) != loose {
+			t.Fatalf("%s: unexpected Codex entry", stage)
+		}
+		spec, given := runSpecOf(name)
+		if given != loose || given && spec.Env["K"] != value {
+			t.Errorf("%s: /mcp/run given=%v K=%q, want given=%v", stage, given, spec.Env["K"], loose)
+		}
+	}
+	editEnv := func(value string) {
+		t.Helper()
+		l, err := readSaved()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := l.server(name)
+		if s == nil || s.Bundle != "acme-kit" || s.Plugin != "" || s.Transport != "stdio" || !slices.Contains(s.Agents, "codex") {
+			t.Fatal("expected a saved stdio plugin part assigned to Codex")
+		}
+		s.Env["K"] = value
+		if err := l.save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("loose", "v", true)
+	editEnv("loose")
+	check("loose after edit", "loose", true)
+
+	ran := nativeOn(t, nativeAgents(t, h))
+	ok(t)(Sync())
+	if !slices.Contains(*ran, "codex plugin add acme-kit@magpie-library") {
+		t.Fatal("Codex did not install the plugin")
+	}
+	runs.Lock()
+	_, given := runs.given[name]
+	runs.Unlock()
+	if given {
+		t.Fatal("sync still gave the server separately")
+	}
+	check("native first lookup", "", false)
+	editEnv("native")
+	check("native after edit", "", false)
+	// A restarted gateway may be asked before its first sync.
+	resetRuns(t)
+	check("native before sync", "", false)
 }

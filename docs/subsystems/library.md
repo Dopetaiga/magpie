@@ -136,7 +136,12 @@ A save by another process, including `magpie library mcp set`, takes
 effect on the next lookup even if the file's size and timestamp match.
 This includes files saved with a UTF-8 BOM. The gateway uses the local
 sync's targets and [`prepareMCP`](../../internal/library/sync.go) checks,
-including Codex's restrictions on variable references. It ends children
+including Codex's restrictions on variable references. Before the first
+sync and on refresh, [`nativeAside`](../../internal/library/plugin_native.go)
+keeps a server supplied by an enabled native Codex plugin out of
+`/mcp/run` even though its saved assignment remains. The same server
+is available when delivered separately (`TestRunExternalNativePlugin`).
+The gateway ends children
 whose launch settings changed and stops serving removed or unassigned
 servers. An unreadable or malformed file leaves the last good settings
 in use until a valid save. The initialization and first list replies are

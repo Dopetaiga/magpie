@@ -215,13 +215,13 @@ func refreshRuns() {
 	l.heal()
 	l.healPluginRefs()
 	given := map[string]runSpec{}
-	for _, s := range l.MCP {
-		if s.Hub == HubDirect || s.Remote() || s.Plugin != "" {
-			continue
-		}
-		for _, t := range runRefresh.targets {
-			id := t.Agent.ID
-			if !slices.Contains(s.Agents, id) {
+	for _, t := range runRefresh.targets {
+		// Sync restores the saved assignments after giving Codex a
+		// whole plugin. Leave its parts out here just as sync did.
+		restore := l.nativeAside(t)
+		id := t.Agent.ID
+		for _, s := range l.MCP {
+			if s.Hub == HubDirect || s.Remote() || s.Plugin != "" || !slices.Contains(s.Agents, id) {
 				continue
 			}
 			if a := l.Applied[id]; l.MCPHub && a != nil && slices.Contains(a.MCP, HubEntry) && l.server(HubEntry) == nil {
@@ -231,6 +231,7 @@ func refreshRuns() {
 				given[s.Name] = spec
 			}
 		}
+		restore()
 	}
 	runRefresh.sum = sum
 	applyRuns(given)
@@ -288,11 +289,12 @@ func runSpecOf(name string) (runSpec, bool) {
 	if err != nil {
 		return runSpec{}, false
 	}
+	t := Target{Agent: &agent.Agent{ID: "codex", Name: "Codex"}, MCP: &mcpFile{Format: fmtCodex}}
+	defer l.nativeAside(&t)()
 	s := l.server(name)
 	if s == nil || !slices.Contains(s.Agents, "codex") || s.Hub == HubDirect {
 		return runSpec{}, false
 	}
-	t := Target{Agent: &agent.Agent{ID: "codex", Name: "Codex"}, MCP: &mcpFile{Format: fmtCodex}}
 	return t.runSpec(s)
 }
 
