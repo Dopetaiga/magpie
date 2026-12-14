@@ -322,7 +322,15 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		q.Last = lastUserTexts(req)
 	}
 	for _, m := range req.Messages {
-		if slices.ContainsFunc(m.Parts, func(p Part) bool { return p.Kind == Image }) {
+		if slices.ContainsFunc(m.Parts, func(p Part) bool {
+			if p.Kind == Image {
+				return true
+			}
+			// an image that arrived as a file attachment (a Chat file
+			// part whose data: URL is an image's, Qoder's files part) is
+			// carried to the model all the same (#10133)
+			return p.Kind == File && strings.HasPrefix(strings.ToLower(p.MediaType), "image/")
+		}) {
 			q.Images = true
 			break
 		}
