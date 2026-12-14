@@ -1,0 +1,80 @@
+package redact
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSignedTurnTextStaysAsWritten(t *testing.T) {
+	const email = "rina.k@acme-labs.io"
+	const text = `{"type":"text","text":"write to ` + email + `"}`
+	const seal = `{"type":"thinking","thinking":"reply","signature":"Eqk1"}`
+	const part = `{"text":"write to ` + email + `"}`
+	const call = `{"functionCall":{"name":"send","args":{"to":"` + email + `"}},"thoughtSignature":"Cs4B"}`
+	o := Options{Personal: true, Model: func(texts []string) [][]Found {
+		for _, value := range texts {
+			if strings.Contains(value, email) {
+				t.Errorf("sent signed text to masking model: %s", value)
+			}
+		}
+		return make([][]Found, len(texts))
+	}}
+	for _, body := range []string{
+		`{"messages":[{"role":"assistant","content":[` + seal + `,` + text + `]}]}`,
+		`{"messages":[{"content":[` + text + `,{"type":"thinking","thinking":"` + email + `"},` + seal + `],"role":"assistant"}]}`,
+		`{"contents":[{"role":"model","parts":[` + part + `,` + call + `]}]}`,
+		`{"contents":[{"parts":[{"thought_signature":"Cs4B","text":"reply"},` + part + `],"role":"model"}]}`,
+	} {
+		if out, n := MaskJSON([]byte(body), o); n != 0 || string(out) != body {
+			t.Errorf("rewrote signed history: %s", out)
+		}
+	}
+	for _, body := range []string{
+		`{"messages":[{"role":"assistant","content":[` + text + `]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + text + `,{"type":"thinking","signature":""}]}]}`,
+		`{"messages":[{"role":"user","content":[` + seal + `,` + text + `]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + text + `,{"thoughtSignature":"Cs4B"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + text + `,{"nested":` + seal + `}]}]}`,
+		`{"extra":{"messages":[{"role":"assistant","content":[` + seal + `,` + text + `]}]}}`,
+		`{"contents":[{"role":"user","parts":[` + part + `,{"thoughtSignature":"Cs4B"}]}]}`,
+		`{"contents":[{"role":"model","parts":[` + part + `,` + seal + `]}]}`,
+		`{"contents":[{"role":"model","parts":[` + part + `,{"thoughtSignature":""}]}]}`,
+		`{"contents":[{"role":"model","parts":[{"thoughtSignature":"Cs4B"},{"functionCall":{},"text":"` + email + `"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + seal + `,{"type":"text","text":{"nested":"` + email + `"}}]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + seal + `]},{"role":"assistant","content":[` + text + `]}]}`,
+		`{"messages":[{"role":"assistant","content":[` + seal + `,{"type":"tool_result","content":"` + email + `"}]}]}`,
+	} {
+		if out, n := MaskJSON([]byte(body), Options{Personal: true}); n != 1 || strings.Contains(string(out), email) {
+			t.Errorf("kept unsigned text: %s", out)
+		}
+	}
+}
+
+func TestSignedTurnMasksOnlyKnownValuesInText(t *testing.T) {
+	Forget()
+	t.Cleanup(Forget)
+	o := Options{Secrets: true, Personal: true}
+	const prior = "Wv7otterPass9566"
+	Mask("DB_PASSWORD="+prior, o)
+	const current = "Kp3heronPass9566"
+	body := `{"messages":[{"role":"assistant","content":[
+ {"type":"text","text":"order 13800138000, shared@acme-labs.io, ` + prior + ` and ` + current + `","extra":"extra@acme-labs.io"},
+ {"type":"thinking","thinking":"reply","signature":"Eqk1"},
+ {"type":"tool_use","name":"login","input":{"password":"` + current + `"}},
+ {"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + pngHead + `"}}
+ ]},{"role":"user","content":[{"type":"tool_result","content":"shared@acme-labs.io"}]}],
+ "contents":[{"role":"model","parts":[{"thoughtSignature":"Cs4B","text":"reply"},
+ {"functionCall":{"name":"send","args":{"to":"call@acme-labs.io"}}},
+ {"functionResponse":{"name":"send","response":{"text":"response@acme-labs.io"}}}]}]}`
+	out, _ := MaskJSON([]byte(body), o)
+	got := string(out)
+	if strings.Contains(got, prior) || strings.Contains(got, current) || strings.Contains(got, "@acme-labs.io") || !strings.Contains(got, "order 13800138000") || strings.Count(got, "{{SECRET_") != 3 {
+		t.Fatalf("masked history: %s", got)
+	}
+	if restored := RestoreJSON(out); string(restored) != body {
+		t.Fatalf("restored: %s", restored)
+	}
+	if images := Images(out); len(images) != 1 || images[0].Data != pngHead {
+		t.Fatalf("images: %v", images)
+	}
+}

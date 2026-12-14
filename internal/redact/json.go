@@ -189,7 +189,7 @@ func scan(body []byte) (signed, args, defs []string) {
 		return nil, nil, nil
 	}
 	sc := byteScanner{in: body}
-	end, ok := sc.scanValue(sc.ws(0), "", 0)
+	end, ok := sc.scanValue(sc.ws(0), "", 0, nil)
 	if !ok || sc.ws(end) != len(body) {
 		return nil, nil, nil
 	}
@@ -202,6 +202,7 @@ type byteScanner struct {
 	signed []string
 	args   []string
 	defs   []string
+	turn   modelTurn
 }
 
 type memberSpan struct {
@@ -513,7 +514,20 @@ func (s *byteScanner) pushIndex(n int) int {
 	return prev
 }
 
-func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) {
+// A bridge can check text boundaries across a whole signed turn (#9566).
+// Keep the indexes until we know whether a signature came before or after them.
+type modelTurn struct {
+	signed bool
+	index  int
+	fields []turnField
+}
+
+type turnField struct {
+	index int
+	key   string
+}
+
+func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelTurn) (int, bool) {
 	if i >= len(s.in) || depth > maxScanDepth {
 		return i, false
 	}
@@ -525,7 +539,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		}
 		var stack [16]memberSpan
 		members := stack[:0]
-		var typ string
+		var typ, role string
+		var text, thinking, otherPart bool
 		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText bool
 		var rootDefSeen map[string]bool
 		var rootTextIsObj bool
@@ -553,6 +568,17 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 			}
 			var v1 int
 			vc := s.in[v0]
+			if turn != nil && depth == 4 {
+				switch k {
+				case "text":
+					text = vc == '"'
+				case "thinking":
+					thinking = vc == '"'
+				case "type", "functionCall", "function_call", "functionResponse", "function_response",
+					"inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result":
+					otherPart = true
+				}
+			}
 			if vc == '"' {
 				var vEsc bool
 				v1, vEsc, ok = scanStr(s.in, v0)
@@ -560,6 +586,11 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					return v0, false
 				}
 				switch k {
+				case "role":
+					role, ok = decodeTokenStr(s.in[v0:v1], vEsc)
+					if !ok {
+						return v0, false
+					}
 				case "type":
 					typ, ok = decodeTokenStr(s.in[v0:v1], vEsc)
 					if !ok {
@@ -602,6 +633,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 				}
 			} else {
 				switch k {
+				case "role":
+					role = ""
 				case "type":
 					typ = ""
 				case "thoughtSignature":
@@ -669,6 +702,20 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					}
 				}
 				isSealed := hasThoughtSigCamel || hasThoughtSigSnake || ((hasSig || hasEnc) && (typ == "thinking" || typ == "reasoning" || strings.HasPrefix(typ, "reasoning.")))
+				if turn != nil && depth == 4 {
+					if parentKey == "content" && typ == "thinking" && hasSig ||
+						parentKey == "parts" && (hasThoughtSigCamel || hasThoughtSigSnake) {
+						turn.signed = true
+					}
+					if !isSealed {
+						switch {
+						case text && (parentKey == "content" && typ == "text" || parentKey == "parts" && !otherPart):
+							turn.fields = append(turn.fields, turnField{turn.index, "text"})
+						case parentKey == "content" && typ == "thinking" && thinking:
+							turn.fields = append(turn.fields, turnField{turn.index, "thinking"})
+						}
+					}
+				}
 				if isSealed {
 					s.signed = append(s.signed, string(s.path))
 					return endObj, true
@@ -687,7 +734,13 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 						continue
 					}
 					if s.in[m.v0] == '{' || s.in[m.v0] == '[' {
-						if _, ok := s.scanValue(m.v0, k, depth+1); !ok {
+						var blocks *modelTurn
+						if turn != nil && depth == 2 && s.in[m.v0] == '[' && (parentKey == "messages" && role == "assistant" && k == "content" ||
+							parentKey == "contents" && role == "model" && k == "parts") {
+							blocks = turn
+							*blocks = modelTurn{fields: turn.fields[:0]}
+						}
+						if _, ok := s.scanValue(m.v0, k, depth+1, blocks); !ok {
 							s.path = s.path[:prev]
 							return m.v0, false
 						}
@@ -707,7 +760,14 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 			var ok bool
 			if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
 				prev := s.pushIndex(n)
-				i, ok = s.scanValue(i, parentKey, depth+1)
+				var block *modelTurn
+				if depth == 1 && (parentKey == "messages" || parentKey == "contents") && s.in[i] == '{' {
+					block = &s.turn
+				} else if turn != nil && s.in[i] == '{' {
+					turn.index = n
+					block = turn
+				}
+				i, ok = s.scanValue(i, parentKey, depth+1, block)
 				s.path = s.path[:prev]
 			} else {
 				i, ok = s.skipValue(i)
@@ -721,6 +781,14 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 				continue
 			}
 			if i < len(s.in) && s.in[i] == ']' {
+				if turn != nil && turn.signed {
+					for _, field := range turn.fields {
+						prev := s.pushIndex(field.index)
+						s.pushKey(field.key)
+						s.signed = append(s.signed, string(s.path))
+						s.path = s.path[:prev]
+					}
+				}
 				return i + 1, true
 			}
 			return i, false
