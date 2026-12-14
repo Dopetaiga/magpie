@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/claudeseal"
@@ -1412,6 +1413,17 @@ func responsesFactParts(raw json.RawMessage) []Part {
 	return out
 }
 
+// Padding and whitespace alone don't make a recording or start a turn.
+// Leave the bytes of a nonempty recording to the encoder.
+func hasRecording(data string) bool {
+	for _, r := range data {
+		if r != '=' && !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func responsesParts(raw json.RawMessage) []Part {
 	trimmed := trimJSON(raw)
 	var s string
@@ -1454,7 +1466,13 @@ func responsesParts(raw json.RawMessage) []Part {
 				out = append(out, im)
 			}
 		case "input_audio":
-			if a, ok := audioPart(it.AudioURL, it.InputAudio.Data, it.InputAudio.Format); ok {
+			// An address names the recording. Never substitute a second
+			// recording when the first isn't inline.
+			if it.AudioURL != "" {
+				it.InputAudio.Data = ""
+			}
+			a, ok := audioPart(it.AudioURL, it.InputAudio.Data, it.InputAudio.Format)
+			if ok && hasRecording(a.Data) {
 				out = append(out, a)
 			}
 		case "input_file":

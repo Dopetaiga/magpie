@@ -4537,6 +4537,13 @@ Gemini model hears one inline whatever it is). A routing group doesn't route by 
 is given the sound as that member takes it, and none is passed over or
 turned away for it.
 
+In a Responses message, a nonempty `audio_url` takes precedence over
+nested `input_audio.data`. [`responsesParts`](../../internal/gateway/responses.go)
+skips a remote address even when nested data is present. Whitespace and
+base64 padding alone carry no recording in either shape. These parts
+neither start a user turn nor reach a rebuilt request
+(`TestResponsesAudioNeedsARecording`, `TestResponsesAudioSkipsEmptyAndRemoteParts`).
+
 Covered by `TestPluginGetsTheVideoBlock` (the reporter's body to a plugin),
 `TestVideoReachesEveryAPI`, `TestVideoForAModelThatTakesNone`,
 `TestGroupVideoGoesToMembersThatTakeIt`, `TestGroupInputsAreItsMembers` and

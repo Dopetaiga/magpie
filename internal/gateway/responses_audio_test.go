@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -195,4 +196,43 @@ func TestChatAudioDataURLWithoutType(t *testing.T) {
 	if !ok || p.MediaType != "audio/mp3" || p.Data != "SUQzBAAA" {
 		t.Errorf("got %+v %v", p, ok)
 	}
+}
+
+func TestResponsesAudioNeedsARecording(t *testing.T) {
+	for _, fields := range []string{
+		`"audio_url":"data:audio/wav;base64, \t\n"`,
+		`"audio_url":"data:audio/wav;base64,=="`,
+		`"input_audio":{"data":" \r\n"}`,
+		`"input_audio":{"data":"="}`,
+		`"input_audio":{"data":"data:audio/mp3;base64,=\u00a0=\n"}`,
+		`"audio_url":"https://example.invalid/a.wav","input_audio":{"data":"AAAA"}`,
+	} {
+		part := `{"type":"input_audio",` + fields + `}`
+		raw := []byte(`{"input":[{"role":"user","content":[` + part + `]}]}`)
+		if got := readFacts(provider.Responses, raw).turn; got != 0 {
+			t.Errorf("%s started %d user turns", fields, got)
+		}
+	}
+}
+
+func TestResponsesAudioSkipsEmptyAndRemoteParts(t *testing.T) {
+	taken := keyAstra(t, provider.Provider{ID: "relay", Name: "Relay", Chat: "set"})
+	code, out := post(t, "/v1/responses", `{"model":"relay/gpt-6.3-astra","input":[{"role":"user","content":[
+		{"type":"input_text","text":"before"},
+		{"type":"input_audio","audio_url":"data:audio/wav;base64, \t"},
+		{"type":"input_audio","input_audio":{"data":"==\n="}},
+		{"type":"input_audio","audio_url":"https://example.invalid/a.wav","input_audio":{"data":"AAAA"}},
+		{"type":"input_audio","input_audio":{"data":"//uQZA==","format":"mp3"}},
+		{"type":"input_text","text":"after"}
+	]}]}`)
+	got := taken()
+	if code != 200 || len(got) != 1 {
+		t.Fatalf("%d %s; upstream %v", code, out, got)
+	}
+	_, body, _ := strings.Cut(got[0], " ")
+	sameJSON(t, []byte(gjson.Get(body, "messages.0.content").Raw), `[
+        {"type":"text","text":"before"},
+        {"type":"input_audio","input_audio":{"data":"//uQZA==","format":"mp3"}},
+        {"type":"text","text":"after"}
+    ]`)
 }
