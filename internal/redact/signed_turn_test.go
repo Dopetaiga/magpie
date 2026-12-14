@@ -78,3 +78,31 @@ func TestSignedTurnMasksOnlyKnownValuesInText(t *testing.T) {
 		t.Fatalf("images: %v", images)
 	}
 }
+
+// A literal extension key can spell the path of a signed sibling. Only
+// the sibling keeps the model's address, wherever the extension appears.
+func TestSignedTurnDottedKeysStayMasked(t *testing.T) {
+	Forget()
+	t.Cleanup(Forget)
+	o := Options{Secrets: true, Personal: true}
+	const prior = "Wt9finchPass9566"
+	Mask("DB_PASSWORD="+prior, o)
+	const value = "write to rina.k@acme-labs.io about shared@acme-labs.io and " + prior
+	for _, tc := range []struct{ path, history string }{
+		{"messages.0.content.0.text", `"messages":[{"role":"assistant","content":[{"type":"text","text":"` + value + `"},{"type":"thinking","thinking":"reply","signature":"Eqk1"}]}]`},
+		{"messages.0.content.1.thinking", `"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"reply","signature":"Eqk1"},{"type":"thinking","thinking":"` + value + `"}]}]`},
+		{"contents.0.parts.0.text", `"contents":[{"role":"model","parts":[{"text":"` + value + `"},{"thoughtSignature":"Cs4B","text":"reply"}]}]`},
+	} {
+		extension := `"` + tc.path + `":"write to private@acme-labs.io about shared@acme-labs.io"`
+		for _, body := range []string{"{" + extension + "," + tc.history + "}", "{" + tc.history + "," + extension + "}"} {
+			out, _ := MaskJSON([]byte(body), o)
+			got := string(out)
+			if !strings.Contains(got, "rina.k@acme-labs.io") || strings.Contains(got, "private@") || strings.Contains(got, "shared@") || strings.Contains(got, prior) || strings.Count(got, "{{EMAIL_") != 3 || strings.Count(got, "{{SECRET_") != 1 {
+				t.Errorf("%s: %s", tc.path, got)
+			}
+			if restored := RestoreJSON(out); string(restored) != body {
+				t.Errorf("%s restored: %s", tc.path, restored)
+			}
+		}
+	}
+}

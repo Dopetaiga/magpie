@@ -185,15 +185,20 @@ func hasScanMark(body []byte) bool {
 }
 
 func scan(body []byte) (signed, args, defs []string) {
+	signed, args, defs, _ = scanWithFields(body)
+	return signed, args, defs
+}
+
+func scanWithFields(body []byte) (signed, args, defs []string, fields []turnField) {
 	if !hasScanMark(body) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	sc := byteScanner{in: body}
 	end, ok := sc.scanValue(sc.ws(0), "", 0, nil)
 	if !ok || sc.ws(end) != len(body) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return sc.signed, sc.args, sc.defs
+	return sc.signed, sc.args, sc.defs, sc.turn.fields
 }
 
 type byteScanner struct {
@@ -515,16 +520,16 @@ func (s *byteScanner) pushIndex(n int) int {
 }
 
 // A bridge can check text boundaries across a whole signed turn (#9566).
-// Keep the indexes until we know whether a signature came before or after them.
+// Keep fields in wire order until we know whether the turn has a signature.
 type modelTurn struct {
 	signed bool
-	index  int
 	fields []turnField
 }
 
+// A key can itself spell a dotted path. Only the string at value is
+// signed. The signed walk needs to enter its containing block to reach it.
 type turnField struct {
-	index int
-	key   string
+	block, value int
 }
 
 func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelTurn) (int, bool) {
@@ -533,6 +538,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 	}
 	switch s.in[i] {
 	case '{':
+		blockStart := i
 		i = s.ws(i + 1)
 		if i < len(s.in) && s.in[i] == '}' {
 			return i + 1, true
@@ -540,7 +546,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 		var stack [16]memberSpan
 		members := stack[:0]
 		var typ, role string
-		var text, thinking, otherPart bool
+		var text, thinking int
+		var otherPart bool
 		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText bool
 		var rootDefSeen map[string]bool
 		var rootTextIsObj bool
@@ -571,9 +578,15 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 			if turn != nil && depth == 4 {
 				switch k {
 				case "text":
-					text = vc == '"'
+					text = 0
+					if vc == '"' {
+						text = v0
+					}
 				case "thinking":
-					thinking = vc == '"'
+					thinking = 0
+					if vc == '"' {
+						thinking = v0
+					}
 				case "type", "functionCall", "function_call", "functionResponse", "function_response",
 					"inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result":
 					otherPart = true
@@ -709,10 +722,10 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 					}
 					if !isSealed {
 						switch {
-						case text && (parentKey == "content" && typ == "text" || parentKey == "parts" && !otherPart):
-							turn.fields = append(turn.fields, turnField{turn.index, "text"})
-						case parentKey == "content" && typ == "thinking" && thinking:
-							turn.fields = append(turn.fields, turnField{turn.index, "thinking"})
+						case text != 0 && (parentKey == "content" && typ == "text" || parentKey == "parts" && !otherPart):
+							turn.fields = append(turn.fields, turnField{blockStart, text})
+						case parentKey == "content" && typ == "thinking" && thinking != 0:
+							turn.fields = append(turn.fields, turnField{blockStart, thinking})
 						}
 					}
 				}
@@ -738,7 +751,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 						if turn != nil && depth == 2 && s.in[m.v0] == '[' && (parentKey == "messages" && role == "assistant" && k == "content" ||
 							parentKey == "contents" && role == "model" && k == "parts") {
 							blocks = turn
-							*blocks = modelTurn{fields: turn.fields[:0]}
+							blocks.signed = false
 						}
 						if _, ok := s.scanValue(m.v0, k, depth+1, blocks); !ok {
 							s.path = s.path[:prev]
@@ -756,6 +769,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 		if i < len(s.in) && s.in[i] == ']' {
 			return i + 1, true
 		}
+		firstField := len(s.turn.fields)
 		for n := 0; ; n++ {
 			var ok bool
 			if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
@@ -764,7 +778,6 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 				if depth == 1 && (parentKey == "messages" || parentKey == "contents") && s.in[i] == '{' {
 					block = &s.turn
 				} else if turn != nil && s.in[i] == '{' {
-					turn.index = n
 					block = turn
 				}
 				i, ok = s.scanValue(i, parentKey, depth+1, block)
@@ -781,13 +794,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 				continue
 			}
 			if i < len(s.in) && s.in[i] == ']' {
-				if turn != nil && turn.signed {
-					for _, field := range turn.fields {
-						prev := s.pushIndex(field.index)
-						s.pushKey(field.key)
-						s.signed = append(s.signed, string(s.path))
-						s.path = s.path[:prev]
-					}
+				if turn != nil && !turn.signed {
+					turn.fields = turn.fields[:firstField]
 				}
 				return i + 1, true
 			}
@@ -990,6 +998,7 @@ const (
 )
 
 type rootIndex struct {
+	fields    []turnField
 	rootFlags uint8
 	exact     map[string]uint8
 	prefix    map[string]uint8
@@ -1240,7 +1249,7 @@ func (w *walker) str(i int) (end int, escaped, ok bool) {
 // left it, and what fn makes of it is put in place of that edit, as when
 // the walk read the earlier one's copy.
 func walkFlags(b []byte, ri *rootIndex, onlyMask, excludeMask uint8, log walkLog, fn func(flags uint8, key, s string) string) bool {
-	w := flagWalker{in: b, ri: ri, onlyMask: onlyMask, excludeMask: excludeMask, fn: fn, walkLog: log}
+	w := flagWalker{in: b, fields: ri.fields, ri: ri, onlyMask: onlyMask, excludeMask: excludeMask, fn: fn, walkLog: log}
 	i, good := w.value(w.ws(0), "", ri.rootFlags)
 	return good && w.ws(i) == len(b)
 }
@@ -1316,7 +1325,8 @@ type walkLog struct {
 }
 
 type flagWalker struct {
-	in []byte
+	fields []turnField
+	in     []byte
 	walkLog
 	path        []byte
 	ri          *rootIndex
@@ -1357,9 +1367,15 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 	if w.ri.exact != nil && len(w.path) > 0 {
 		flags |= w.ri.exact[string(w.path)]
 	}
+	// Each pass reads the original bytes in order, even when an earlier
+	// pass has queued edits that change the length of a string.
+	for len(w.fields) > 0 && w.fields[0].value < i {
+		w.fields = w.fields[1:]
+	}
 	switch w.in[i] {
 	case '{':
-		if w.canSkipContainer(flags) {
+		hasSignedField := w.onlyMask == flagSigned && len(w.fields) > 0 && w.fields[0].block == i
+		if !hasSignedField && w.canSkipContainer(flags) {
 			return w.skip(i)
 		}
 		i = w.ws(i + 1)
@@ -1437,6 +1453,9 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			return i, false
 		}
 	case '"':
+		if len(w.fields) > 0 && w.fields[0].value == i {
+			flags |= flagSigned
+		}
 		end, esc, ok := scanStr(w.in, i)
 		if !ok {
 			return i, false
@@ -1696,8 +1715,9 @@ func namedSecret(key, s string) bool {
 // Anthropic answers 400 "Invalid `signature` in `thinking` block".
 func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
-	signed, args, defs := scan(body)
+	signed, args, defs, fields := scanWithFields(body)
 	ri := buildRootIndex(signed, args, defs)
+	ri.fields = fields
 	masked := func(flags uint8, key, s string) bool {
 		return !keepFlags(flags, key, s) && flags&flagSigned == 0
 	}
