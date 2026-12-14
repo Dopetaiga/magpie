@@ -328,11 +328,31 @@ func codexIn(at place) *Agent {
 		// with the bare slugs of a ChatGPT account's own models, which the
 		// reset after a takeover sets the model back to
 		// (codexcat.WithBareSlugs)
-		return codexcat.WithBareSlugs(codexcat.CatalogUsed(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed()))
+		return codexcat.WithBareSlugs(codexcat.CatalogUsedAudio(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed(), codexAudioAt(at)))
 	}
 	ownList := func() []byte {
 		cur, _ := edit.Read(catalogPath)
 		return codexcat.Keep(cur, list())
+	}
+	// writeOwn writes magpie's list for Codex as its provider, and stashes
+	// when it names other models than before, or the same in another
+	// order or with other speeds (deskNames; codex.own_at, DeskAt). The
+	// Codex app's app-server reads the list only as it starts, as it reads
+	// the one beside the sign-in, so with magpie Codex's provider (Always
+	// magpie, magpie API) a provider added, dragged to the top or its
+	// models fetched again never reached the running app's picker until
+	// Codex was restarted (ashh on Discord, a third time): only the list
+	// beside the sign-in had a time for codexAppDeskStep to restart it by.
+	// Other efforts or text on the same models are no new list.
+	writeOwn := func(b []byte) error {
+		cur, _ := edit.Read(catalogPath)
+		if err := writeOwnList(catalogPath, b); err != nil {
+			return err
+		}
+		if deskNames(cur) != deskNames(b) {
+			stash(map[string]string{at.key("codex.own_at"): strconv.FormatInt(time.Now().UnixNano(), 10)})
+		}
+		return nil
 	}
 	// listGone: magpie's list is known not to be there; one that can't be
 	// looked at is not taken for gone
@@ -597,7 +617,7 @@ func codexIn(at place) *Agent {
 		case asProvider() && ownCatalog(get("model_catalog_json")):
 			b := ownList()
 			if cur, _ := edit.Read(catalogPath); string(cur) != string(b) {
-				return writeOwnList(catalogPath, b)
+				return writeOwn(b)
 			}
 		case viaBase():
 			if err := codexStaleCache(filepath.Join(dir, "models_cache.json"), provider.CodexListTag()); err != nil {
@@ -716,7 +736,7 @@ func codexIn(at place) *Agent {
 		return signedIn && !codexUsedUp(), true
 	}
 	putProvider := func() error {
-		kvs := codexProviderTable(at.v1(), keptBearerToken("model_providers."+magpieID))
+		kvs := codexProviderTable(at.v1(), keptBearerToken("model_providers."+magpieID), codexProviderName(at, path, "model_providers."+magpieID))
 		// the table's capabilities, the user's or the background
 		// compaction's, aren't lost as it is written again
 		if caps := codexProviderCaps(path); caps != nil {
@@ -2002,7 +2022,7 @@ func codexIn(at place) *Agent {
 			if err := putProvider(); err != nil {
 				return err
 			}
-			if err := writeOwnList(catalogPath, ownList()); err != nil {
+			if err := writeOwn(ownList()); err != nil {
 				return err
 			}
 			// a thread started on Codex's built-in provider stays on it when
@@ -2182,21 +2202,33 @@ func codexIn(at place) *Agent {
 		Joined:    func() bool { return joined() && !asProvider() },
 		AppOut:    func() bool { return asProvider() && !api() && chatGPT() && stashShared()[at.key("codex.out")] == "1" },
 		AppOutOff: func() bool { return stashShared()[at.key("codex.login")] == "chatgpt" || !routed() },
+		// the list the Codex app reads, beside the sign-in (deskList) or
+		// with magpie its provider (writeOwn), and when it was named
 		DeskAt: func() time.Time {
-			if !deskCatalog(get("model_catalog_json")) {
+			key := "codex.desk_at"
+			switch c := get("model_catalog_json"); {
+			case deskCatalog(c):
+			case asProvider() && ownCatalog(c):
+				key = "codex.own_at"
+			default:
 				return time.Time{}
 			}
-			n, err := strconv.ParseInt(stashShared()[at.key("codex.desk_at")], 10, 64)
+			n, err := strconv.ParseInt(stashShared()[at.key(key)], 10, 64)
 			if err != nil || n <= 0 {
 				return time.Time{}
 			}
 			return time.Unix(0, n)
 		},
 		DeskList: func() string {
-			if !deskCatalog(get("model_catalog_json")) {
+			file := deskPath
+			switch c := get("model_catalog_json"); {
+			case deskCatalog(c):
+			case asProvider() && ownCatalog(c):
+				file = catalogPath
+			default:
 				return ""
 			}
-			b, err := edit.Read(deskPath)
+			b, err := edit.Read(file)
 			if err != nil {
 				return ""
 			}
@@ -2266,7 +2298,7 @@ func codexIn(at place) *Agent {
 			// key goes, at the next start, with no reconnect.
 			if ownCatalog(get("model_catalog_json")) && listGone() {
 				if asProvider() {
-					if err := writeOwnList(catalogPath, ownList()); err != nil {
+					if err := writeOwn(ownList()); err != nil {
 						return err
 					}
 				} else if err := unnameGoneList(); err != nil {
@@ -2407,7 +2439,7 @@ func codexIn(at place) *Agent {
 				}
 				b := ownList()
 				if cur, _ := edit.Read(catalogPath); string(cur) != string(b) {
-					if err := writeOwnList(catalogPath, b); err != nil {
+					if err := writeOwn(b); err != nil {
 						return err
 					}
 				}
@@ -2623,7 +2655,7 @@ func codexIn(at place) *Agent {
 							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
+							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context)})
 					}
 					return append(out, groups...)
 				},
@@ -2651,7 +2683,7 @@ func codexIn(at place) *Agent {
 							note = e.Provider.AccountShown(a.User) + " · via magpie"
 						}
 						out = append(out, Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context})
+							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context)})
 					}
 					return append(out, groups...)
 				},
@@ -2763,6 +2795,7 @@ func codexIn(at place) *Agent {
 	// yet is managed there (switching then left config.toml's wiring behind,
 	// and Codex on its own list; kakzyanaba on X)
 	a.Fields = append(a.Fields, codexScopeField(at, func() *Agent { return a }, func() bool { return a.Wired() || a.Routed() || a.FailingOver() }))
+	a.Fields = append(a.Fields, codexNameField(at, path, "model_providers."+magpieID))
 	// the footer's quota (codex_statusline.go), taken out with magpie
 	statusField := codexStatusField(at, path, onHere)
 	a.Fields = append(a.Fields, statusField)

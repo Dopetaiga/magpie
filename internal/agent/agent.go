@@ -53,6 +53,11 @@ type Option struct {
 	// Context is the tokens the model takes, when known; the picker marks
 	// the large ones
 	Context int `json:"context,omitempty"`
+	// Whole is the window prompt and reply share, when models.dev gives one
+	// larger than Context, its input limit (catalog.WholeOf): GPT-5.4 and
+	// later hold 1,050,000, of which a prompt 922,000. The picker marks the
+	// model by it, as its vendor names it (plugins#2380)
+	Whole int `json:"whole,omitempty"`
 	// Takes, on an effort field's default (Value ""), is the level the
 	// agent takes for the model with none set (Codex: the catalog entry's
 	// default_reasoning_level), shown beside "default"
@@ -908,6 +913,10 @@ func (a *Agent) Values() map[string]string {
 // (provider.ShownName): by its provider/model id with Model IDs as names
 // on, as the agents' lists name it (#8645).
 func (a *Agent) Picks(f Field, cur map[string]string) []Option {
+	// a field typed in (Codex's account name) offers none
+	if f.Options == nil {
+		return nil
+	}
 	opts := shownLabels(f.Options(cur))
 	if !provider.OwnModelsLeftOut(a.ListsFor()) || !slices.ContainsFunc(opts, func(o Option) bool { return o.Ref != "" }) {
 		return opts
@@ -950,6 +959,9 @@ func Own(o Option) bool { return o.Ref == "" && o.Value != "" && !o.Served }
 // catalog offers models of the agent's own too, which Picks can leave out.
 func (a *Agent) OwnModels(cur map[string]string) bool {
 	for _, f := range a.Fields {
+		if f.Options == nil {
+			continue
+		}
 		opts := f.Options(cur)
 		if slices.ContainsFunc(opts, func(o Option) bool { return o.Ref != "" }) && slices.ContainsFunc(opts, Own) {
 			return true

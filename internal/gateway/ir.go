@@ -123,6 +123,13 @@ type Part struct {
 const (
 	sealAnthropic = "anthropic"
 	sealResponses = "responses"
+	// sealDeferred is Claude Code's deferred-tool markup as it sent it,
+	// for a request rebuilt for a Messages upstream (Request.asSent): a
+	// message's tool_addition, tool_removal or tool_reference block (a
+	// ServerBlock), and a tool_result's content that names the tools
+	// ToolSearch loaded (a ToolResult's Sealed). Every other API is told
+	// of them as before, in Text (#9906).
+	sealDeferred = "deferred"
 )
 
 // sealedBy reports whether p is reasoning api sealed.
@@ -196,6 +203,9 @@ type Tool struct {
 	// tools that ToolSearch loads, offered from where they were loaded
 	// (Part.Loads), not from the start (#2660)
 	Deferred bool
+	// cache is the TTL of the client's own cache mark on the tool, which
+	// a request rebuilt as sent keeps (Request.asSent)
+	cache string
 }
 
 // Request is a call to a model, whichever API it arrived in.
@@ -293,14 +303,19 @@ type Request struct {
 	// video (videoInput): a video of an earlier turn is told of in words
 	// (attachmentText) where it would go as a video block (video_input.go)
 	videoOff bool
-	// audioOn is set on a request built for a plugin's model known to
-	// take audio (takesAudio): a sound given inline goes to it as an audio
-	// block on Messages. Anthropic's own API has none, and a vendor or
-	// relay speaking Messages may turn one away, so to any other it is
-	// told of in words. On Responses it is set for a Codex account's model
-	// that takes audio, which is sent the sound as Codex sends one
-	// (codex_audio.go).
+	// audioOn is set on a request built for a model known to take audio
+	// (takesAudio) on an API that carries a sound (hearsOn): a sound the
+	// user gave inline goes to it as itself. On Messages that is a
+	// plugin's model only, as an audio block: Anthropic's own API has
+	// none, and a vendor or relay speaking Messages may turn one away. On
+	// Responses it is an input_audio with a data: URL in audio_url, as
+	// OpenAI's API and a Codex account read one (codex_audio.go); on Chat
+	// Completions an input_audio in the shape chatAudio names. To any
+	// other model it is told of in words (attachmentText).
 	audioOn bool
+	// chatAudio is how a Chat Completions upstream reads input_audio
+	// (chatAudioOf), set with audioOn on Chat.
+	chatAudio chatAudioShape
 	// serverBlocks is set on a request built for DeepSeek's own Anthropic
 	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
 	// tools wrote in an earlier round (ServerBlock) go back to it as they
@@ -308,6 +323,28 @@ type Request struct {
 	// blocks of a tool it didn't run, so to any other they are left out, as
 	// they were before #9689.
 	serverBlocks bool
+	// asSent is set on a Messages request read to be built for a Messages
+	// upstream (parseTranslated): what Claude Code sent that the IR has no
+	// words for goes as it sent it, so its prompt cache reads the turn
+	// before (#9906). Its deferred tools keep defer_loading, and the
+	// DeferredToolPlaceholder goes where it was (placeholder,
+	// placeholderAt); its tool_addition, tool_removal and tool_reference
+	// blocks, and the tool_reference blocks of ToolSearch's results, go as
+	// they came (sealDeferred); a message of role system stays one; the
+	// system goes in its blocks, each mark where it was (systemAsSent),
+	// while what magpie made of it is still what it read (systemSaid); and
+	// magpie's advisor tool, when it runs the advisor, goes where Claude
+	// Code's was (advisorAt, advisorDeferred). Without them a tool that
+	// ToolSearch loaded was offered from the start, and the whole prompt
+	// written to the cache again at every load. Only the Messages builder
+	// reads them: any other API gets the request as before.
+	asSent          bool
+	systemAsSent    json.RawMessage
+	systemSaid      string
+	placeholder     json.RawMessage
+	placeholderAt   int
+	advisorAt       int
+	advisorDeferred bool
 	// signer, on a request built for chat completions, is the provider
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
@@ -648,6 +685,10 @@ type Usage struct {
 	// began (after): its prompt counts are the reply's from now on, a
 	// zero too, as what the earlier one counted is the reply's Deferred
 	restart bool
+	// reasoningContext: the reasoning.context a Responses reply's response
+	// named, "-" for a reasoning object naming none; "" for no reasoning
+	// object at all (reasoning_included.go)
+	reasoningContext string
 
 	Reasoning int `json:"reasoning"`
 	// Served: the model the vendor's reply says answered, when it named
@@ -824,6 +865,9 @@ func (u *Usage) add(v Usage) {
 	u.searches = max(u.searches, v.searches)
 	if v.Reasoning > 0 {
 		u.Reasoning = v.Reasoning
+	}
+	if v.reasoningContext != "" {
+		u.reasoningContext = v.reasoningContext
 	}
 	if v.Served != "" {
 		u.Served = v.Served
@@ -1075,6 +1119,20 @@ func saidAnything(parts []Part) bool {
 	return false
 }
 
+// saidSomething is saidAnything with text that says nothing (blankText)
+// left out: a reply of a lone space that then failed in its stream
+// (aixjjxjfjffj on X) is the failure, told as one and asked again, as a
+// streamed one is (eventBlank), not a finished answer of a space.
+func saidSomething(parts []Part) bool {
+	for _, p := range parts {
+		if p.Kind == Thinking || p.Kind == Text && strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // argsOf is a tool call's arguments as a JSON object, never empty.
 func argsOf(p Part) json.RawMessage {
 	if len(p.Args) == 0 || strings.TrimSpace(string(p.Args)) == "" {
@@ -1219,6 +1277,7 @@ func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
 			Data   string `json:"data"`
 			Format string `json:"format"`
 		} `json:"input_audio"`
+		AudioURL string `json:"audio_url"` // Codex's
 	}
 	if len(raw) == 0 || raw[0] != '[' || decodeJSON(raw, &blocks) != nil {
 		return text, nil, nil
@@ -1252,8 +1311,8 @@ func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
 			// a tool's recording, as a Chat user's input_audio is read
 			// (chatParts): left out before, so Gemini answered without
 			// it (Parlevent_ on X)
-			if b.InputAudio.Data != "" {
-				audio = append(audio, Part{Kind: File, MediaType: audioType(b.InputAudio.Format), Data: b.InputAudio.Data})
+			if a, ok := audioPart(b.AudioURL, b.InputAudio.Data, b.InputAudio.Format); ok {
+				audio = append(audio, a)
 			}
 		}
 	}
@@ -1275,6 +1334,8 @@ func effortOf(s string) string {
 		return strings.ToLower(s)
 	case "ultra": // Codex's max, with its own agents to hand work to
 		return "max"
+	case "persistent": // Codex's, for a day's work on one task (fitEffort)
+		return "persistent"
 	}
 	// a vendor's own word for a level (Trae's light, extra_high), which
 	// an agent sends for a model listing it; fitted back to the model's
@@ -1311,12 +1372,35 @@ func ByStrength(efforts []string) []string {
 // Codex's ultra is no API's level, whatever a list says (ChatGPT's lists
 // it for Codex's picker; magpie offers it on Copilot's gpt-6.1-sol, #656):
 // it is sent as max, or the nearest the model has below it.
+//
+// Codex's persistent (GPT-6.3 Astra's, provider.OffersPersistent) stays
+// where the model lists it, and is sent as max, as ultra is, to one that
+// doesn't or whose levels aren't known: the strongest it has, not the
+// model's default.
 func fitEffort(want string, levels []string) string {
+	if want == "persistent" {
+		if slices.Contains(levels, want) {
+			return want
+		}
+		want = "max"
+	}
 	if want == "ultra" {
 		want = "max"
 		levels = slices.DeleteFunc(slices.Clone(levels), func(l string) bool { return l == "ultra" })
 	}
 	return catalog.NearestEffort(want, levels)
+}
+
+// responsesEffort is the level a Responses request's reasoning.effort
+// asks: "disabled" is the Responses API's word for Codex's persistent,
+// which Codex sends for it (codex-rs openai_models/reasoning_effort.rs),
+// and nothing else in that API. A Chat or Anthropic "disabled" stays no
+// level, as before.
+func responsesEffort(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), "disabled") {
+		return "persistent"
+	}
+	return effortOf(s)
 }
 
 // budgetOf is the Anthropic thinking budget for an effort level.
@@ -1328,7 +1412,7 @@ func budgetOf(effort string) int {
 		return 10000
 	case "high":
 		return 24000
-	case "xhigh", "max":
+	case "xhigh", "max", "persistent":
 		return 32000
 	}
 	return 10000
