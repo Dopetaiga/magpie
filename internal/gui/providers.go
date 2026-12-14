@@ -583,6 +583,9 @@ type providerJSON struct {
 	// (0: no bound)
 	QueueLimit int `json:"queueLimit,omitempty"`
 	QueueWait  int `json:"queueWait,omitempty"`
+	// none waits: past the limit a request goes to the next key, account
+	// or member at once, else a 429 (provider.Provider.NoQueue)
+	NoQueue bool `json:"noQueue,omitempty"`
 	// the seconds its streamed replies may take to begin before the next
 	// key, account or member is asked, 0 for none of its own
 	// (provider.Provider.FirstToken)
@@ -596,6 +599,9 @@ type providerJSON struct {
 	// MaxImages is how many images one request to it may carry, by the
 	// user's word: by model id, "*" for all (provider.Provider.MaxImages)
 	MaxImages map[string]int `json:"maxImages,omitempty"`
+	// ImageSide is the long edge, in pixels, its requests' images are
+	// fitted to, 0 for as they came (provider.Provider.ImageSide)
+	ImageSide int `json:"imageSide,omitempty"`
 	// RateWindows are the time-of-day windows it bills at its own rate
 	// (#2463), as the editor opens on them
 	RateWindows []provider.RateWindow `json:"rateWindows,omitempty"`
@@ -1292,7 +1298,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
-		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages,
+		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, NoQueue: p.NoQueue, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages, ImageSide: p.ImageSide,
 		Outputs: provider.OutputsOf(p.ID), Compacts: provider.CompactsOf(p.ID),
 	}
 	if p.Account != nil && p.Account.Agent == p.ID {
@@ -1583,7 +1589,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 			images = said
 		}
 		window := p.WindowIn(m, set)
-		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: provider.EffortsOf(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), ListedOutput: provider.OutputWithin(provider.ListedWindow(m), p.ReplyLimitIn(m, settings.Settings{})), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
+		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: p.ListedEfforts(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), ListedOutput: provider.OutputWithin(provider.ListedWindow(m), p.ReplyLimitIn(m, settings.Settings{})), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
 		j.Maker, j.Released = modelMaker(m.ID, m.Name), cmp.Or(m.Released, catalog.ReleasedOf(m.ID))
 		if levels := held.ModelEffortOverrides[ref]; len(levels) > 0 {
 			j.ListedEfforts, j.Efforts, j.Override = j.Efforts, slices.Clone(levels), true
@@ -2176,6 +2182,11 @@ const sponsorMail = "mailto:yetoneful@gmail.com?subject=Sponsoring%20magpie"
 // (agent.OpenAppLink); tests stand in for the system's answer.
 var appLink = agent.OpenAppLink
 
+// fetchClaudeCode starts magpie's download of Claude Code for a Claude
+// account added without a sign-in (provider.FetchClaudeCode); a var so
+// tests download nothing.
+var fetchClaudeCode = provider.FetchClaudeCode
+
 func providerRoutes(mux *http.ServeMux, w Windows) {
 	importAppsRoutes(mux)
 	pluginRoutes(mux, w)
@@ -2461,6 +2472,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// leaves either out keeps it
 			LimitRestCap    *int  `json:"limitRestCap"`
 			RetryInPlaceOff *bool `json:"retryInPlaceOff"`
+			// ImageSide is the long edge its requests' images are fitted
+			// to, 0 for as they came; a save that leaves it out keeps it
+			ImageSide *int `json:"imageSide"`
 			// NoBalanceProbe turns off the look for a relay's balance query;
 			// a save that leaves it out keeps it
 			NoBalanceProbe *bool `json:"noBalanceProbe"`
@@ -2501,6 +2515,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// null for no bound; a save that leaves them out keeps them
 			QueueLimit json.RawMessage `json:"queueLimit"`
 			QueueWait  json.RawMessage `json:"queueWait"`
+			// NoQueue is whether none waits (provider.Provider.NoQueue);
+			// a save that leaves it out keeps it
+			NoQueue *bool `json:"noQueue"`
 			// FirstToken is how many seconds its streamed replies may
 			// take to begin (provider.Provider.FirstToken): a number, 0
 			// or null for none of its own; a save that leaves it out
@@ -3096,6 +3113,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if req.LimitRestCap != nil {
 					in.LimitRestCap = *req.LimitRestCap
 				}
+				if req.ImageSide != nil {
+					in.ImageSide = *req.ImageSide
+				}
 				if req.RetryInPlaceOff != nil {
 					in.RetryInPlaceOff = *req.RetryInPlaceOff
 				}
@@ -3119,6 +3139,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				if req.StreamOff != nil {
 					in.StreamOff = *req.StreamOff
+				}
+				if req.NoQueue != nil {
+					in.NoQueue = *req.NoQueue
 				}
 				add := provider.Add
 				if req.CopyOf != "" {
@@ -3172,6 +3195,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.LimitRestCap = *req.LimitRestCap
 				} else if old != nil {
 					in.LimitRestCap = old.LimitRestCap
+				}
+				if req.ImageSide != nil {
+					in.ImageSide = *req.ImageSide
+				} else if old != nil {
+					in.ImageSide = old.ImageSide
 				}
 				if req.RetryInPlaceOff != nil {
 					in.RetryInPlaceOff = *req.RetryInPlaceOff
@@ -3230,6 +3258,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				if keepQW && old != nil {
 					in.QueueWait = old.QueueWait
+				}
+				if req.NoQueue != nil {
+					in.NoQueue = *req.NoQueue
+				} else if old != nil {
+					in.NoQueue = old.NoQueue
 				}
 				if keepFT && old != nil {
 					in.FirstToken = old.FirstToken
@@ -4596,6 +4629,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
+		// the account's requests run through Claude Code, which no
+		// sign-in downloaded for it (Alex on Discord, in Docker)
+		fetchClaudeCode()
 		writeJSON(rw, map[string]string{"user": user})
 	})
 	// Accounts brought in from another tool's export (Antigravity's, from
@@ -4661,6 +4697,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				more = []provider.ImportedAccount{{Status: "failed", Error: err.Error()}}
 			}
 			res = append(res, more...)
+		}
+		if in.Agent == "claude" && slices.ContainsFunc(res, func(a provider.ImportedAccount) bool {
+			return a.Status == "added" || a.Status == "updated" || a.Status == "exists"
+		}) {
+			// as for a setup-token: no sign-in downloaded Claude Code
+			// for an account imported
+			fetchClaudeCode()
 		}
 		agent.SyncCatalogSoon()
 		writeJSON(rw, struct {

@@ -1191,8 +1191,60 @@ function holdsUnknownLine(why) {
 // says them (here and ownline.js), and this file is loaded beside app.js in
 // every window, so they live with it, out of the core's budget.
 function ownWhy() {
-  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
+  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search, an image description, or the Plugins page's and the Library's listings translated. They count against the key or account like any other request.");
 }
+// ownAsk: what one of magpie's own requests was for, and the setting that
+// picks its model or turns it off, null for an agent's. freefcw on X saw a
+// request under Magpie's own requests translating the listings and asked
+// what it was and where to turn it off: Settings › Models › Advanced ›
+// Translation, which nothing on it named. r is a route or a ledger row:
+// its kind is the one callKind tagged it with (the magpie-*/1
+// User-Agents), and Magpie Memory's requests are agent "memory"'s.
+// [Settings' tab, its row, the words after Settings › Models]
+const OWN_ASKS = {
+  translate: ["models", "#translateRow", "Advanced", "Translation"],
+  group_draft: ["models", "#groupDraftRow", "Advanced", "Group drafting"],
+  vision: ["models", "#visionRow", "Image recognition"],
+  web_search: ["models", "#searcherRow", "Web search"],
+  web_fetch: ["models", "#searchReaderRow", "Web search", "Advanced", "Read pages with"],
+};
+function ownAsk(r) {
+  // a page whose feature is switched off has no link
+  const page = (v, name, then) => {
+    const nav = $(`#nav button[data-view="${v}"]`);
+    return nav && !featureHides(nav) ? { name, where: [nav.textContent.trim()], go: async () => { jumpFrom(v); if (await show(v) !== false) then?.(); } } : { name, where: [] };
+  };
+  // Magpie Memory's own: its name stands for the agent's id
+  if (r?.agent === "memory") return { ...page("library", t("Memory"), () => magpie.call("library", "memory")), agent: true };
+  if (!r?.kind || !/^magpie($|-)/.test(r.agent || "")) return null;
+  const name = Object.hasOwn(REQUEST_KINDS, r.kind) ? t(REQUEST_KINDS[r.kind].name) : r.kind;
+  // a group's classifier and review are set in its editor
+  if (r.kind === "routing" || r.kind === "group_review") return page("groups", name);
+  const a = OWN_ASKS[r.kind];
+  return a ? { name, where: [t("Settings"), t("Models"), ...a.slice(2).map((w) => t(w))], go: (e) => openSettingsAt(e, a[0], a[1]) } : { name, where: [] };
+}
+// ownAskLink: the link to that setting, or null
+function ownAskLink(own, cls) {
+  if (!own?.where.length) return null;
+  const b = el("button", "link " + (cls || ""), own.where.join(" › "));
+  b.type = "button";
+  b.title = t("Where its model is picked or it is turned off");
+  b.onclick = (e) => { e.stopPropagation(); own.go(e); };
+  return b;
+}
+// ownFoot: the context window's foot for one of magpie's own requests, null
+// for an agent's: its feature's name put into the crumbs cr (for Magpie
+// Memory's, in place of the agent), and the link to its setting
+function ownFoot(r, cr) {
+  const own = ownAsk(r);
+  if (!own) return null;
+  if (own.agent) cr[0] = own.name;
+  else if (!cr.includes(own.name)) cr.splice(1, 0, own.name);
+  return { link: ownAskLink(own, "ctx-own") };
+}
+window.ownAsk = ownAsk;
+window.ownAskLink = ownAskLink;
+window.ownFoot = ownFoot;
 function ownBadge() {
   const b = el("span", "own-badge", t("magpie's own"));
   b.title = ownWhy();
@@ -2356,7 +2408,9 @@ function loadOffCards() {
 // offSay: an off account's check-in, never saying the daily check-in
 // will ask again, which it doesn't for a switched-off provider
 function offSay(q) {
-  if (!checkinDue({ ...q, checkinOff: false })) return checkinRow(q, false, offCards);
+  // an action_required says what the user is to do, though a press may
+  // ask again (#9960)
+  if (!checkinDue({ ...q, checkinOff: false }) || q.checkin?.day === wbToday() && q.checkin.outcome === "action_required") return checkinRow(q, false, offCards);
   const r = q.checkin, bad = r?.day === wbToday() && r.outcome === "failed";
   const row = el("div", "wb-checkin"), say = el("span", "ci-say");
   say.append(el("i", "ci-dot" + (bad ? " bad" : "")), el("span", "", t(bad ? "Check-in failed" : "Not checked in yet today") + (bad && r.msg ? " · " + r.msg : "")));
@@ -2423,7 +2477,8 @@ function checkinPressSaid(rs) {
     const o = r.outcome, k = r.again || o === "inactive" || o === "ineligible" ? "Not available yet: {n}"
       : o === "claimed" && r.asked ? "Claimed: {n}"
       : o === "claimed" || o === "done" ? "Already checked in today: {n}"
-      : o === "captcha" || o === "own-app" ? "Check in in its own app: {n}" : "Check-in failed for {n} account(s)";
+      : o === "captcha" || o === "own-app" ? "Check in in its own app: {n}"
+      : o === "action_required" ? "Needs your action: {n}" : "Check-in failed for {n} account(s)";
     n[k] = (n[k] || 0) + 1;
     if (r.asked && o === "claimed") cr += r.credit || 0;
   }
@@ -2436,14 +2491,20 @@ function checkinPressSaid(rs) {
 // said once all have answered
 async function checkinAll() {
   if (ciAllAt) return;
-  const seen = new Set(), due = [];
+  const seen = new Set(), due = [], s = state.settings || {};
+  // a vendor or an account the user left out of Check in all (#9907,
+  // wxkwxk666 on X: 参与一键签到; ciAllFill in checkinnow.js), which its
+  // own Check in now still checks in
+  const out = (q) => (s.checkinAllOffBy || []).includes(q.checkinBy || "workbuddy") || (s.checkinAllOff || []).includes(q.checkinKey);
+  let skipped = 0;
   for (const q of [...(quotas || []), ...offCards]) {
     const k = (q.checkinBy || "") + "\0" + q.checkinKey;
     if (q.from || !q.checkinKey || seen.has(k) || !checkinDue({ ...q, checkinOff: false })) continue;
     seen.add(k);
-    due.push(q);
+    if (out(q)) skipped++;
+    else due.push(q);
   }
-  if (!due.length) return status(t("Every account is checked in today"), "ok");
+  if (!due.length) return status(t(skipped ? "Every account left in Check in all is checked in today" : "Every account is checked in today"), "ok");
   const rs = [];
   let n = 0;
   const step = () => { ciAllAt = t("Checking in {i}/{n}…", { i: rs.length, n: due.length }); renderCheckinAll(); };
@@ -3059,7 +3120,7 @@ function ledDetail(r) {
   }
   if (r.priced) add("Cost", fmtCost({ cost: r.cost, unpriced: 0 }, r.provider));
   if (r.credits != null) add("Credits", ledCredits({ credits: r.credits, credited: 1 }).textContent);
-  if (ledRowSpeed(r)) add("Speed", t("{n} tok/s", { n: ledNum(Math.round(ledRowSpeed(r))) }));
+  if (ledRowSpeed(r)) add("Speed", [t("{n} tok/s", { n: ledNum(Math.round(ledRowSpeed(r))) }), ledWholeSpeed(r)].filter(Boolean).join(" · "));
   else if (ledFloorSpeed(r)) add("Speed", "≥" + t("{n} tok/s", { n: ledNum(Math.round(ledFloorSpeed(r))) }));
   // none, and why in words, for a reader who can't hover the dash (ohblue
   // on X: "why do some show no speed?")
@@ -3093,6 +3154,9 @@ function ledDetail(r) {
   // the agent named it: a subagent's, a title, an approval check… — a
   // model the conversation never picked reads as what it is (#714)
   if (r.kind) add("Called for", window.kindName ? window.kindName(r.kind) : r.kind);
+  // one magpie made by itself names the setting that picks its model or
+  // turns it off, a click away (freefcw on X)
+  add("Set in", ownAskLink(ownAsk(r), "led-own"));
   if (r.ttft_ms) add("First token", ledTook(r.ttft_ms));
   // of it, what came before the request went to the vendor, and the
   // vendor's wait from then to its first token. Before it, magpie's own
@@ -4248,7 +4312,7 @@ new ResizeObserver(() => {
     // hundred rows restyles them twice and lays them out)
     if (!wrap.clientWidth) return;
     wrap.style.setProperty("--ledw", wrap.clientWidth + "px");
-    if (wrap.clientWidth !== ledFitW) { ledFitW = wrap.clientWidth; ledFit(); }
+    if (wrap.clientWidth !== ledFitW) { ledFitW = wrap.clientWidth; ledFit(true); }
     ledHScroll();
   });
 }).observe($("#ledWrap"));
@@ -4334,6 +4398,10 @@ const LED_CODEX_WINDOW_MS = 1000, LED_CODEX_BODY = 100;
 const ledCodexTurn = (r) => r.source === "log" && r.agent === "codex" && r.ttft_ms > 0;
 // how fast a reply wrote, in tokens a second: 0 when it can't tell
 const ledRowSpeed = (r) => { const d = ledDecode(r); return d ? d.n / (d.w / 1000) : 0; };
+// its output over the whole request, the wait for the first token counted
+// too, beside a speed that leaves it out (renguangqian on Discord); said
+// where the speed is, in its tooltip and the row's details
+const ledWholeSpeed = (r) => ledRowSpeed(r) && r.out > 0 && r.ms > 0 ? t("{n} tok/s counting the wait for the first token", { n: ledNum(Math.round(r.out / (r.ms / 1000))) }) : "";
 // the least a reply read from a session file wrote at, in tokens a second:
 // the file has no first token, only when the line that asked for it and its
 // last line were written (Claude Code's are each block's end), so its tokens
@@ -4401,15 +4469,30 @@ const ledNoSpeed_ = (r) => {
 const ledFloorSpeed = (r) => { const f = ledFloor_(r); return f ? f.n / (f.w / 1000) : 0; };
 
 // the table as wide as the window, when leaving out what the row's details
-// say anyway makes it so: else it scrolls sideways (#799)
-function ledFit() {
+// say anyway makes it so: else it scrolls sideways (#799). The width decides
+// it: fresh, a new width fits it from the start; else (the newest page read
+// again, a filter, a row grown) it leaves out no less than it did at this
+// width, so a refresh only ever takes a step further and never puts the
+// cache columns back under the reader (supermc5657 on Discord: In and the
+// cache apart, a refresh later together)
+let ledFitLevel = 0, ledFitAt = 0;
+const LED_FIT_STEPS = ["tight", "tighter", "tight2"];
+function ledFit(fresh) {
   const wrap = $("#ledWrap"), table = wrap.querySelector("table.led");
   let hint = $("#ledTight");
   if (!table) { if (hint) hint.hidden = true; return; }
-  table.classList.remove("tight", "tight2", "tighter");
   const over = () => wrap.scrollWidth > wrap.clientWidth + 1;
-  const tight = over();
-  table.classList.toggle("tight", tight);
+  // In says the whole prompt where the cache columns are left out, and its
+  // header says so too, so one word never means two numbers (supermc5657)
+  const inHead = table.tHead.querySelector("th.in-all");
+  const step = (n) => {
+    LED_FIT_STEPS.forEach((c, i) => table.classList.toggle(c, i < n));
+    if (inHead) inHead.textContent = t(n ? "In + cache" : "In");
+  };
+  const w = wrap.clientWidth;
+  // out of sight it has no width to fit by: it keeps what it had
+  let n = !w || (!fresh && w === ledFitAt) ? ledFitLevel : 0;
+  step(n);
   // still too wide (#860: a Windows window at 175%, its wider fonts): the
   // price reference line goes too, in the cost's tooltip and the details
   // as well, names are cut shorter, whole in their tooltips, and headers
@@ -4417,8 +4500,12 @@ function ledFit() {
   // go (#2522), its value under the duration: a column is the larger loss,
   // and two Windows windows a little apart in width showed it on one and
   // not the other (unscientific9 on Discord)
-  if (tight && over()) table.classList.add("tighter");
-  if (tight && over()) table.classList.add("tight2");
+  if (w) {
+    while (n < LED_FIT_STEPS.length && over()) step(++n);
+    ledFitLevel = n;
+    ledFitAt = w;
+  }
+  const tight = n > 0;
   if (!hint) {
     hint = el("span", "led-tight");
     hint.id = "ledTight";
@@ -4693,7 +4780,8 @@ function renderLedger() {
   const optCls = (opt) => opt === 2 ? " lc-opt2" : opt ? " lc-opt" : "";
   const uncachedIn = !!state.settings?.inUncached;
   for (const [name, cls, opt, tip] of LED_COLS) {
-    const th = el("th", (cls || "") + optCls(opt), t(name));
+    // In as the whole prompt is In + cache (ledFit); as the vendor's in, In
+    const th = el("th", (cls || "") + optCls(opt) + (name === "In" && !uncachedIn ? " in-all" : ""), t(name));
     if (tip) th.title = t(uncachedIn && name === "In" ? "Input not read from or written to the cache" : tip);
     head.append(th);
   }
@@ -4885,7 +4973,7 @@ function renderLedger() {
     const ttft = r.ttft_ms > 0 ? " · " + t("TTFT {ms}", { ms: ledTook(r.ttft_ms) }) : "";
     td(v ? t("{n} tok/s", { n: ledNum(Math.round(v)) }) : floor ? "≥" + t("{n} tok/s", { n: ledNum(Math.round(floor)) }) : "—", "n speed" + (v || floor ? "" : " faint"),
       v ? (ledDecode(r).answer ? t("{n} answer tokens in {ms} after the first text, the {r} reasoning tokens before it left out", { n: ledNum(ledDecode(r).n), ms: ledTook(ledDecode(r).w), r: ledNum(r.reasoning) })
-        : t("{n} output tokens in {ms} after the first", { n: ledNum(ledDecode(r).n), ms: ledTook(ledDecode(r).w) })) + ttft
+        : t("{n} output tokens in {ms} after the first", { n: ledNum(ledDecode(r).n), ms: ledTook(ledDecode(r).w) })) + ttft + (ledWholeSpeed(r) && " · " + ledWholeSpeed(r))
         : floor && f.gateway && f.answer ? t("At least: {n} answer tokens in {ms} after the first token, the {r} reasoning tokens left out. No first text was recorded, so reasoning after the first token is counted too", { n: ledNum(f.n), ms: ledTook(f.w), r: ledNum(r.reasoning) }) + ttft
         : floor && f.gateway ? t("At least: {n} output tokens in {ms}, from the request to its last token, the wait for the first one counted too", { n: ledNum(r.out), ms: ledTook(r.ms) }) + ". " + ledNoSpeed_(r) + ttft
         : floor && f.answer ? t("At least: {n} answer tokens in {ms} after the first token, the {r} reasoning tokens left out. The session file has no first text, so reasoning after the first token is counted too", { n: ledNum(f.n), ms: ledTook(f.w), r: ledNum(r.reasoning) }) + ttft

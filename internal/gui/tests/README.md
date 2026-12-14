@@ -33,6 +33,17 @@ English and Chinese at 980px and 420px on Chromium and WebKit, with
 Playwright's clock; `MAGPIE_ASSETS` selects older assets to see it fail,
 `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
 
+`group-switch-stays.test.cjs` checks that a routing group's switch leaves
+the page where it was (Jiabubu on Discord: the group went to the ones off
+further down and the page followed it). Scrolled to a group among 26, its
+switch clicked off and on again stays at its place under the pointer and
+nothing scrolls. Picking (Select), a group switched off keeps its words,
+greys its logos and says it is off, one with no member ready is dimmed and
+says so, as on their cards, and a narrow list keeps the words by the
+logos. All five languages at 1100px and 420px on Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS` and
+`WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
+
 `routing-quotas-in-sight.test.cjs` checks that Routing's allowances stay
 current while it is in sight (JNDliuliuM on X: they stood as first read
 until a card was refreshed by hand on Providers). A minute after the last
@@ -1167,6 +1178,19 @@ closes them after it (#489). In Chromium and WebKit, English and Chinese:
 node --test --test-concurrency=1 internal/gui/tests/profile-details.test.cjs internal/gui/tests/panel-profiles.test.cjs internal/gui/tests/profile-confirm.test.cjs
 ```
 
+`profile-name-kept.test.cjs` types half a name in "＋ Save current"'s
+field and in a profile's Rename, then puts the page away as a click in
+another app does (the page's focus gone, the field's blur, hidden and
+shown, the state read again) and back: the field is still open with what
+was typed, and Enter saves or renames with it (gpt666666 on X: the tray
+panel put away by a click in the browser lost it). A click in the page
+still closes the field, and a save closes it. In the panel and the
+window, all five languages at 360px and 440px, Chromium and WebKit:
+
+```sh
+node --test internal/gui/tests/profile-name-kept.test.cjs
+```
+
 `panel-routing.test.cjs` opens the tray panel's Routing tab: the gateway's
 latest requests from a faked trace, newest first, each with its agent, the
 model asked for, the provider and account it went to, the model that
@@ -1785,6 +1809,26 @@ every turn starts with a request to it, a group asking a subscription first
 while picking the effort too says two, and one on a key says nothing. No click
 moves the page and nothing is wider than the window; in Chromium and WebKit at
 1100 and 390 wide, in every language.
+
+`own-ask-setting.test.cjs` (freefcw on X) opens each of magpie's own requests
+in the Routing page's context window, and the ledger's details: a translation,
+a group drafted, an image description, a web search, a routing group's
+classifier and Magpie Memory's reading each say what they were for in the
+card's path and link where their model is picked or they are turned off
+(Settings › Models › Advanced › Translation, … › Image recognition, the Routing
+groups page, the Library's Memory tab). The translation's link opens Settings
+on its row with the Advanced fold open. Nothing runs over; in Chromium and
+WebKit at 1100 and 420 wide, in every language. `MAGPIE_ASSETS` points it at
+another assets folder, to see it red on the old code.
+
+`translate-ask.test.cjs` (freefcw on X: "不要擅自发起请求") opens the Plugins
+page and the Library's skills with Translation not answered: one line over the
+listings asks whether to translate them with the model the route names, the
+descriptions stay as written and nothing is saved until an answer; Translate
+saves `translateOK` and the descriptions are translated, Keep as written saves
+Off and nothing is. In English nothing is asked. Nothing runs over; in Chromium
+and WebKit at 1100 and 420 wide, in every language. `MAGPIE_ASSETS` points it
+at another assets folder, to see it red on the old code.
 
 `usage-ledger-chart.test.cjs` opens the Requests tab on what its requests add
 up to: a strip of four totals (tokens, requests, cost, the cache hit rate),

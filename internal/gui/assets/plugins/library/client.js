@@ -121,6 +121,11 @@ magpie.plugin("library", (ctx) => {
     backup: "M3.2 8.3a4.8 4.8 0 1 0 1.4-3.4 M2.8 2.9v2.4h2.4 M8 5.6V8.3l1.9 1.2",
     power: "M8 2.5v5 M4.7 4.6a4.8 4.8 0 1 0 6.6 0",
     x: "M4.5 4.5l7 7 M11.5 4.5l-7 7",
+    // an eye, open and struck through: a section shown again, or hidden
+    eye: "M2.3 8s2.1-3.9 5.7-3.9S13.7 8 13.7 8s-2.1 3.9-5.7 3.9S2.3 8 2.3 8z M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
+    eyeOff: "M2.3 8s2.1-3.9 5.7-3.9S13.7 8 13.7 8s-2.1 3.9-5.7 3.9S2.3 8 2.3 8z M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z M3 13 13 3",
+    // Reconnect: a server connected to anew
+    reconnect: "M12.6 8a4.6 4.6 0 1 1-1.35-3.25 M11.6 2.4v2.6H9",
   };
 
   const tilde = (p) => (lib?.home && p?.startsWith(lib.home) ? "~" + p.slice(lib.home.length) : p || "");
@@ -1461,6 +1466,58 @@ magpie.plugin("library", (ctx) => {
     const shown = all.filter(([id]) => !hide.has(id) || id === askedTab);
     return shown.length ? shown : all.slice(0, 1);
   }
+  // A right-click on a tab hides it, and the same menu on any tab brings
+  // back each one hidden (JiYiice on X: many of the tabs are never used).
+  // It saves the plugin's hide setting, as Plugins › Built-in › Library's
+  // Sections does; one tab always shows. From 1024 points the sidebar
+  // lists the tabs (app.js navSubs): a right-click on its row is its tab's.
+  function tabMenu(e, b = e.target.closest(".opt"), at = b) {
+    if (!b?.dataset.seg) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const again = agentMenu?.anchor === at;
+    closeAgentMenu();
+    closeProtoMenu();
+    if (again) return;
+    const id = b.dataset.seg, all = allTabs(), hide = hiddenTabs();
+    const nameOf = (x) => all.find(([y]) => y === x)?.[1] || x;
+    const shown = shownTabs().filter(([x]) => !hide.has(x));
+    const acts = [];
+    if (!hide.has(id)) {
+      const last = shown.length <= 1;
+      acts.push({ name: t("Hide {tab}", { tab: nameOf(id) }), literal: true, icon: GLYPH.eyeOff, off: last, why: last ? t("One section always shows") : "", run: () => setHidden([...hide, id], t("{name} hidden. Right-click a section to show it again", { name: nameOf(id) })) });
+    }
+    all.filter(([x]) => hide.has(x)).forEach(([x, name], i) => {
+      acts.push({ sep: i === 0 && acts.length > 0, name: t("Show {tab}", { tab: name }), literal: true, icon: GLYPH.eye, run: () => setHidden([...hide].filter((y) => y !== x), "", x) });
+    });
+    if (acts.length) openRowMenu(at, acts, { x: e.clientX, y: e.clientY });
+  }
+  document.addEventListener("contextmenu", (e) => {
+    const s = e.target.closest?.('.nav-sub[data-view="library"] .nav-s');
+    if (!s || typeof navSubItems !== "function") return;
+    // the sidebar's rows in its order (navicons.js navSections), each its tab
+    const items = navSubItems("library"), order = window.navSections?.("library", items, t) || items.map((b, i) => [b, i]);
+    const b = order[[...s.parentElement.querySelectorAll(".nav-s")].indexOf(s)]?.[0];
+    if (b) tabMenu(e, b, s);
+  });
+  async function setHidden(ids, said, open) {
+    try {
+      await saveHidden(ids.join(","));
+      if (said) status(said, "ok");
+      if (open) openTab(open);
+    } catch (err) {
+      status(t(err.message), "err");
+    }
+  }
+  // the hidden tabs saved: the plugin's config comes back through
+  // applyFeatures (magpie.configure, then onConfig draws the page)
+  async function saveHidden(next) {
+    const list = await api("plugins/builtin", { id: "library", config: { hide: next } });
+    if (state.settings) state.settings.builtins = list;
+    applyFeatures(list);
+    return list;
+  }
+
   // the tab open is one the page shows, or the first it does; the pick
   // is kept for when its tab shows again
   function shownTab() {
@@ -1479,6 +1536,7 @@ magpie.plugin("library", (ctx) => {
     const n = (k) => (counts?.[k] ? " · " + counts[k] : "");
     const tabs = segs(shownTabs(n), on, openTab);
     tabs.classList.add("lib-tabs");
+    tabs.oncontextmenu = tabMenu;
     head.append(tabs);
     // the buttons keep together at the end, on a line of their own when the
     // window is too narrow for the tabs and them
@@ -2604,6 +2662,7 @@ magpie.plugin("library", (ctx) => {
   // agent's files at once (ctxmode.go).
   let cmode = null;            // /api/library/ctxmode
   const ctxBusy = new Set(); // agents being switched
+  const ctxUpdating = new Set(); // agents whose context-mode is being updated
   let ctxLoading = false;
   async function loadCtx() {
     if (ctxLoading) return;
@@ -2685,9 +2744,23 @@ magpie.plugin("library", (ctx) => {
           ? tag(t("{saved} tokens kept out", { saved: tokens(Math.round(use.saved / 4)) }), "lib-ctx-use", t("{n} of {agent}'s tool calls went through context-mode, most recently {when}", { n: use.calls.toLocaleString(intlLang()), agent: a.name, when: new Date(use.last).toLocaleString(intlLang()) }))
           : tag(t("Not used yet"), "lib-ctx-use", t("context-mode has no call of {agent}'s yet: restart it after switching it on", { agent: a.name })));
       }
+      // a newer context-mode than the agent's: updated with the agent's
+      // own command (ctxmode_update.go); one whose version magpie can't
+      // read (ZCode's, OpenCode's) always offers it
+      if (a.on && !a.err) {
+        const busy = ctxUpdating.has(a.id);
+        const behind = a.version && cmode.latest && vNewer(cmode.latest, a.version);
+        if (behind && !busy) row.append(tag(t("v{v} is out", { v: cmode.latest }), "lib-new", t("context-mode {v} is the latest release; {agent} has {have}", { v: cmode.latest, agent: a.name, have: a.version })));
+        if (busy || behind || !a.version) {
+          const ub = button(busy ? t("Upgrading…") : t("Upgrade"), "action lib-ctx-update", () => updateCtx(a));
+          ub.title = t("Update context-mode with {agent}'s own command", { agent: a.name });
+          ub.disabled = busy || ctxBusy.has(a.id) || !cmode.nodeOK;
+          row.append(ub);
+        }
+      }
       const sw = toggle(a.on, t("{agent} keeps tool output aside with context-mode", { agent: a.name }), (v) => setCtx(a, v));
       // switching on needs the Node.js context-mode runs on; off never does
-      if (ctxBusy.has(a.id) || a.err || (!a.on && !cmode.nodeOK)) sw.disabled = true;
+      if (ctxBusy.has(a.id) || ctxUpdating.has(a.id) || a.err || (!a.on && !cmode.nodeOK)) sw.disabled = true;
       row.append(sw);
       list.append(row);
     }
@@ -2707,6 +2780,25 @@ magpie.plugin("library", (ctx) => {
       status(e.message, "err", 8000);
     }
     ctxBusy.delete(a.id);
+    render();
+  }
+  // updateCtx updates an agent's context-mode with its own update command.
+  // Codex asks to trust a plugin's hooks again once they change, and runs
+  // none of them until then (context-mode's docs/install/codex.md).
+  async function updateCtx(a) {
+    ctxUpdating.add(a.id);
+    render();
+    const was = a.version;
+    try {
+      cmode = await api("library/ctxmode/update", { agent: a.id });
+      const now = cmode.agents.find((x) => x.id === a.id)?.version;
+      if (was && now && !vNewer(now, was)) status(t("{agent}'s update ran, and context-mode is still v{v}", { agent: a.name, v: now }), "warn", 10000);
+      else if (a.id.split("#")[0] === "codex") status(t("context-mode is updated for {agent} — restart it, then trust its new hooks: “Trust all and continue”, or /hooks", { agent: a.name }), "ok", 12000);
+      else status(t("context-mode is updated for {agent} — restart it to use it", { agent: a.name }), "ok", 6000);
+    } catch (e) {
+      status(e.message, "err", 10000);
+    }
+    ctxUpdating.delete(a.id);
     render();
   }
 
@@ -5255,6 +5347,17 @@ magpie.plugin("library", (ctx) => {
     if (s.name === "magpie-browser" && !s.agents?.length) row.append(browserAsk(row));
     row.onclick = (e) => { if (!(lib.servers.length > 1 && mcpAgents().length && modPick(e, "servers", s.name))) editServer(s); };
     row.title = t("Edit {name}", { name: s.name });
+    // a right-click reconnects it, whatever its status shows
+    row.oncontextmenu = (e) => {
+      if (e.target.closest("input, textarea, .lib-tools")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const again = agentMenu?.anchor === row;
+      closeAgentMenu();
+      closeProtoMenu();
+      if (again) return;
+      openRowMenu(row, [{ name: t("Reconnect server"), literal: true, icon: GLYPH.reconnect, tip: t("Connect to it anew and list its tools again. Agents get the new list without restarting magpie."), run: () => reconnectServer(s.name) }], { x: e.clientX, y: e.clientY });
+    };
     return row;
   }
 
@@ -5460,6 +5563,19 @@ magpie.plugin("library", (ctx) => {
     const s = lib.servers.find((x) => x.name === name), e = health.get(name);
     if (s && (!e || e.h)) checkHealth([s], true, look);
   }
+  // Reconnect: the server connected to anew where magpie holds it (the
+  // router, Codex's sessions), its tools listed again and given to the
+  // agents, then checked as a click checks it. Why its tools couldn't be
+  // listed there is said, beside what the check found.
+  function reconnectServer(name) {
+    const s = lib.servers.find((x) => x.name === name), e = health.get(name);
+    if (!s || (e && !e.h)) return;
+    checkHealth([s], true, false, false, () => api("library/mcp/reconnect", { name }).then((r) => {
+      if (r.error) status(r.error, "err");
+      else if (r.servers?.[name]?.state === "ok") status(t("{name} reconnected", { name }), "ok", 1500);
+      return r;
+    }));
+  }
   function healthEl(name) {
     const b = el("button", "lib-health");
     b.type = "button";
@@ -5514,7 +5630,12 @@ magpie.plugin("library", (ctx) => {
     const foot = el("div", "lib-toolfoot");
     const h = health.get(name).h;
     if (h.tools > list.length) foot.append(el("span", "note", t("{n} more not shown", { n: h.tools - list.length })));
-    foot.append(el("span", "grow"), button(t("Check again"), "", () => recheck(name)));
+    // Reconnect, not only a check: the router's own connection is made
+    // anew and its list given to the agents (zhao_jiaxi_3261 on X: a
+    // server's new tools reached them only on a restart)
+    const again = button(t("Reconnect server"), "", () => reconnectServer(name));
+    again.title = t("Connect to it anew and list its tools again. Agents get the new list without restarting magpie.");
+    foot.append(el("span", "grow"), again);
     parts.push(foot);
     box.replaceChildren(...parts);
   }
@@ -5569,7 +5690,7 @@ magpie.plugin("library", (ctx) => {
   }
   // quiet asks again about servers shown as not working, which keep what
   // they show until the answer comes, and are painted only if it differs
-  async function checkHealth(list, fresh, look, quiet) {
+  async function checkHealth(list, fresh, look, quiet, ask) {
     if (!list.length) return;
     const keys = new Map(list.map((s) => [s.name, healthKey(s)]));
     const was = new Map(), asked = Date.now();
@@ -5579,7 +5700,7 @@ magpie.plugin("library", (ctx) => {
       paintHealth(name);
     }
     let got = {}, failed = null;
-    try { got = (await api("library/mcp/check", { names: [...keys.keys()], fresh: !!fresh, look: !!look })).servers || {}; } catch (e) { failed = e.message; }
+    try { got = (await (ask ? ask() : api("library/mcp/check", { names: [...keys.keys()], fresh: !!fresh, look: !!look }))).servers || {}; } catch (e) { failed = e.message; }
     let signIns = false;
     for (const [name, key] of keys) {
       // a server changed while it was checked has been asked for again
@@ -7939,23 +8060,29 @@ magpie.plugin("library", (ctx) => {
   // the market's orders, site/libshares.js's: the most used this week,
   // the most new users and likes this week, the most liked, the newest
   const MKT_SORTS = [["top", "Most used"], ["hot", "Most popular"], ["liked", "Most liked"], ["new", "Newest"]];
+  // a skill's installs, a repository's its skills' together
+  const installsOf = (e) => (e.skills ? e.skills.reduce((n, x) => n + (x.installs || 0), 0) : e.installs || 0);
+  // skills.sh's search tells each skill's installs (gandli on X): as it
+  // comes, magpie's own first, then the most installed and what the search
+  // finds, or the most installed first. Kept per browser, as a list's order.
+  const SKILL_MKT_SORTS = [["match", "Suggested"], ["installs", "Most installed"]];
   // mktSort is the market's order, picked from a menu as the Plugins
   // page's Sort is: four don't fit a narrow window side by side
-  function mktSort(now, pick) {
+  function mktSort(now, pick, sorts = MKT_SORTS) {
     const b = el("button", "pm-pop mk-sort");
     b.type = "button";
     b.setAttribute("aria-haspopup", "menu");
     b.setAttribute("aria-expanded", "false");
     const cur = el("b");
     const show = () => {
-      cur.textContent = t((MKT_SORTS.find(([v]) => v === now) || MKT_SORTS[0])[1]);
+      cur.textContent = t((sorts.find(([v]) => v === now) || sorts[0])[1]);
       b.setAttribute("aria-label", t("Sort") + ": " + cur.textContent);
     };
     show();
     b.append(cur, svg(CHEV, 10, 1.8));
     b.onclick = (e) => {
       e.stopPropagation();
-      openProtoMenu(b, MKT_SORTS.map(([v, name]) => ({ v, name, note: "" })), now, (v) => {
+      openProtoMenu(b, sorts.map(([v, name]) => ({ v, name, note: "" })), now, (v) => {
         if (v === now) return;
         now = v;
         show();
@@ -8072,7 +8199,8 @@ magpie.plugin("library", (ctx) => {
       else if (e.key === "Enter") { clearTimeout(timer); m.q = q.value.trim(); askLibMarket(kind, 0); }
     };
     find.append(glyph(GLYPH.search, "lib-mini"), q, el("span", "mk-spin"));
-    box.append(find, el("div", "mk-grid"));
+    const ask = window.translateAskLine?.("libmkt-" + kind);
+    box.append(find, ...(ask ? [ask] : []), el("div", "mk-grid"));
     body.append(box);
     drawLibMarket(kind, box);
     if (!m.list && !m.busy) queueMicrotask(() => askLibMarket(kind, 0));
@@ -8835,7 +8963,7 @@ magpie.plugin("library", (ctx) => {
       drawSkills(box, all);
       body.append(box);
       // under the list, so the skills stay where they were above it
-      if (all.length) body.append(skillMorePart());
+      body.append(skillMorePart());
       if (picking) body.append(pickBar(all));
     }
     if (lib.newSkills?.length) renderNewSkills(body);
@@ -10933,10 +11061,16 @@ magpie.plugin("library", (ctx) => {
   // whether they update by themselves. Open while one isn't its default;
   // once shown, as the user left it, so switching one back doesn't fold it
   // away from under the pointer.
+  // With no agent here (magpie in Docker, a server; new_niu_ma on X) only
+  // updating by themselves is left: the skills it fetches again are the
+  // ones the magpies that use this one take. How, where and an agent's own
+  // by the same name are about agents on this computer.
   function skillMorePart() {
-    const changed = !!(lib.copySkills || lib.sharedSkills || lib.autoUpdateSkills || lib.skillOwnWay && lib.skillOwnWay !== "ask" || skillAgents().some((a) => a.howOwn));
+    const agents = skillAgents().length > 0;
+    const changed = !!(lib.autoUpdateSkills || agents && (lib.copySkills || lib.sharedSkills || lib.skillOwnWay && lib.skillOwnWay !== "ask" || skillAgents().some((a) => a.howOwn)));
     const [more] = advFold({ cls: "lib-skillmore", open: skillMore ?? changed, keep: (o) => { skillMore = o; }, inner: false });
-    more.append(skillHowBar(), skillWhereBar(), ownWayBar(), ...skillAutoPart());
+    if (agents) more.append(skillHowBar(), skillWhereBar(), ownWayBar());
+    more.append(...skillAutoPart());
     return more;
   }
 
@@ -11089,7 +11223,7 @@ magpie.plugin("library", (ctx) => {
     // the first time on, with agents' own skills in the library's way,
     // the user says how they're settled, then it's on (#9872)
     row.append(glyph(GLYPH.down), who, toggle(!!lib.autoUpdateSkills, t("Update by themselves"), (on) =>
-      on && !lib.skillOwnWay && ownInWay().length ? askOwnWay(() => auto(true)) : auto(on)));
+      on && !lib.skillOwnWay && skillAgents().length && ownInWay().length ? askOwnWay(() => auto(true)) : auto(on)));
     list.append(row);
     return [list];
   }
@@ -12994,6 +13128,12 @@ magpie.plugin("library", (ctx) => {
     rh.append(el("span", "label", t("Discover")), el("span", "grow"));
     const note = el("span", "note mk-note");
     rh.append(note);
+    if (kind === "skills") rh.append(mktSort(sortOf("mktSkills", SKILL_MKT_SORTS), (v) => {
+      try { localStorage.setItem("magpie.sort.mktSkills", v); } catch {}
+      m.shown = MARKET_PAGE;
+      drawMarket(kind, box);
+      describeSkills();
+    }, SKILL_MKT_SORTS));
     box.append(rh);
     const find = el("div", "mk-find");
     const inp = el("input");
@@ -13020,6 +13160,9 @@ magpie.plugin("library", (ctx) => {
     };
     find.append(glyph(GLYPH.search, "lib-mini"), inp, el("span", "mk-spin"));
     box.append(find);
+    // the descriptions' translation asked for first, over them (abouts.js)
+    const ask = window.translateAskLine?.("market-" + kind);
+    if (ask) box.append(ask);
     box.append(el("div", "mk-grid"));
     drawMarket(kind, box); // now, so the page keeps its scroll across a render
     if (!m.items && !m.loading) queueMicrotask(() => fetchMarket(kind));
@@ -13079,7 +13222,8 @@ magpie.plugin("library", (ctx) => {
   function entriesOf(kind) {
     const m = market[kind];
     if (kind !== "skills") return m.items;
-    if (m.entriesFor === m.items) return m.entries;
+    const pick = sortOf("mktSkills", SKILL_MKT_SORTS);
+    if (m.entriesFor === m.items && m.entriesBy === pick) return m.entries;
     const by = new Map(), out = [];
     for (const x of m.items) {
       if (x.featured || !x.source) { out.push(x); continue; }
@@ -13089,7 +13233,11 @@ magpie.plugin("library", (ctx) => {
       g.skills.push(x);
     }
     m.entries = out.map((e) => (e.skills?.length === 1 ? e.skills[0] : e));
+    // the most installed first, a repository's card by its skills' installs
+    // together, as its card counts them; the rest keep their order
+    if (pick === "installs") m.entries.sort((a, b) => installsOf(b) - installsOf(a));
     m.entriesFor = m.items;
+    m.entriesBy = pick;
     return m.entries;
   }
 
@@ -13637,7 +13785,7 @@ magpie.plugin("library", (ctx) => {
     const d = el("p", "mk-desc mk-names", names);
     d.title = names;
     const foot = el("div", "mk-foot");
-    const installs = g.skills.reduce((n, x) => n + (x.installs || 0), 0);
+    const installs = installsOf(g);
     if (installs) {
       const n = el("span", "mk-installs");
       n.append(svg(GLYPH.down, 11, 1.5), el("span", "", compact(installs)));
@@ -13669,7 +13817,7 @@ magpie.plugin("library", (ctx) => {
     const who = el("div", "mk-who");
     who.append(el("div", "mk-name big", g.repo));
     const meta = el("div", "mk-meta");
-    const installs = g.skills.reduce((n, x) => n + (x.installs || 0), 0);
+    const installs = installsOf(g);
     if (installs) meta.append(el("span", "mk-badge", t("{n} installs", { n: compact(installs) })));
     who.append(meta);
     head.append(logo(g.icon, g.repo), who, extLink("https://github.com/" + g.repo, "GitHub"));
@@ -14067,9 +14215,7 @@ magpie.plugin("library", (ctx) => {
         const next = [...hide].filter((id) => !all.some(([x]) => x === id))
           .concat(all.map(([id]) => id).filter((id) => !shown.includes(id))).join(",");
         try {
-          const list = await api("plugins/builtin", { id: "library", config: { hide: next } });
-          if (state.settings) state.settings.builtins = list;
-          applyFeatures(list);
+          await saveHidden(next);
           const was = String(f.config?.hide || "");
           f.config = { ...f.config, hide: next };
           hide.clear();
@@ -14156,6 +14302,13 @@ magpie.plugin("library", (ctx) => {
       await loading;
       if (MCP_PERIODS.some(([k]) => k === period)) mcpPeriod = period;
       if (!page.hidden && lib) openMCPCalls();
+    },
+    // the Memory tab, from a request Magpie Memory made (ownAsk, the
+    // Usage page's script): Learn from conversations is set there
+    memory: async () => {
+      askedTab = "memory";
+      if (tab !== "memory") openTab("memory");
+      await loading;
     },
     // a new variable for one agent, from its row's menu on the Agents page
     // (agentEnvActs): the editor over the Environment variables tab, that

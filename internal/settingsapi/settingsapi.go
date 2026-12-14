@@ -37,7 +37,7 @@ var Keys = []string{
 	// usage and alerts
 	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "cardHide", "dayStart", "timeZone", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
 	// network
-	"proxy", "pluginProxy", "updateProxy", "updateSource",
+	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
 	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
 	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB",
@@ -46,7 +46,7 @@ var Keys = []string{
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
 	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter",
-	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "groupDraft",
+	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
 	"groupSink", "groupFirstToken", "groupPatience", "fallback",
@@ -263,6 +263,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["translate"]; !sent {
 		in.Translate = cur.Translate
 	}
+	// nor the yes to translating them with magpie's choice, given where
+	// the listings ask
+	if _, sent := fields["translateOK"]; !sent {
+		in.TranslateOK = cur.TranslateOK
+	}
 	// nor the model routing groups are drafted with, picked in its own
 	// row and in Smart create's preview
 	if _, sent := fields["groupDraft"]; !sent {
@@ -338,6 +343,12 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["quitNoAsk"]; !sent {
 		in.QuitNoAsk = cur.QuitNoAsk
 	}
+	// nor Sync and backup's own proxy (yue_chen_0218 on X), which only its
+	// row sends and a page from before it doesn't know; sent "", it follows
+	// the proxy above again
+	if _, sent := fields["syncProxy"]; !sent {
+		in.SyncProxy = cur.SyncProxy
+	}
 	// nor whether the pages are drawn on the GPU (Linux), set from its
 	// own row
 	if _, sent := fields["gpuRendering"]; !sent {
@@ -400,6 +411,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CheckinAtOf = cur.CheckinAtOf         // set on its own (checkin-at)
 	in.PluginOptions = cur.PluginOptions     // set on its own (plugin-option)
 	in.CheckinOff = cur.CheckinOff           // set on its own (checkin-account)
+	// set on their own (checkin-all)
+	in.CheckinAllOff, in.CheckinAllOffBy = cur.CheckinAllOff, cur.CheckinAllOffBy
 	settings.CarryPerModel(&in, &cur)
 	in.Wallpaper, in.WallpaperShow = cur.Wallpaper, cur.WallpaperShow // set on their own (appearance/wallpaper)
 	in.LAN, in.LANKey = cur.LAN, cur.LANKey
@@ -419,6 +432,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CORSOrigins = cur.CORSOrigins             // set on its own (cors)
 	in.AllowIPs = cur.AllowIPs                   // set on its own (allowips)
 	in.MTLS = cur.MTLS                           // set on its own (mtls)
+	in.Tunnels = cur.Tunnels                     // set on its own (tunnels)
 	in.HTTPS = cur.HTTPS                         // set on its own (https)
 	in.FetchPrivate = cur.FetchPrivate           // in settings.json only
 	in.RouterNote = cur.RouterNote               // set on its own (the Library's servers/hub-note)
@@ -429,6 +443,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ProxyCustom = cur.ProxyCustom             // set by settings.Save from the proxy, never by the page
 	in.PluginProxyCustom = cur.PluginProxyCustom // and plugin downloads' from theirs
 	in.UpdateProxyCustom = cur.UpdateProxyCustom // and updates'
+	in.SyncProxyCustom = cur.SyncProxyCustom     // and sync's
 	in.ProxyNames = cur.ProxyNames
 	in.Proxies = cur.Proxies                           // set on its own (proxies), the password never sent to the page
 	in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own
@@ -529,6 +544,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.DesktopGateway = cur.DesktopGateway     // Desktop's address, set in its row
 	in.CodexServiceTier = cur.CodexServiceTier // codex-service-tier
 	in.CodexClient = cur.CodexClient           // codex-client
+	in.OrcaCodexAsTUI = cur.OrcaCodexAsTUI     // set in Orca's row
 	// and the model DeepSeek Harness compacts on, set in its row
 	in.DshCompactModel = cur.DshCompactModel
 	// and the model Codex compacts on, set in its row

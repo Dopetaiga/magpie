@@ -63,7 +63,13 @@ func TestCodexOneAccountOverloadWait(t *testing.T) {
 			if rec.Code != 529 || rec.Header().Get("Retry-After") == "" || o.asked() != tc.before+1 {
 				t.Fatalf("during wait: status %d, asked %d", rec.Code, o.asked())
 			}
-			overloadOver("gpt-5.5")
+			key := codexOverKey("me@example.com", "gpt-5.5")
+			if _, ok := codexHeld(key, h.until.Add(-time.Nanosecond)); !ok {
+				t.Fatal("hold ended before its deadline")
+			}
+			if _, ok := codexHeld(key, h.until); ok {
+				t.Fatal("still held at the deadline")
+			}
 			code, body = codexPost(t, oneAccountTurn)
 			if _, run, held := overloadHold("gpt-5.5"); held || run.n != 0 || code != 200 || !strings.Contains(body, "hello") || o.asked() != tc.before+2 {
 				t.Fatalf("after wait: status %d, asked %d, held %v, step %d", code, o.asked(), held, run.n)
@@ -177,12 +183,55 @@ func TestOverloadWaitStaysWithFailedEvent(t *testing.T) {
 		{"event: response.failed\n" + data, 371 * time.Second},
 		{"event: response.failed\n\n" + data, 0},
 		{"event: response.completed\n" + data, 0},
+		{"event: response.failed\ndata: " + `{"response":{"error":null},"headers":{"retry-after":371}}`, 0},
+		{"event: response.failed\n" + strings.Replace(data, `{"response":`, `{"usage":"odd","response":`, 1), 371 * time.Second},
 		{"event: response.failed\n" + strings.Replace(data, `{"response":`, `{"type":"response.completed","response":`, 1), 0},
 	} {
 		s := newSniffer(provider.Responses, "text/event-stream")
 		s.write([]byte(sse(tc.event)))
 		if s.failedWait != tc.wait || tc.wait > 0 && s.failedNamed != 529 {
 			t.Errorf("%q: wait %v, status %d", tc.event, s.failedWait, s.failedNamed)
+		}
+	}
+}
+
+// The sniffer lends out the event's bytes only until the next write.
+// The error and the reply's accounting facts must survive that write.
+func TestOverloadWaitSurvivesBufferReuse(t *testing.T) {
+	const data = `"sequence_number":7,"response":{"id":"resp_keep","created_at":41,"model":"gpt-keep","reasoning":{"context":"all_turns"},"error":{"message":"overloaded","code":"server_is_overloaded","headers":{"retry-after-ms":1e999,"retry-after":"371"}}}`
+	for _, typ := range []string{`"type":"response.failed",`, ""} {
+		s := newSniffer(provider.Responses, "text/event-stream")
+		s.write([]byte(sse("event: response.failed\ndata: {" + typ + data + "}")))
+		s.write([]byte(sse(`data: {"pad":"` + strings.Repeat("x", 208) + `"}`)))
+		u := s.usage()
+		if s.failedWait != 371*time.Second || s.failedNamed != 529 || !strings.Contains(s.failed, "overloaded") ||
+			u.ResponseID != "resp_keep" || u.Served != "gpt-keep" || u.reasoningContext != "all_turns" ||
+			s.resp.id != "resp_keep" || s.resp.next != 8 || s.resp.created != 41 {
+			t.Errorf("%q: %s, status %d, wait %v, tail %+v, usage %+v", typ, s.failed, s.failedNamed, s.failedWait, s.resp, u)
+		}
+	}
+	s := newSniffer(provider.Chat, "text/event-stream")
+	s.write([]byte(sse(`data: {"id":"chat_keep","error":null}`)))
+	if s.ended || s.failed != "" || s.u.ResponseID != "chat_keep" {
+		t.Fatalf("null Chat error: ended %v, error %q, id %q", s.ended, s.failed, s.u.ResponseID)
+	}
+}
+
+func TestOverloadWaitDropsOversizedEventName(t *testing.T) {
+	tooLong := make([]byte, sniffEventMost+1)
+	for _, line := range []bool{true, false} {
+		s := newSniffer(provider.Responses, "text/event-stream")
+		s.line([]byte("event: response.failed"))
+		if line {
+			s.buf = tooLong
+			s.write(nil)
+		} else {
+			s.data = tooLong[:sniffEventMost]
+			s.line([]byte("data: more"))
+		}
+		s.write([]byte(sse(`data: {"response":{"error":{"message":"overloaded","headers":{"retry-after":371}}}}`)))
+		if s.failedWait != 0 || s.failedNamed != 0 {
+			t.Errorf("oversized line %v: the next event inherited status %d and wait %v", line, s.failedNamed, s.failedWait)
 		}
 	}
 }

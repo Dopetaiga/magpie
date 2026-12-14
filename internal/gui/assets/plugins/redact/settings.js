@@ -6,6 +6,12 @@
 // shows while anything is masked, after the masked-words rows, and then
 // the providers sent unmasked (unmaskedRow).
 
+// a rule's kind as its placeholders have it (redact.RuleKind)
+function maskRuleKind(k) {
+  const x = String(k || "").trim().toUpperCase().replace(/[ .-]/g, "_").replace(/[^A-Z0-9_]/g, "").replace(/^_+|_+$/g, "");
+  return x || "CUSTOM";
+}
+
 // redactRouteRow: where a request masking would change goes instead
 // (redactRouteTo, jessyoungyu on X): Off masks it as before; a model whose
 // provider the user set to Send requests unmasked (maskRouteModels, on
@@ -543,9 +549,12 @@ function renderMaskActions(s) {
 // has no reader, so such images go as written. Holding a request back
 // for an image left unread is rare, so it sits under Advanced. While
 // nothing is masked it waits, as the model and the rules do. PP-OCR's
-// row (ocrRow) goes beside it where the system has no reader of its own,
-// else under Advanced.
-let imagesMoreOpen = false;
+// row (ocrRow) is under Advanced too, on every system (rigentei on X: it
+// was beside Text in images in Docker and under Advanced on Windows),
+// which opens of itself where nothing reads images yet, so the download
+// that makes Unavailable go is in sight; once opened or closed by hand,
+// it stays so.
+let imagesMoreOpen = null;
 function imageRows(find, s, keep, why) {
   $("#imageReaderRow")?.remove();
   const onOff = (on, fn) => segs([["off", t("Off")], ["on", t("On")]], on ? "on" : "off", (v) => fn(v === "on"));
@@ -565,7 +574,7 @@ function imageRows(find, s, keep, why) {
   let d = $("#findMore");
   if (!d) {
     let inner;
-    [d, inner] = advFold({ open: imagesMoreOpen || !!s.redactImagesStrict, keep: (o) => { imagesMoreOpen = o; }, inner: "list prefs" });
+    [d, inner] = advFold({ open: (imagesMoreOpen ?? !s.imageReader) || !!s.redactImagesStrict, keep: (o) => { imagesMoreOpen = o; }, inner: "list prefs" });
     d.id = "findMore";
     inner.id = "findMoreList";
     find.after(d);
@@ -618,8 +627,7 @@ function ocrRow(s) {
     };
     val.append(b);
     r.append(who, val);
-    if (m.system) $("#findMoreList")?.prepend(r);
-    else $("#redactImagesRow").after(r);
+    $("#findMoreList")?.prepend(r);
     clearTimeout(ocrTimer);
     if (m.downloading) ocrTimer = setTimeout(load, 1000);
   };
