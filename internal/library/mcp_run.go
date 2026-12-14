@@ -187,15 +187,38 @@ func runGiven(given map[string]runSpec, targets ...*Target) {
 	applyRuns(given)
 }
 
+func readRunLibrary() ([]byte, error) {
+	savedMu.RLock()
+	defer savedMu.RUnlock()
+	return os.ReadFile(path())
+}
+
+// decodeRunLibrary checks the parts nativeAside and healPluginRefs
+// walk. A null entry decodes successfully but is not a usable save.
+func decodeRunLibrary(b []byte) *Library {
+	var l Library
+	if json.Unmarshal(edit.TrimBOM(b), &l) != nil || l.MCP == nil ||
+		slices.Contains(l.Plugins, nil) || slices.Contains(l.Skills, nil) ||
+		slices.Contains(l.Hooks, nil) || slices.Contains(l.Subagents, nil) {
+		return nil
+	}
+	for _, s := range l.MCP {
+		if s == nil || s.Name == "" {
+			return nil
+		}
+	}
+	l.heal()
+	l.healPluginRefs()
+	return &l
+}
+
 // refreshRuns picks up another process's save (#8950). Compare the bytes:
 // two saves can have the same size and modification time.
 func refreshRuns() {
 	if len(runRefresh.targets) == 0 {
 		return
 	}
-	savedMu.RLock()
-	b, err := os.ReadFile(path())
-	savedMu.RUnlock()
+	b, err := readRunLibrary()
 	if err != nil {
 		return
 	}
@@ -203,17 +226,10 @@ func refreshRuns() {
 	if sum == runRefresh.sum {
 		return
 	}
-	var l Library
-	if json.Unmarshal(edit.TrimBOM(b), &l) != nil || l.MCP == nil {
+	l := decodeRunLibrary(b)
+	if l == nil {
 		return
 	}
-	for _, s := range l.MCP {
-		if s == nil || s.Name == "" {
-			return
-		}
-	}
-	l.heal()
-	l.healPluginRefs()
 	given := map[string]runSpec{}
 	for _, t := range runRefresh.targets {
 		// Sync restores the saved assignments after giving Codex a
@@ -270,6 +286,7 @@ func applyRuns(given map[string]runSpec) {
 // wired here, or before the first sync, as saved for Codex.
 func runSpecOf(name string) (runSpec, bool) {
 	runRefresh.Lock()
+	defer runRefresh.Unlock()
 	runs.Lock()
 	given := runs.given
 	runs.Unlock()
@@ -278,15 +295,15 @@ func runSpecOf(name string) (runSpec, bool) {
 		runs.Lock()
 		given = runs.given
 		runs.Unlock()
-		runRefresh.Unlock()
 		spec, ok := given[name]
 		return spec, ok
 	}
-	runRefresh.Unlock()
-	mu.Lock()
-	l, err := load()
-	mu.Unlock()
+	b, err := readRunLibrary()
 	if err != nil {
+		return runSpec{}, false
+	}
+	l := decodeRunLibrary(b)
+	if l == nil {
 		return runSpec{}, false
 	}
 	t := Target{Agent: &agent.Agent{ID: "codex", Name: "Codex"}, MCP: &mcpFile{Format: fmtCodex}}

@@ -141,11 +141,14 @@ sync and on refresh, [`nativeAside`](../../internal/library/plugin_native.go)
 keeps a server supplied by an enabled native Codex plugin out of
 `/mcp/run` even though its saved assignment remains. The same server
 is available when delivered separately (`TestRunExternalNativePlugin`).
-The gateway ends children
-whose launch settings changed and stops serving removed or unassigned
-servers. An unreadable or malformed file leaves the last good settings
-in use until a valid save. The initialization and first list replies are
-cached under the launch settings of the child that answered, even if a
+The gateway ends children whose launch settings changed and stops
+serving removed or unassigned servers.
+An unreadable or malformed file, including a null entry among
+servers, plugins, skills, hooks or subagents, leaves the last good
+snapshot in use. Before the first sync the gateway refuses the lookup
+until the file is readable and valid (`TestRunRejectsNullParts`).
+The initialization and first list replies are cached under the launch
+settings of the child that answered, even if a
 save intervenes between lookup and startup (`TestRunSeesExternalMCPEnvEdit`,
 `TestRunExternalBOM`, `TestRunExternalDelivery` and `TestRunCacheFollowsChild`,
 #8950).

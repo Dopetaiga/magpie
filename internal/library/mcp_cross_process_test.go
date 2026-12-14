@@ -360,3 +360,79 @@ func TestRunExternalNativePlugin(t *testing.T) {
 	resetRuns(t)
 	check("native before sync", "", false)
 }
+
+// A partial library can still be valid JSON. The native plugin lookup
+// walks the plugin's parts even when the requested server is unrelated.
+func TestRunRejectsNullParts(t *testing.T) {
+	h := wiredCodexHome(t)
+	ok(t)(SaveServer("", Server{Name: "fake", Transport: "stdio", Command: "before", Agents: []string{"codex"}}))
+	write(t, filepath.Join(h, ".codex/config.toml"), "[plugins.\"acme-kit@magpie-library\"]\nenabled = true\n")
+	if s, ok := runSpecOf("fake"); !ok || s.Command != "before" {
+		t.Fatal("missing initial server")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ServeRun(w, r, "fake") }))
+	t.Cleanup(srv.Close)
+	ping := func(part string, want int) {
+		t.Helper()
+		req, err := http.NewRequest("POST", srv.URL+RunPath+"fake", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Mcp-Session-Id", "probe")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			if !runRefresh.TryLock() {
+				t.Fatalf("%s: handler left refresh locked: %v", part, err)
+			}
+			runRefresh.Unlock()
+			t.Fatalf("%s: %v", part, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: HTTP %d, want %d", part, resp.StatusCode, want)
+		}
+	}
+	save := func(part string) {
+		t.Helper()
+		l := Library{
+			MCP:     []*Server{{Name: "fake", Transport: "stdio", Command: "after", Agents: []string{"codex"}}},
+			Plugins: []*Plugin{{Name: "acme-kit", Skills: []string{"tdd"}, Hooks: []string{"lint"}}},
+		}
+		switch part {
+		case "plugins":
+			l.Plugins = []*Plugin{nil}
+		case "skills":
+			l.Skills = []*Skill{nil}
+		case "hooks":
+			l.Hooks = []*Hook{nil}
+		case "subagents":
+			l.Subagents = []*Subagent{nil}
+		case "mcp":
+			l.MCP = append(l.MCP, nil)
+		}
+		data, err := json.Marshal(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, path(), string(data))
+	}
+	parts := []string{"plugins", "skills", "hooks", "subagents", "mcp"}
+	for _, part := range parts {
+		save(part)
+		ping(part, http.StatusOK)
+		if s, ok := runSpecOf("fake"); !ok || s.Command != "before" {
+			t.Errorf("%s: lost last good command", part)
+		}
+	}
+	save("")
+	if s, ok := runSpecOf("fake"); !ok || s.Command != "after" {
+		t.Fatal("missed repaired file")
+	}
+	resetRuns(t)
+	for _, part := range parts {
+		save(part)
+		ping(part, http.StatusNotFound)
+	}
+	save("")
+	ping("repaired", http.StatusOK)
+}
