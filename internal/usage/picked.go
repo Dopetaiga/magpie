@@ -91,6 +91,13 @@ func picked(sent, served string) string {
 // (UsageAlias'd): "prov/model" and model for a model asked by its own
 // name, "prov/router → picked" and the picked one for a router's call,
 // alias applied to both.
+//
+// The key counts the model's case as one: a model the gateway called
+// glm-5.4 and a session log called GLM-5.4 book into the one group
+// (#10290), whatever spelling each row carried; the group's own model
+// keeps the row's spelling, and each row is priced by the id it was made
+// under as before. Nothing else of the id is folded: a vendor's prefix
+// and a snapshot date are part of what a row names.
 func pickedKey(prov, model, served string, alias func(string) string) (key, shown string) {
 	asked := model
 	if alias != nil {
@@ -98,12 +105,12 @@ func pickedKey(prov, model, served string, alias func(string) string) (key, show
 	}
 	p := Picked(asked, served)
 	if p == "" {
-		return prov + "/" + model, model
+		return prov + "/" + strings.ToLower(model), model
 	}
 	if alias != nil {
 		p = alias(p)
 	}
-	return prov + "/" + model + pickedArrow + p, p
+	return prov + "/" + strings.ToLower(model) + pickedArrow + p, p
 }
 
 // Asked is the router a Models group's calls asked for, when its Model is
