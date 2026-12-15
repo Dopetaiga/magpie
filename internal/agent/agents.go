@@ -261,6 +261,15 @@ func codexAppRoute() (route string, out, known bool) {
 	if mp == magpieID {
 		b.WriteString("magpie.requires_openai_auth=" + t["requires_openai_auth"] + "\n")
 	}
+	// and the background-compaction feature the config carries: an
+	// app-server reads its config.toml as it starts, so one running keeps
+	// the feature as it was when magpie's Sync wrote it — the turn's
+	// feature tag stayed async_compaction=false on every new thread until
+	// Codex was quit whole (#10342). Counted here, the change ends the
+	// running app-servers as the route's changes do
+	if f, _ := edit.GetTOMLTable(path, "features"); f != nil {
+		b.WriteString("features.async_compaction=" + fmt.Sprint(f["async_compaction"]) + "\n")
+	}
 	if out {
 		b.WriteString(provider.CodexRouteOut)
 	}
