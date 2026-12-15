@@ -2078,6 +2078,23 @@ func listedWith(p Provider, was *Provider, picked bool) []string {
 			}
 		}
 	}
+	// a list that came back shorter keeps what the user saw and left
+	// unpicked in the snapshot: a save under it would otherwise shrink
+	// PickedFrom to what's left, and everything listed again would read
+	// as new beside picks that "held every model then" — the picks grew
+	// to all of it (#10329). What the user picks by hand counts as picked
+	// (withNewlyListed reads this list); one the vendor drops for good is
+	// the Delisted record's to remember. A subscription keeps its date
+	// rule instead: its list is the catalog's, and what it listed and
+	// dropped again isn't the user's having seen it (withNewlyListed).
+	if was != nil && was.PickedFrom != nil && from.Account == nil && p.Account == nil &&
+		len(ids) > 0 && len(ids) < len(was.PickedFrom) {
+		for _, id := range was.PickedFrom {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
 	return ids
 }
 
