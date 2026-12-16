@@ -144,6 +144,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie accounts export <codex|claude> [<email>...] [--format sub2api|cliproxyapi] [--to <folder>] [--yes]   write accounts as a file Sub2API, CLIProxyAPI or magpie imports (0600; holds live sign-ins)
   magpie accounts import codex <file>... --access-only   keep each ChatGPT account with its access token only: never renewed, so the tool it came from stays signed in
   magpie accounts access-only codex <email> [on|off]   keep a ChatGPT account access token only, or let magpie renew its sign-in again
+  magpie accounts pi [<email>|off]   sign Pi's own ChatGPT login in to a saved ChatGPT account, or out of it
   magpie accounts switch <agent> <email|name>   sign the agent in to another of them, by its email or the name you gave it
   magpie accounts switch <claude|codex> next   to the next account in order with room, or the one with the most left
   magpie accounts refresh         renew the saved ChatGPT and Claude sign-ins now (the gateway does it every 8 days)
@@ -195,11 +196,12 @@ const usage = `magpie — one place to pick every agent's model
   magpie gateway-key groups [add <name> <account>...|set <group> <account>...|rename <group> <name>|remove <group>]   named account groups a key's accounts can name
   magpie gateway-key quotas <id> [on|off]   whether a key held to a budget, models or accounts is told the quotas of what it may use
   magpie gateway-key kinds <id> [all|chat]   whether a key's /v1/models lists its image, video, embedding and rerank models too
-  magpie gateway-key concurrency <id> [<n>|off]   at most n of a key's requests at once; the rest wait their turn
+  magpie gateway-key concurrency <id> [<n>|off] [no-queue|queue]   at most n of a key's requests at once; the rest wait their turn, or with no-queue are turned away at once
   magpie gateway-key sessions <id> [<n>|off]   at most n of a key's conversations at once; a new one past them is turned away until one has been idle 30 minutes
   magpie gateway-key mcp <id> [all|none|<server>|<server>/<tool> ...]   the MCP servers and tools a key may use
   magpie gateway-key access <id> [read-only|full]   read-only: the key reads quotas and usage (GET /, /v1/magpie/quotas, /v1/magpie/usage) and uses no model, MCP server or write
   magpie gateway-key admin <id> [off|local|any]   let the key manage providers, accounts and gateway keys through /v1/magpie/admin/ (local: from this computer only)
+  magpie gateway-key library <id> [off|local|any]   let the key write the Library's instructions and skills through /v1/magpie/admin/library/, and nothing else there
   magpie gateway-key memory <id> [on|off]   let the key's agents on other computers read and save Magpie Memory, and be given the Library's skills whatever models, accounts or budget it is held to
   magpie gateway-key move <id> <place>   put a key at a place in the list (from 1), the order list and the app show them in
   magpie gateway-key issue --ttl 1h [--name n] [--models a,b] [--accounts a,b] [--tokens N] [--cost USD] [--read-only] [--from <id>] [--json]
@@ -1010,7 +1012,13 @@ func set(a *agent.Agent, key, value string) error {
 	if wired && now != "" && !a.Wired() {
 		fmt.Println(muted.Render(fmt.Sprintf("  disconnected from magpie: %s is %s's own, sent to the endpoint it had before magpie; magpie %s <model> with one of magpie's models connects it again", now, a.Name, a.ID)))
 	}
-	if a.Notice != nil && (!f.Live || !wired && a.Wired()) {
+	// a setting in the agent's own file (Codex's account name, Desktop's
+	// display name) is read at its next start, as the Agents page says;
+	// the agent's Notice is about connecting it (Desktop's told a display
+	// name set before a connect to sign in with Anthropic again)
+	if f.Own && f.Setting != nil && f.Setting.File != "" {
+		fmt.Println(muted.Render("  ↻ takes effect when " + a.Name + " next starts"))
+	} else if a.Notice != nil && (!f.Live || !wired && a.Wired()) {
 		if n := a.Notice(); n != "" {
 			fmt.Println(muted.Render("  ↻ " + n))
 		}
@@ -1145,6 +1153,9 @@ func fieldForValue(a *agent.Agent, v string) *agent.Field {
 		}
 	}
 	for i := 1; i < len(a.Fields); i++ {
+		if a.Fields[i].Options == nil {
+			continue
+		}
 		for _, o := range a.Fields[i].Options(vals) {
 			if o.Value == v {
 				return &a.Fields[i]

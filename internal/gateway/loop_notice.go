@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // loopGuardSaid begins the English notice, recognized as a local error
@@ -61,7 +62,7 @@ var loopNotices = map[string]loopNotice{
 		"모델의 %s이 반복에 빠져 최근 %d개 줄과 문장이 같은 %d가지 내용만 반복했습니다(%s)",
 		"모델의 %s이 반복에 빠져 최근 %d개 문자가 끊임없이 같은 내용만 반복했습니다(%s)",
 		"모델의 %s이 반복에 빠져 최근 %d개 줄과 문장이 같은 %d줄 묶음을 네 번 이상 반복했습니다",
-		"다시 요청하거나 Settings › Models › Replies › Stop looping replies 를 꺼 주세요",
+		"다시 요청하거나 설정 › 모델 › 답변 › 반복되는 답변 중단을 꺼 주세요",
 		": ", ". ",
 		"모델의 도구 호출이 반복에 빠져 최근 %d개 문자가 공백, 탭, 줄바꿈뿐이었습니다",
 	},
@@ -111,24 +112,31 @@ func (t loopTrip) message(lang string) string {
 // peer's English one, or a newer one in any language. Neither is an
 // upstream failure.
 func loopGuardMessage(msg string) bool {
-	if strings.Contains(msg, "magpie ended this reply") {
-		return true
-	}
-	for _, n := range loopNotices {
-		// the blank form names no channel, only its count
-		if before, _, _ := strings.Cut(n.blank, "%d"); strings.Contains(msg, n.prefix+n.colon+before) {
+	for _, needle := range loopNeedles() {
+		if strings.Contains(msg, needle) {
 			return true
 		}
+	}
+	return false
+}
+
+// loopNeedles are what loopGuardMessage finds a notice by, made once: every
+// failed reply, and every error event of a stream, is asked whether it is
+// one, and making them on each ask was about 120 allocations a request.
+var loopNeedles = sync.OnceValue(func() []string {
+	needles := []string{"magpie ended this reply"}
+	for _, n := range loopNotices {
+		// the blank form names no channel, only its count
+		before, _, _ := strings.Cut(n.blank, "%d")
+		needles = append(needles, n.prefix+n.colon+before)
 		for _, form := range []string{n.lines, n.runOn, n.cycle} {
 			// the prefix alone can open a vendor's quota error too, so
 			// the whole loop sentence up to its count is needed
 			before, _, _ := strings.Cut(form, "%d")
 			for _, channel := range []string{n.reasoning, n.text} {
-				if strings.Contains(msg, n.prefix+n.colon+fmt.Sprintf(before, channel)) {
-					return true
-				}
+				needles = append(needles, n.prefix+n.colon+fmt.Sprintf(before, channel))
 			}
 		}
 	}
-	return false
-}
+	return needles
+})

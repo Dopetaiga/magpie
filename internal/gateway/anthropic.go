@@ -366,6 +366,12 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 // built for a Messages upstream, what the IR has no words for kept as it
 // came (Request.asSent, #9906).
 func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asSent bool) (*Request, error) {
+	if !asSent && !facts && bodyHas(body, `"tool_definition"`) {
+		// a tool Claude Code defines inline, in a tool_addition or in
+		// ToolSearch's answer, joins the tools: its block is dropped
+		// below, and the model was never offered it
+		body = withoutDeferredTools(body)
+	}
 	decode := decodeJSON
 	if facts {
 		decode = decodeJSONFacts
@@ -427,6 +433,14 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asS
 	// the cards magpie showed, sent back as the client's own calls
 	// (ownCardCall): nothing, as the cards are, with their results
 	var cardsGone map[string]bool
+	// a message's text, decoded into: declared once, as a string a
+	// decoder fills lives on the heap, and declared in the loop it was
+	// one allocation for every message of every request
+	var s string
+	// a message's blocks, and each as the client sent it: declared once
+	// for the same reason, as each was an allocation for every message
+	var blocks []aBlock
+	var raws []json.RawMessage
 	for mi, m := range a.Messages {
 		msg := Message{Role: m.Role}
 		cards := 0 // the blocks of such cards in this message
@@ -434,7 +448,7 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asS
 			r.Messages = append(r.Messages, msg)
 			continue
 		}
-		var s string
+		s = ""
 		trimmed := trimJSON(m.Content)
 		if facts && len(trimmed) > 0 && trimmed[0] == '"' {
 			if sv, ok := factStringView(trimmed); ok {
@@ -457,11 +471,14 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asS
 				msg.Parts = append(msg.Parts, Part{Kind: Text, Text: s})
 			}
 		} else {
-			var blocks []aBlock
+			blocks, raws = nil, nil
 			if err := decode(m.Content, &blocks); err != nil {
 				return nil, fmt.Errorf("invalid message content: %v", err)
 			}
-			var raws []json.RawMessage // each block as the client sent it
+			// a Part for each block, made once: appended one by one, a
+			// message of n blocks grew through log2(n) arrays of ~390-byte
+			// Parts
+			msg.Parts = make([]Part, 0, len(blocks))
 			for i, b := range blocks {
 				before := len(msg.Parts)
 				switch b.Type {
@@ -583,6 +600,9 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asS
 						}
 					}
 				}
+			}
+			if len(msg.Parts) == 0 {
+				msg.Parts = nil // none, as before
 			}
 		}
 		if cards > 0 && len(msg.Parts) == 0 {
@@ -2003,6 +2023,12 @@ type anthropicDecoder struct {
 }
 
 func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
+	if d.plain() && !strings.Contains(data, "content_block_start") && !strings.Contains(data, `\u`) {
+		// no block of the server's or with its input whole is open, and
+		// this is no block's start: nothing below would act on it, and
+		// reading it here was a second whole decode of every delta
+		return decodeAnthropic(data, emit)
+	}
 	var ev struct {
 		Type         string `json:"type"`
 		Index        int    `json:"index"`
@@ -2141,6 +2167,22 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 	return decodeAnthropic(data, emit)
 }
 
+// plain is whether no open block needs this decoder: none is the
+// server's own, none had its input whole at its start.
+func (d *anthropicDecoder) plain() bool {
+	for _, on := range d.server {
+		if on {
+			return false
+		}
+	}
+	for _, on := range d.whole {
+		if on {
+			return false
+		}
+	}
+	return true
+}
+
 // fullInput says whether a tool_use start's input is the call's own: an
 // object with something in it.
 func fullInput(in json.RawMessage) bool {
@@ -2150,6 +2192,15 @@ func fullInput(in json.RawMessage) bool {
 
 // decodeAnthropic turns an Anthropic event stream into events.
 func decodeAnthropic(data string, emit func(Event)) error {
+	if e, ok := anthropicDeltaInPlace(data); ok {
+		emit(e)
+		return nil
+	}
+	return decodeAnthropicDecoded(data, emit)
+}
+
+// decodeAnthropicDecoded is decodeAnthropic by decoding the event whole.
+func decodeAnthropicDecoded(data string, emit func(Event)) error {
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {
@@ -2507,6 +2558,8 @@ type anthropicEncoder struct {
 	// req is the client's request, whose estimated prompt message_start
 	// tells when the upstream counted none by then (startUsage)
 	req *Request
+	// out is the buffer deltaOf writes each delta into, kept for the next
+	out []byte
 }
 
 // anthropicID is a reply's id as Anthropic's API gives one, msg_…: an
@@ -2627,12 +2680,45 @@ func (e *anthropicEncoder) thinking() {
 	// signed empty where it starts, as Anthropic's own stream starts one:
 	// its signature_delta, if any, comes before the block's stop, and a
 	// client that reads the field as required (Grok Build) turns a block
-	// without it away (thinking_signature.go)
-	e.openBlock(Thinking, map[string]any{"thinking": "", "signature": ""})
+	// without it away (thinking_signature.go). The block's map is made
+	// only to open one: made for every piece, it was garbage at once.
+	if e.open != Thinking {
+		e.openBlock(Thinking, map[string]any{"thinking": "", "signature": ""})
+	}
+}
+
+// openText makes the open block a text block, as openBlock does, with
+// the block's map made only when one opens.
+func (e *anthropicEncoder) openText() {
+	if e.open != Text {
+		e.openBlock(Text, map[string]any{"text": ""})
+	}
 }
 
 func (e *anthropicEncoder) delta(d map[string]any) {
 	e.w.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": e.index, "delta": d})
+}
+
+// deltaOf is delta of {field: text, "type": kind}, written as json.Marshal
+// writes those maps (keys in order) into a buffer the encoder keeps: a
+// reply's every piece of text, thinking or tool arguments made two maps
+// and a Marshal of them, sorting their keys by reflection.
+func (e *anthropicEncoder) deltaOf(field, kind, text string) {
+	const head = "event: content_block_delta\ndata: {\"delta\":{\""
+	const tail = `,"type":"content_block_delta"}` + "\n\n"
+	b := slices.Grow(e.out[:0], len(head)+len(field)+2+jsonStringSize(text)+
+		len(`,"type":""},"index":`)+len(kind)+20+len(tail))
+	b = append(b, head...)
+	b = append(b, field...)
+	b = append(b, '"', ':')
+	b = appendJSONString(b, text)
+	b = append(b, `,"type":"`...)
+	b = append(b, kind...)
+	b = append(b, `"},"index":`...)
+	b = strconv.AppendInt(b, int64(e.index), 10)
+	b = append(b, tail...)
+	e.out = b
+	e.w.raw(b)
 }
 
 // sayCited says a line of text after a search (citer): a line that cites
@@ -2654,10 +2740,10 @@ func (e *anthropicEncoder) sayCited(text string, cites []map[string]any, tail bo
 		if e.cited {
 			e.close()
 		}
-		e.openBlock(Text, map[string]any{"text": ""})
+		e.openText()
 		e.cited = false
 	}
-	e.delta(map[string]any{"type": "text_delta", "text": text})
+	e.deltaOf("text", "text_delta", text)
 }
 
 func (e *anthropicEncoder) event(ev Event) {
@@ -2681,8 +2767,8 @@ func (e *anthropicEncoder) event(ev Event) {
 			e.cite.feed(ev.Text, e.sayCited)
 			break
 		}
-		e.openBlock(Text, map[string]any{"text": ""})
-		e.delta(map[string]any{"type": "text_delta", "text": ev.Text})
+		e.openText()
+		e.deltaOf("text", "text_delta", ev.Text)
 	case KThinkStart:
 		// opened with what it says first: one that says nothing isn't
 		e.fresh = true
@@ -2701,16 +2787,16 @@ func (e *anthropicEncoder) event(ev Event) {
 			return
 		}
 		e.thinking()
-		d := map[string]any{"type": "thinking_delta", "thinking": ev.Text}
-		if ev.Estimated != nil {
-			d["estimated_tokens"] = *ev.Estimated
+		if ev.Estimated == nil {
+			e.deltaOf("thinking", "thinking_delta", ev.Text)
+			break
 		}
-		e.delta(d)
+		e.delta(map[string]any{"type": "thinking_delta", "thinking": ev.Text, "estimated_tokens": *ev.Estimated})
 	case KSig:
 		// a block signed with no text goes as it came, signed (#1445)
 		if e.open == Thinking || e.fresh {
 			e.thinking()
-			e.delta(map[string]any{"type": "signature_delta", "signature": ev.Text})
+			e.deltaOf("signature", "signature_delta", ev.Text)
 		}
 	case KSealed:
 		if ev.Name == sealAnthropic {
@@ -2730,7 +2816,7 @@ func (e *anthropicEncoder) event(ev Event) {
 	case KToolArgs:
 		if e.open == ToolCall && ev.Text != "" {
 			e.args = true
-			e.delta(map[string]any{"type": "input_json_delta", "partial_json": ev.Text})
+			e.deltaOf("partial_json", "input_json_delta", ev.Text)
 		}
 	case KSearch:
 		// as Anthropic's own web search tells it, which Claude Code's
