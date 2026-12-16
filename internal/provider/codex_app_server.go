@@ -69,7 +69,8 @@ const CodexRouteOut = "out\n"
 
 // CodexAppDesk is set by the agent package: when magpie named its model
 // list for the Codex app in Codex's config (model_catalog_json beside the
-// ChatGPT sign-in), zero while it names none or the time isn't known. The
+// ChatGPT sign-in, or magpie's own list with magpie Codex's provider),
+// zero while it names none or the time isn't known. The
 // app-server reads model_catalog_json only as it starts and never again
 // (codex-rs app-server model_catalog.rs reloads on an account change
 // alone), and the app keeps one app-server for every window, so an app
@@ -151,8 +152,8 @@ var CodexNoAccount func() bool
 
 // CodexTakeoverOff is set by the agent package: whether the user has
 // turned off magpie's takeover of Codex's used-up account (AppOutOff):
-// its sign-in set to Always ChatGPT, as the takeover note's Keep on
-// ChatGPT does, or Codex not connected. The takeover ending while it says
+// its sign-in set to anything but ChatGPT, magpie at the limit (ChatGPT,
+// as the takeover note's Keep on ChatGPT does), or Codex not connected. The takeover ending while it says
 // so is the user's change, and the Codex app's app-server is restarted
 // for it as for a Connect, Restart the Codex app to follow off too: the
 // one the takeover started answers account/read with no account, so the

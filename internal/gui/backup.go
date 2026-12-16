@@ -276,6 +276,7 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 		ctx := r.Context()
 		var err error
 		var brought []string
+		var took *provider.SignInsResult
 		switch r.PathValue("action") {
 		case "save": // and sync at once, so a wrong address or password shows now
 			var c davsync.Config
@@ -342,6 +343,14 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 					err = busy(davsync.SyncNow(ctx)) // how it went is in the status
 				}
 			}
+		case "take-parked": // the sign-ins another computer keeps on the server, here (plugins#2476)
+			var in struct{ Computer string }
+			if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
+				var res provider.SignInsResult
+				if res, err = davsync.TakeParked(ctx, in.Computer); err == nil {
+					took = &res
+				}
+			}
 		case "restore": // the server's setup over this computer's, which is kept
 			brought, err = davsync.Restore(ctx)
 		case "undo":
@@ -359,6 +368,31 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 				return
 			}
 			writeJSON(rw, map[string]string{"text": text})
+			return
+		case "gdrive-signin": // Google's page for the browser; its token stays in magpie, never on the page
+			st, err := davsync.StartGDriveSignIn()
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, st)
+			return
+		case "gdrive-signin-status", "gdrive-signin-cancel": // the sign-in the form started
+			var in struct{ ID string }
+			if err = json.NewDecoder(r.Body).Decode(&in); err != nil {
+				fail(rw, err)
+				return
+			}
+			if r.PathValue("action") == "gdrive-signin-cancel" {
+				davsync.CancelGDriveSignIn(in.ID)
+				writeJSON(rw, davsync.GDriveSignIn{ID: in.ID, Done: true})
+				return
+			}
+			st, ok := davsync.GDriveSignInStatus(in.ID)
+			if !ok {
+				st = davsync.GDriveSignIn{ID: in.ID, Done: true, Error: "the Google sign-in has ended: sign in with Google again"}
+			}
+			writeJSON(rw, st)
 			return
 		case "setup-open": // a setup pasted from another computer, for the form: nothing is saved
 			var in struct{ Text, Passphrase string }
@@ -384,6 +418,13 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			v.Error = err.Error()
 		case err != nil:
 			fail(rw, err)
+			return
+		}
+		if took != nil { // and what putting them in came to
+			writeJSON(rw, struct {
+				davsync.View
+				Took provider.SignInsResult `json:"took"`
+			}{v, *took})
 			return
 		}
 		if r.PathValue("action") == "restore" { // and what it brought in: nothing when it was the same

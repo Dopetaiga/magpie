@@ -531,6 +531,35 @@ func LiveNewest(provider string) time.Time {
 	return newest
 }
 
+// LiveRecent is which models of provider's list were first in it within d
+// before now, other than those of its first save: models its vendor
+// listed lately, which the editor marks new where it has no record yet of
+// what the user has seen there (canlee886 on X: a model a background
+// fetch brought sat unseen under Picked only). A list saved before each
+// model's time was kept has none.
+func LiveRecent(provider string, d time.Duration, now time.Time) map[string]bool {
+	f, err := readLive(provider)
+	if err != nil || len(f.Since) == 0 {
+		return nil
+	}
+	first := now
+	for _, t := range f.Since {
+		if t.Before(first) {
+			first = t
+		}
+	}
+	var out map[string]bool
+	for id, t := range f.Since {
+		if t.After(first) && now.Sub(t) < d {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // SaveLiveSides is SaveLive, keeping what each endpoint answered with beside
 // the merged list (LiveSplit): a provider whose protocols sit at bases of
 // their own asks every base, and a base that can't be asked next time has to
@@ -1102,7 +1131,8 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// Another magpie's list is already what its user exposed. Keep
 		// its retrieval models too; a vendor's general list still leaves
 		// out models agents can't chat with.
-		decision := r.Kind == "decision" || strings.EqualFold(r.Type, "decision")
+		modelType, _ := r.Type.(string)
+		decision := r.Kind == "decision" || strings.EqualFold(modelType, "decision")
 		ins, outs := Kinds(r.Modalities.Input), Kinds(r.Modalities.Output)
 		if ins == nil && outs == nil {
 			// Volcengine Ark's names: {"input_modalities": […],
@@ -1171,14 +1201,14 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 				drawer, films, serves = false, false, r.Kind
 			}
 		}
-		switch strings.ToLower(r.Type) {
+		switch strings.ToLower(modelType) {
 		case "embedding", "embeddings":
 			drawer, films, serves = false, false, ServesEmbedding
 		case "rerank", "reranking":
 			drawer, films, serves = false, false, ServesRerank
 		}
 		if together {
-			switch r.Type {
+			switch modelType {
 			case "moderation":
 				continue
 			case "image":
@@ -1195,7 +1225,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			if strings.HasSuffix(id, "-batch") {
 				continue
 			}
-			switch r.Type {
+			switch modelType {
 			case "evaluation":
 				decision, drawer, films, serves = true, false, false, ""
 			case "realtime":
@@ -1424,8 +1454,9 @@ type liveModel struct {
 	// what Vercel's AI Gateway says a model is: "language", "image",
 	// "video", "embedding", "reranking", "speech", "transcription",
 	// "realtime" or "evaluation" (read for its list alone; Anthropic's
-	// rows say "model")
-	Type string `json:"type"`
+	// rows say "model"). any, as a vendor's non-string value (e.g. a
+	// numeric enum, #10273) mustn't lose the whole list
+	Type any `json:"type"`
 	// a Codex catalog entry's (CodexEntry): its id, its window and the
 	// most it may be raised to, and what it takes. any, as an odd value
 	// mustn't lose the whole list
@@ -1682,7 +1713,7 @@ func Decorate(live []Model, known []Model) []Model {
 		}
 		out = append(out, m)
 	}
-	fillNames(out, fallback)
+	fillNames(out, fallback, false)
 	return out
 }
 
