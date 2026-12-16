@@ -185,15 +185,19 @@ func hasScanMark(body []byte) bool {
 }
 
 func scan(body []byte) (signed, args, defs []string) {
-	signed, args, defs, _ = scanWithFields(body)
+	signed, args, defs, _ = scanBody(body, false)
 	return signed, args, defs
 }
 
 func scanWithFields(body []byte) (signed, args, defs []string, fields []turnField) {
+	return scanBody(body, true)
+}
+
+func scanBody(body []byte, collectFields bool) (signed, args, defs []string, fields []turnField) {
 	if !hasScanMark(body) {
 		return nil, nil, nil, nil
 	}
-	sc := byteScanner{in: body}
+	sc := byteScanner{in: body, collectFields: collectFields}
 	end, ok := sc.scanValue(sc.ws(0), "", 0, nil)
 	if !ok || sc.ws(end) != len(body) {
 		return nil, nil, nil, nil
@@ -202,12 +206,13 @@ func scanWithFields(body []byte) (signed, args, defs []string, fields []turnFiel
 }
 
 type byteScanner struct {
-	in     []byte
-	path   []byte
-	signed []string
-	args   []string
-	defs   []string
-	turn   modelTurn
+	in            []byte
+	collectFields bool
+	path          []byte
+	signed        []string
+	args          []string
+	defs          []string
+	turn          modelTurn
 }
 
 type memberSpan struct {
@@ -720,7 +725,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int, turn *modelT
 						parentKey == "parts" && (hasThoughtSigCamel || hasThoughtSigSnake) {
 						turn.signed = true
 					}
-					if !isSealed {
+					if s.collectFields && !isSealed {
 						switch {
 						case text != 0 && (parentKey == "content" && typ == "text" || parentKey == "parts" && !otherPart):
 							turn.fields = append(turn.fields, turnField{blockStart, text})
