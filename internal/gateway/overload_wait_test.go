@@ -100,7 +100,9 @@ func TestOverloadWaitNamedStatus(t *testing.T) {
 					}
 					o.ServeHTTP(w, r)
 				}))
+				pause := retryPause
 				retryPause = time.Second
+				t.Cleanup(func() { retryPause = pause })
 				code, body := codexPost(t, oneAccountTurn)
 				h, run, held := overloadHold("gpt-5.5")
 				asked := o.asked()
@@ -163,6 +165,7 @@ func TestOverloadWaitTranslatedEvent(t *testing.T) {
 		{provider.Chat, name, data},
 		{provider.Responses, "response.completed", data},
 		{provider.Responses, name, `{"type":"response.completed","response":{"error":{"message":"overloaded"}}}`},
+		{provider.Responses, name, `{"Type":"response.completed","response":{"error":{"message":"overloaded"}}}`},
 		{provider.Responses, name, `{"response":{"error":null}}`},
 		{provider.Responses, name, `{"response":{"metadata":{"error":{}}}}`},
 		{provider.Responses, name, `{"error":{"message":"overloaded"}}`},
