@@ -77,15 +77,22 @@ var gatewayGeneration uint64 = 1
 
 // GatewayTurn is one captured client-facing exchange. Input may include replayed
 // history; Output is only this request's reply. It is not a native session.
+// Kind is what a call the agent made for itself is (a compaction, a title,
+// a guardian review, a subagent's turn…), "" for a turn the user asked:
+// recorded since the search of what the user typed (SearchGatewayTyped).
 type GatewayTurn struct {
 	Agent   string    `json:"agent"`
 	Session string    `json:"session"`
 	Time    time.Time `json:"time"`
 	Model   string    `json:"model"`
 	Status  int       `json:"status"`
+	Kind    string    `json:"kind,omitempty"`
 	Input   []Part    `json:"input"`
 	Output  []Part    `json:"output"`
 	Cut     bool      `json:"cut,omitempty"`
+	// History counts non-system parts retained before the new question
+	// when the input budget cut the replayed history short.
+	History int `json:"history,omitempty"`
 }
 
 func gatewayDir() string { return filepath.Join(settings.Dir(), "gateway-conversations") }
@@ -131,6 +138,11 @@ func gatewayAsked(parts []Part) []int {
 // Several asked parts over the budget share it evenly, smallest first, so a
 // long reminder beside the question cannot take it all.
 func gatewayBound(parts []Part, asked bool) ([]Part, bool) {
+	out, cut, _ := gatewayBoundHistory(parts, asked)
+	return out, cut
+}
+
+func gatewayBoundHistory(parts []Part, asked bool) ([]Part, bool, int) {
 	const each = 128 // a part's own cost beside its text and name
 	left := gatewayPartBudget
 	cut := false
@@ -152,8 +164,17 @@ func gatewayBound(parts []Part, asked bool) ([]Part, bool) {
 		left -= len(p.Text) + len(p.Name) + each
 		kept[i], out[i] = true, p
 	}
+	start := 0
 	if asked {
 		idx := gatewayAsked(parts)
+		// Locate the final user message before truncation can make two
+		// separate questions look like one run of user parts.
+		if len(idx) != 0 {
+			start = idx[len(idx)-1]
+			for start > 0 && parts[start-1].Role == "user" {
+				start--
+			}
+		}
 		size := func(i int) int { return len(parts[i].Text) + len(parts[i].Name) }
 		slices.SortStableFunc(idx, func(a, b int) int { return size(a) - size(b) })
 		for k, i := range idx {
@@ -170,14 +191,18 @@ func gatewayBound(parts []Part, asked bool) ([]Part, bool) {
 		}
 		take(i, left)
 	}
+	history := 0
 	res := []Part{}
 	for i, ok := range kept {
 		// an asked part given no room at all is left out, not kept empty
 		if ok && (out[i].Text != "" || parts[i].Text == "") {
+			if cut && i < start && parts[i].Role != "system" {
+				history++
+			}
 			res = append(res, out[i])
 		}
 	}
-	return res, cut
+	return res, cut, history
 }
 
 // SaveGatewayTurn keeps a bounded, scrubbed exchange. Recording is checked again
@@ -213,7 +238,7 @@ func saveGatewayTurn(turn GatewayTurn, generation uint64) error {
 		return nil
 	}
 	var cut bool
-	turn.Input, cut = gatewayBound(turn.Input, true)
+	turn.Input, cut, turn.History = gatewayBoundHistory(turn.Input, true)
 	turn.Cut = turn.Cut || cut
 	turn.Output, cut = gatewayBound(turn.Output, false)
 	turn.Cut = turn.Cut || cut
@@ -422,20 +447,34 @@ func PruneGatewayConversations(now time.Time) error {
 	return nil
 }
 
-// GatewayTranscript reads recent captured exchanges. Only a full matching
-// previous history prefix is removed, never equal text found elsewhere in a chat.
-func GatewayTranscript(agent, id string) (Transcript, error) {
-	out := Transcript{Parts: []Part{}, Source: "gateway"}
-	if agent == "" || id == "" {
-		return out, errors.New("no such session")
+// gatewayHistoryMatch reports whether kept is a prefix of previous, allowing
+// the final retained history part to be a budget-truncated prefix of the full
+// part recorded earlier.
+func gatewayHistoryMatch(kept, previous []Part) bool {
+	if len(kept) == 0 || len(kept) > len(previous) {
+		return false
 	}
-	now := time.Now()
-	cutoff := gatewayCutoff(settings.Shared(), now)
-	gatewayMu.Lock()
-	defer gatewayMu.Unlock()
+	if !slices.Equal(kept[:len(kept)-1], previous[:len(kept)-1]) {
+		return false
+	}
+	a, b := kept[len(kept)-1], previous[len(kept)-1]
+	if a == b {
+		return true
+	}
+	if a.Cut <= b.Cut || !strings.HasPrefix(b.Text, a.Text) {
+		return false
+	}
+	a.Text, a.Cut = b.Text, b.Cut
+	return a == b
+}
+
+// gatewayEach tells fn each turn recorded of agent's session id since
+// cutoff, file by file in the order the days are listed, until fn returns
+// false; cut when a file ended on a line not yet whole. gatewayMu is held.
+func gatewayEach(agent, id string, cutoff time.Time, fn func(GatewayTurn) bool) (cut bool, err error) {
 	days, err := gatewayDays(gatewayDir(), cutoff)
 	if err != nil {
-		return out, err
+		return false, err
 	}
 	var paths []string
 	for _, day := range days {
@@ -445,7 +484,7 @@ func GatewayTranscript(agent, id string) (Transcript, error) {
 			continue
 		}
 		if err != nil {
-			return out, err
+			return cut, err
 		}
 		for _, e := range entries {
 			if e.Type().IsRegular() && (strings.HasSuffix(e.Name(), ".json") || e.Name() == "turns.jsonl") {
@@ -453,48 +492,45 @@ func GatewayTranscript(agent, id string) (Transcript, error) {
 			}
 		}
 	}
-	var turns []GatewayTurn
+	more := true
 	keep := func(turn GatewayTurn) {
-		if turn.Agent != agent || turn.Session != id || turn.Time.Before(cutoff) {
-			return
-		}
-		turns = append(turns, turn)
-		if len(turns) > gatewayReadMax*2 {
-			sort.SliceStable(turns, func(i, j int) bool { return turns[i].Time.Before(turns[j].Time) })
-			turns = slices.Clone(turns[len(turns)-gatewayReadMax:])
-			out.Cut = true
+		if more && turn.Agent == agent && turn.Session == id && !turn.Time.Before(cutoff) {
+			more = fn(turn)
 		}
 	}
 	for _, path := range paths {
+		if !more {
+			break
+		}
 		f, err := os.Open(path)
 		if err != nil {
-			return out, err
+			return cut, err
 		}
 		if strings.HasSuffix(path, ".jsonl") {
 			var info os.FileInfo
 			info, err = f.Stat()
 			if err != nil {
 				f.Close()
-				return out, err
+				return cut, err
 			}
 			if info.Size() > gatewaySessionMax {
 				f.Close()
-				return out, errors.New("gateway session exceeds storage limit")
+				return cut, errors.New("gateway session exceeds storage limit")
 			}
 			var end int64
 			end, err = gatewayCompleteSize(f, info.Size())
 			if err != nil {
 				f.Close()
-				return out, err
+				return cut, err
 			}
-			out.Cut = out.Cut || end != info.Size()
+			cut = cut || end != info.Size()
 			scan := bufio.NewScanner(io.LimitReader(f, end))
 			scan.Buffer(make([]byte, 64<<10), gatewayTurnMax+1)
-			for scan.Scan() {
+			for more && scan.Scan() {
 				var turn GatewayTurn
 				if json.Unmarshal(scan.Bytes(), &turn) != nil {
 					f.Close()
-					return out, errors.New("unreadable gateway conversation")
+					return cut, errors.New("unreadable gateway conversation")
 				}
 				keep(turn)
 			}
@@ -513,8 +549,61 @@ func GatewayTranscript(agent, id string) (Transcript, error) {
 		}
 		f.Close()
 		if err != nil {
-			return out, err
+			return cut, err
 		}
+	}
+	return cut, nil
+}
+
+// GatewayTranscript reads recent captured exchanges. Remove only matching
+// history prefixes, never equal text found elsewhere in a chat.
+func GatewayTranscript(agent, id string) (Transcript, error) {
+	return GatewayTranscriptAfter(agent, id, 0)
+}
+
+// GatewayTranscriptAfter is GatewayTranscript from the part after the
+// first after it keeps, numbered as TranscriptAfter numbers a file's
+// parts, and From says after: the rest of a session whose read stopped
+// at transcriptMax. Tail says that read stopped there, so a read from
+// Next gives more; Cut says only that more was recorded than is kept,
+// its first turns dropped past the gatewayReadMax kept too, which no
+// read from further on gives back.
+func GatewayTranscriptAfter(agent, id string, after int) (Transcript, error) {
+	out := Transcript{Parts: []Part{}, Source: "gateway", From: max(0, after)}
+	i := 0
+	emit := func(in bool, p Part) bool {
+		if _, ok := keep(p); !ok {
+			return true
+		}
+		i++
+		if i <= after {
+			return true
+		}
+		if !out.add(in, p) {
+			out.Tail = true
+			return false
+		}
+		return true
+	}
+	if agent == "" || id == "" {
+		return out, errors.New("no such session")
+	}
+	cutoff := gatewayCutoff(settings.Shared(), time.Now())
+	gatewayMu.Lock()
+	defer gatewayMu.Unlock()
+	var turns []GatewayTurn
+	cut, err := gatewayEach(agent, id, cutoff, func(turn GatewayTurn) bool {
+		turns = append(turns, turn)
+		if len(turns) > gatewayReadMax*2 {
+			sort.SliceStable(turns, func(i, j int) bool { return turns[i].Time.Before(turns[j].Time) })
+			turns = slices.Clone(turns[len(turns)-gatewayReadMax:])
+			out.Cut = true
+		}
+		return true
+	})
+	out.Cut = out.Cut || cut
+	if err != nil {
+		return out, err
 	}
 	sort.SliceStable(turns, func(i, j int) bool { return turns[i].Time.Before(turns[j].Time) })
 	if len(turns) > gatewayReadMax {
@@ -537,15 +626,20 @@ func GatewayTranscript(agent, id string) (Transcript, error) {
 		}
 		if !slices.Equal(context, system) {
 			for _, p := range context {
-				if !out.add(true, p) {
+				if !emit(true, p) {
 					return out, nil
 				}
 			}
 			system = context
 		}
 		fresh := input
+		matched := false
 		if len(previous) > 0 && len(input) >= len(previous) && slices.Equal(input[:len(previous)], previous) {
 			fresh = input[len(previous):]
+			matched = true
+		} else if n := turn.History; n > 0 && n <= len(input) && gatewayHistoryMatch(input[:n], previous) {
+			fresh = input[n:]
+			matched = true
 		}
 		for _, p := range fresh {
 			// a turn WorkBuddy (or Cursor) sends as its context and the
@@ -557,17 +651,21 @@ func GatewayTranscript(agent, id string) (Transcript, error) {
 				}
 			}
 			for _, p := range parts {
-				if !out.add(true, p) {
+				if !emit(true, p) {
 					return out, nil
 				}
 			}
 		}
 		for _, p := range turn.Output {
-			if !out.add(false, p) {
+			if !emit(false, p) {
 				return out, nil
 			}
 		}
-		previous = append(slices.Clone(input), turn.Output...)
+		if matched {
+			previous = append(append(previous, fresh...), turn.Output...)
+		} else {
+			previous = append(slices.Clone(input), turn.Output...)
+		}
 	}
 	return out, nil
 }

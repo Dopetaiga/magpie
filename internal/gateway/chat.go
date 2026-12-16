@@ -58,6 +58,8 @@ type cRequest struct {
 		} `json:"function"`
 	} `json:"tools,omitempty"`
 	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ToolConfig          json.RawMessage `json:"toolConfig,omitempty"`
+	ExtraBody           json.RawMessage `json:"extra_body,omitempty"`
 	WebSearchOptions    json.RawMessage `json:"web_search_options,omitempty"`
 	MaxTokens           int             `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
@@ -144,6 +146,15 @@ func readChat(body []byte, facts bool) (*Request, error) {
 	r := &Request{Model: c.Model, MaxTokens: c.MaxCompletionTokens, Temp: c.Temperature, TopP: c.TopP,
 		Stream: c.Stream, Effort: chatEffort(&c), Parallel: c.ParallelToolCalls, Fast: c.ServiceTier == "priority" || c.ServiceTier == "ultrafast", Ultrafast: c.ServiceTier == "ultrafast", Tier: c.ServiceTier,
 		CacheKey: c.PromptCacheKey, Format: openAIFormat(c.ResponseFormat), AccessPrograms: keep(c.AccessPrograms)}
+	// Only an opt-in on the client's stream, before a whole reply may
+	// itself be asked streamed. Leave tool_choice in charge of the mode.
+	if c.Stream && (len(c.ToolConfig) > 0 || len(c.ExtraBody) > 0) {
+		flag := gjson.GetBytes(c.ToolConfig, "functionCallingConfig.streamFunctionCallArguments")
+		if !flag.Exists() {
+			flag = gjson.GetBytes(c.ExtraBody, "google.tool_config.function_calling_config.stream_function_call_arguments")
+		}
+		r.streamFunctionCallArguments = flag.Type == gjson.True
+	}
 	if r.MaxTokens == 0 {
 		r.MaxTokens = c.MaxTokens
 	}
@@ -2107,6 +2118,12 @@ func (d *chatDecoder) giveHeld(emit func(Event)) {
 func chatChoiceIndex(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", false
+	}
+	// nearly every chunk says 0: a lone digit is its own index, where
+	// the decodes below made an error, a number and a string of it on
+	// every chunk of a reply
+	if len(raw) == 1 && raw[0] >= '0' && raw[0] <= '9' {
+		return string(raw), true // one byte: a static string, no allocation
 	}
 	var text string
 	if decodeJSON(raw, &text) == nil {

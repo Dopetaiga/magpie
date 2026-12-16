@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestStagesKeepArraysForTheNextReply: a long reply through ints, toolIDs
@@ -20,18 +21,98 @@ func TestStagesKeepArraysForTheNextReply(t *testing.T) {
 		s.flush()
 		s.free()
 	}
-	// one P: a sync.Pool gives back what one P put in the order it was
-	// put, but a goroutine moved to another P takes another P's arrays
-	// from the other end, a stage a smaller one than it needs, and half
-	// the runs grew ~82 KB again (#10158, #10159).
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	reply()
-	// a short reply's array is offered first, as passthrough gives it:
-	// kept, the long reply's stage would take it and grow it again
-	short := func() { keepStageArray(make([]byte, 0, 4<<10)); reply() }
-	if n := allocBytes(short); n > 16<<10 && !raceOn {
-		t.Errorf("%d bytes allocated a %d-byte reply, want at most %d", n, len(in), 16<<10)
+	// a short reply's stage is given back first, as passthrough gives it:
+	// its set, kept, would leave the long reply's stage growing again
+	short := func() {
+		var b stageBuf
+		b.add(make([]byte, 100))
+		b.free()
+		reply()
 	}
+	// on every P, as many runs as #10159 measured: in a sync.Pool, what a
+	// P put first sat in its private slot, which a goroutine on another P
+	// never reads, and half the runs grew ~82 KB again
+	for i := range 40 {
+		if n := allocBytes(short); n > 16<<10 && !raceOn {
+			t.Fatalf("run %d: %d bytes allocated a %d-byte reply, want at most %d", i, n, len(in), 16<<10)
+		}
+	}
+}
+
+// TestStageSetsGoAfterTwoCollections: the sets finished stages gave back
+// are not held for good: untaken, they go at the second collection after,
+// as a sync.Pool's would, and no more than stageSetsMost are held.
+func TestStageSetsGoAfterTwoCollections(t *testing.T) {
+	held := func() int {
+		stageSets.mu.Lock()
+		defer stageSets.mu.Unlock()
+		return len(stageSets.sets) + len(stageSets.old)
+	}
+	for range stageSetsMost + 8 {
+		b := stageBuf{b: make([]byte, 0, 20<<10)} // none taken
+		b.free()
+	}
+	if n := held(); n == 0 || n > stageSetsMost {
+		t.Fatalf("%d sets held, want 1 to %d", n, stageSetsMost)
+	}
+	// a collection's end is seen on the finalizer goroutine, after it
+	for deadline := time.Now().Add(30 * time.Second); held() > 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sets still held after collections", held())
+		}
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// #10228: after a single GC rotates sets into old (len(old)==stageSetsMost),
+// returning more sets must evict from old so len(sets)+len(old) never exceeds
+// stageSetsMost, and evicted slots in old's backing array are cleared.
+func TestStageSetsCapAcrossBothGenerations(t *testing.T) {
+	stageSets.mu.Lock()
+	wasArmed := stageSets.armed
+	clear(stageSets.sets)
+	clear(stageSets.old)
+	stageSets.sets = stageSets.sets[:0]
+	oldBacking := make([]*stageSet, stageSetsMost)
+	for i := range oldBacking {
+		oldBacking[i] = &stageSet{}
+	}
+	stageSets.old = oldBacking
+	stageSets.armed = true
+	stageSets.mu.Unlock()
+	t.Cleanup(func() {
+		stageSets.mu.Lock()
+		clear(stageSets.sets)
+		clear(stageSets.old)
+		stageSets.sets = stageSets.sets[:0]
+		stageSets.old = stageSets.old[:0]
+		stageSets.armed = wasArmed
+		stageSets.mu.Unlock()
+	})
+
+	for i := range stageSetsMost + 4 {
+		keepStageSet(&stageSet{})
+		stageSets.mu.Lock()
+		total := len(stageSets.sets) + len(stageSets.old)
+		oldLen := len(stageSets.old)
+		stageSets.mu.Unlock()
+		if total > stageSetsMost {
+			t.Fatalf("after return %d: %d sets held across sets+old, want <= %d", i+1, total, stageSetsMost)
+		}
+		if i < stageSetsMost && oldLen > stageSetsMost-(i+1) {
+			t.Fatalf("after return %d: len(old)=%d, want <= %d", i+1, oldLen, stageSetsMost-(i+1))
+		}
+	}
+	stageSets.mu.Lock()
+	for i, s := range oldBacking {
+		if s != nil {
+			stageSets.mu.Unlock()
+			t.Fatalf("evicted oldBacking[%d] still non-nil", i)
+		}
+	}
+	stageSets.mu.Unlock()
 }
 
 // TestStagesApartAtOnce: replies relayed at once, their stages' arrays
