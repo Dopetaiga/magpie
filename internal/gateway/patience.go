@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
@@ -138,8 +139,14 @@ func busyStatus(status int) bool {
 
 // noteBusy adds c to the members to ask again, once, with when its vendor
 // said it may be asked, or its rest for an overload ends. One whose
-// provider is never asked again in place (RetryInPlaceOff) isn't.
+// provider is never asked again in place (RetryInPlaceOff) isn't, nor one
+// whose refusal carries X-Should-Retry: false — the word magpie sends its
+// own clients, read coming back the same way: the vendor has said not to
+// ask again, and the replan ends where every member has (#10388).
 func noteBusy(list []busyTry, c candidate, header http.Header) []busyTry {
+	if strings.EqualFold(header.Get("X-Should-Retry"), "false") {
+		return list
+	}
 	if c.p.RetryInPlaceOff {
 		// never asked again: its failure is the agent's (#1421)
 		return list

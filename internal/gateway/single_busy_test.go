@@ -23,9 +23,10 @@ type busyUpstream struct {
 }
 
 type busyReply struct {
-	code       int
-	retryAfter string
-	body       string
+	code             int
+	retryAfter       string
+	shouldRetryFalse bool
+	body             string
 }
 
 func (u *busyUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,9 @@ func (u *busyUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Unlock()
 	if x.retryAfter != "" {
 		w.Header().Set("Retry-After", x.retryAfter)
+	}
+	if x.shouldRetryFalse {
+		w.Header().Set("X-Should-Retry", "false")
 	}
 	if !strings.HasPrefix(x.body, "{") {
 		w.Header().Set("Content-Type", "text/event-stream")
