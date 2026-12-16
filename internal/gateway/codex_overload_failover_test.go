@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -171,6 +172,81 @@ func TestCodexKeptConversationMovesOffOverloadedAccount(t *testing.T) {
 				t.Fatalf("second turn %d %.200s (asked after: %v, first %s)", code, body, seen, first)
 			}
 		})
+	}
+}
+
+// A failed Responses event that asks for a long wait must not make a kept
+// conversation retry the same account after the default one-second pause.
+// The next account can answer now, and the overloaded model stays out for
+// the wait in the event (#9332, Carlostang050311).
+func TestCodexKeptConversationHonorsResponseFailureWait(t *testing.T) {
+	const turn = `{"model":"gpt-5.5","stream":true,"input":"ping"}`
+	const failed = "event: response.failed\n" + `data: {"response":{"error":{"code":"server_is_overloaded","headers":{"retry-after":"357","retry-after-ms":"357000"}}}}`
+	codexSignedIn(t, "spare@example.com")
+	if err := provider.SetRouting("codex", provider.Drain); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetAffinity("codex", provider.AffinitySession); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var asked []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		account := r.Header.Get("chatgpt-account-id")
+		mu.Lock()
+		asked = append(asked, account+"/"+modelOf(body))
+		attempt := len(asked)
+		mu.Unlock()
+		w.Header()["Content-Type"] = nil
+		if account == "acct-1" && attempt > 1 {
+			io.WriteString(w, sse(append(slices.Clone(overloadedLead), failed)...))
+			return
+		}
+		io.WriteString(w, codexAnswer)
+	}))
+	t.Cleanup(up.Close)
+	base, pause := provider.CodexBase, retryPause
+	provider.CodexBase, retryPause = up.URL+"/backend-api/codex", time.Second
+	t.Cleanup(func() { provider.CodexBase, retryPause = base, pause })
+
+	s := New()
+	post := func() (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(turn))
+		req.Header.Set("Authorization", "Bearer chatgpt-token")
+		req.Header.Set("chatgpt-account-id", "acct-1")
+		req.Header.Set("session_id", "same-conversation")
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := post(); code != 200 || !strings.Contains(body, "hello") {
+		t.Fatalf("first turn %d %.200s", code, body)
+	}
+
+	start := time.Now()
+	code, body := post()
+	end := time.Now()
+	route := lastRoute(s)
+	if code != 200 || !strings.Contains(body, "hello") || route.Affinity == nil || !route.Affinity.Kept ||
+		len(route.Tries) != 2 || route.Tries[0].Again != 0 {
+		t.Fatalf("second turn %d %.200s, affinity %+v, tries %+v", code, body, route.Affinity, route.Tries)
+	}
+	rest, rested := restOf("codex@me@example.com/gpt-5.5")
+	const wait = 357 * time.Second
+	if !rested || rest.By != "overloaded" || rest.Failures != 1 ||
+		rest.Until.Before(start.Add(wait)) || rest.Until.After(end.Add(wait)) {
+		t.Fatalf("rest %+v, want overloaded model rest for %v", rest, wait)
+	}
+	if code, body := post(); code != 200 || !strings.Contains(body, "hello") {
+		t.Fatalf("next turn %d %.200s", code, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(asked, []string{"acct-1/gpt-5.5", "acct-1/gpt-5.5", "acct-2/gpt-5.5", "acct-2/gpt-5.5"}) {
+		t.Fatalf("asked %v; want acct-1 once at failure, then acct-2 twice", asked)
 	}
 }
 
