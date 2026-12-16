@@ -33,6 +33,27 @@ English and Chinese at 980px and 420px on Chromium and WebKit, with
 Playwright's clock; `MAGPIE_ASSETS` selects older assets to see it fail,
 `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
 
+`group-switch-stays.test.cjs` checks that a routing group's switch leaves
+the page where it was (Jiabubu on Discord: the group went to the ones off
+further down and the page followed it). Scrolled to a group among 26, its
+switch clicked off and on again stays at its place under the pointer and
+nothing scrolls. Picking (Select), a group switched off keeps its words,
+greys its logos and says it is off, one with no member ready is dimmed and
+says so, as on their cards, and a narrow list keeps the words by the
+logos. All five languages at 1100px and 420px on Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS` and
+`WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
+
+`routing-quotas-in-sight.test.cjs` checks that Routing's allowances stay
+current while it is in sight (JNDliuliuM on X: they stood as first read
+until a card was refreshed by hand on Providers). A minute after the last
+read the page reads them again and the account's tooltip shows the new
+window; out of sight nothing is read for minutes, and coming back reads
+at once, once; Agents reads none, Providers reads as Routing does; every
+read is unasked. All five languages at 1100px and 420px on Chromium and
+WebKit, with Playwright's clock; `MAGPIE_ASSETS` selects older assets to
+see it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
+
 `routing-list-containment.test.cjs` checks Routing's requests and accounts
 have a layout boundary without paint clipping (#9157), and compares every
 box and the page's scroll range with that boundary disabled. Both stacked
@@ -131,6 +152,17 @@ the real switch request, in all five languages at 980px and 420px on
 Chromium and WebKit. It covers hooks, service, both and pure pages, with
 and without reads, in the sidebar and replacing a built-in page. All APIs
 are fixtures; no plugin host or local service runs.
+
+`plugin-page-busy.test.cjs` checks the header pill for a plugin page at work
+that the reader left (chen on Discord: a chat left mid-answer). The page
+says it is busy with the bare `busy` message page-chat sends, or through the
+bridge's `magpie.busy`. The pill shows only on other pages, names the page in
+the window's language, sits whole in the header, and takes the reader back
+on a click. A page at work keeps its frame past the 10 idle minutes, and is
+let go once done. German runs with reduced motion: the pill still fades and
+its spinner stands still. All five languages, at 1100px and 420px in the
+desktop window and 390px in a phone's browser, on Chromium and WebKit, with a
+fake clock and API. `MAGPIE_ASSETS` selects older assets to see it fail.
 
 `routing-shared-groups.test.cjs` renders actual Handler trace fixtures for
 #7221's four groups, whose Review group shares all its models with earlier
@@ -404,7 +436,8 @@ Japanese and German, at 900px and 440px. Run with
 `node --test internal/gui/tests/local-address.test.cjs`.
 
 `purpose-filter.test.cjs` checks Usage and Routing purpose filters (#742) in
-English and Chinese on Chromium and WebKit. It covers title aliases, literal
+English and Chinese on Chromium and WebKit. It covers title aliases, Codex's
+commit and PR text and thread summary named (CyberCaius on Discord), literal
 unknown names, unmarked records, pagination and totals, combined failure
 filters and CSV export, route navigation, session grouping, historical days
 and the narrow layout. Routing also covers keyboard dismissal and clearing
@@ -430,7 +463,7 @@ completed requests kept in the selected list. Run with
 
 Request-kind aliases and English labels live in `internal/usage/purpose.go`.
 After changing them, run `go generate ./internal/usage` to update
-`assets/purposes.js`; `TestPurposeAssetMatchesUsage` rejects a stale asset.
+`assets/plugins/routing/purposes.js`; `TestPurposeAssetMatchesUsage` rejects a stale asset.
 
 `routing-sealed-task.test.cjs` checks that routing explains why an encrypted
 subagent task excludes non-ChatGPT providers and why the parent account goes
@@ -1157,6 +1190,19 @@ closes them after it (#489). In Chromium and WebKit, English and Chinese:
 node --test --test-concurrency=1 internal/gui/tests/profile-details.test.cjs internal/gui/tests/panel-profiles.test.cjs internal/gui/tests/profile-confirm.test.cjs
 ```
 
+`profile-name-kept.test.cjs` types half a name in "＋ Save current"'s
+field and in a profile's Rename, then puts the page away as a click in
+another app does (the page's focus gone, the field's blur, hidden and
+shown, the state read again) and back: the field is still open with what
+was typed, and Enter saves or renames with it (gpt666666 on X: the tray
+panel put away by a click in the browser lost it). A click in the page
+still closes the field, and a save closes it. In the panel and the
+window, all five languages at 360px and 440px, Chromium and WebKit:
+
+```sh
+node --test internal/gui/tests/profile-name-kept.test.cjs
+```
+
 `panel-routing.test.cjs` opens the tray panel's Routing tab: the gateway's
 latest requests from a faked trace, newest first, each with its agent, the
 model asked for, the provider and account it went to, the model that
@@ -1213,6 +1259,15 @@ as it is, and each account's outcome is listed, in English and Chinese.
 command starting agy on magpie: the command in its tooltip, a click copying
 it with the page left where it was, none on other agents, in the tray
 panel's opened row too, in English and Chinese.
+
+`agent-connect-short-toast.test.cjs` connects Antigravity CLI on Windows
+and sets it to another model, and connects Qwen Code with zsh's and fish's
+profiles (keshen754041 on X): the status line says one short line, with
+no profile paths or command, and a Details that opens the agent's own
+Details, where why it is on that model, the profiles and the command for a
+terminal open now are kept, selectable, with a Copy. A change whose words
+fit a short line says them whole, with no Details. In the window at a wide
+and a narrow width and in the tray panel, every language, both engines.
 
 `currency.test.cjs` shows a cost in dollars by default and in yuan, at
 magpie's cached exchange rate, once the Settings page's Currency row picks
@@ -1568,17 +1623,32 @@ with those built-ins deleted, the panel's tabs and the window's pages are
 drawn with no page error. It cannot run an old engine, so syntax is judged
 by the parse, not by running it.
 
-`add-button.test.cjs` keeps the Providers page's "Add provider" at the
-view's foot over a long list, at the top and at the end alike; one click
-with the list scrolled to its end opens the sheet under the list and takes
-the view down to it (in WebKit too); the button steps aside while the sheet's
-head is in sight and, scrolled back up, takes the view to the sheet again; a
-dialog opened and closed over the page keeps every logo it drew rather than
-making them afresh; and the sheet closed by its Close, twice over, or by
-Escape leaves no blank under the list, the focus back on "Add provider"
-(#433 made it a dialog over the list for that blank; it unrolls under the
-list again, the editor being the only layer over the page); in English and
-Chinese.
+`add-button.test.cjs` puts the Providers page's "Add provider" at the right
+end of the page's head, a filled button as Routing's "New group" is, in one
+place whatever the list's length and with no provider at all (chen on
+Discord); scrolled down, the head's tools (the search, Select, Hide
+accounts, Add provider) show in the title bar beside the sidebar and stay at
+the view's top in a narrow window, and the search still finds from there;
+one click glides to the top and unrolls the sheet under the head; a dialog
+opened and closed over the page keeps every logo it drew; and the sheet
+closed by its Close, twice over, or by Escape leaves no blank under the
+list, the focus back on "Add provider"; in both engines, English and
+Chinese, wide, app-sized and narrow.
+
+`provider-back.test.cjs` is the way back from what opens under Providers
+(chen on Discord): beside the sidebar the header's path names the Add sheet
+or the provider whose editor is open, and its "Providers" closes it; the
+editor's head leads "‹ Providers" back to the list, or "‹ Add a provider"
+back to the sheet it was picked in; Back (Command-[ or Alt+←) closes the
+sheet; in both engines, every language, wide and narrow.
+
+`provider-foot-add.test.cjs` is Settings › General › Advanced's "Add
+button under the provider list" (chen on Discord): off, as it starts,
+Providers has the head's Add provider alone; on, the list's foot has its
+own as well, which unrolls the Add sheet under the list with the view
+going down to it, Close giving it the focus back, and the head's button
+still opens the sheet under the head; boot.js keeps it across a reload,
+and Off takes it away; in both engines, every language, wide and narrow.
 
 `usage-ledger.test.cjs` opens the Usage page's Requests, a row per request
 from a faked `/api/usage/requests`: the columns, the model asked for, the
@@ -1676,6 +1746,18 @@ At 420 and 1100 wide, in every language, Chromium and WebKit;
 `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS`
 and `WIDTHS` narrow a run.
 
+`usage-price-sheet-layout.test.cjs` checks a model's Set price… sheet
+lays out one row under another (Kelen_Yc on X: hy4std's "Use the price of
+hy4" took the editor's name column, its price drawn over its words and
+the unit line, Other model… alone at the left and the boxes beside it).
+The offer, its price and Other model… share a row across the sheet, the
+four boxes run its width with each name over its box, nothing the sheet
+draws is over anything else, and a model with a list price (no offer) has
+its boxes in the same places. Every language, Chromium and WebKit, at
+1100, 560 and 420 wide; `MAGPIE_ASSETS` selects older assets to see it
+fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run, and `ARTIFACT_DIR`
+keeps a screenshot of each.
+
 `usage-loops.test.cjs` checks that Usage says, per model, how many of its
 replies magpie ended stuck in a loop (#1858): "2 looped" beside the model's
 failures in the Overview's row and the Requests ranking, the ranking's
@@ -1763,6 +1845,26 @@ every turn starts with a request to it, a group asking a subscription first
 while picking the effort too says two, and one on a key says nothing. No click
 moves the page and nothing is wider than the window; in Chromium and WebKit at
 1100 and 390 wide, in every language.
+
+`own-ask-setting.test.cjs` (freefcw on X) opens each of magpie's own requests
+in the Routing page's context window, and the ledger's details: a translation,
+a group drafted, an image description, a web search, a routing group's
+classifier and Magpie Memory's reading each say what they were for in the
+card's path and link where their model is picked or they are turned off
+(Settings › Models › Advanced › Translation, … › Image recognition, the Routing
+groups page, the Library's Memory tab). The translation's link opens Settings
+on its row with the Advanced fold open. Nothing runs over; in Chromium and
+WebKit at 1100 and 420 wide, in every language. `MAGPIE_ASSETS` points it at
+another assets folder, to see it red on the old code.
+
+`translate-ask.test.cjs` (freefcw on X: "不要擅自发起请求") opens the Plugins
+page and the Library's skills with Translation not answered: one line over the
+listings asks whether to translate them with the model the route names, the
+descriptions stay as written and nothing is saved until an answer; Translate
+saves `translateOK` and the descriptions are translated, Keep as written saves
+Off and nothing is. In English nothing is asked. Nothing runs over; in Chromium
+and WebKit at 1100 and 420 wide, in every language. `MAGPIE_ASSETS` points it
+at another assets folder, to see it red on the old code.
 
 `usage-ledger-chart.test.cjs` opens the Requests tab on what its requests add
 up to: a strip of four totals (tokens, requests, cost, the cache hit rate),
@@ -1946,6 +2048,16 @@ then swept from 1100 to 600px, and the tabs keep 7.5px from the magpie (or
 the header's padding past the traffic lights) and from the buttons, which
 stay in the header; drawn in all the way, they scroll in the room between.
 Chromium and WebKit, with `/api/settings` faked.
+
+`window-shown-keeps-labels.test.cjs` hides and shows the window and the
+tray panel as the app tells the page (Fishking Li on Discord: on Windows
+the panel hitched as it opened, and the window opened from minimised came
+up wrong, then right). The show reads the state and sets the language
+again, and no `[data-t]` label's text, `[data-tt]` tooltip or `[data-tp]`
+placeholder is written over in the same words; the language changed while
+hidden still reaches every label. Every language, Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER` and `LANGS`
+narrow a run.
 
 `strip-scrollbar.test.cjs` lays out an overflowing tab strip (`segs regions`,
 the Sessions page's agents and a provider's regions) in Chromium with its
@@ -2407,6 +2519,12 @@ may ban the account, as Command Code's does, and asks nothing of the backend
 until "Sign in anyway"; the click moves nothing, no left-border accent.
 English and Chinese, Chromium and WebKit.
 
+`claude-download-signin.test.cjs` checks Claude's sign-in, with no Claude
+subscription yet, offers "Download Claude Code automatically" under its
+proxy, posts settings/claude-code-download on each click, and with it off
+fails "Sign in anyway" with "install Claude Code first" instead of hanging.
+Every language, 900 and 420 wide, Chromium and WebKit.
+
 `signin-proxy-first.test.cjs` checks Claude's Add another account asks
 where, with the proxy and its Test, before anything starts (YaCo on
 Discord): a proxy picked or typed there is kept and nothing is posted, Test
@@ -2708,6 +2826,14 @@ line, the 2 days / Cycle control turning every card without moving the page,
 no curve without readings, the theme's chart colours in light and dark, and
 the tray card's thin current-cycle line, in Chinese and English.
 
+`quota-gap-why.test.cjs` checks a quota curve's stretches with no readings
+(shangyuan0818 on Discord): the break between two cycles and the time since
+the last reading are shaded, and pointing at one names it and says why, a
+failed read in its own words, a reading that stood in with its time, and
+magpie making no reading for the rest. A reading taken just past a reset
+the vendor then tells a few minutes later is one line with the one before,
+not a dot. Every language, Chromium and WebKit, the API faked.
+
 `default-curve-palette.test.cjs` checks the default chart colours (#8403):
 each neighbouring pair of `--c1`…`--c7` at CIE76 ΔE 40 or more and every
 colour at least 3:1 on its card, a quota curve's first two lines and their
@@ -2964,6 +3090,19 @@ Install and the installed plugin's "v… out". It runs in Chromium and
 WebKit, in English and Chinese:
 node --test internal/gui/tests/plugin-progressive.test.cjs
 
+`plugin-readme-math.test.cjs` opens a plugin whose README has TeX math
+(magpie-speed-lab's own lines, KaCli on Discord) and checks it is drawn
+as MathML by Temml, which the page asks of magpie (`vendor/temml`) only
+then, once, and never of another host; a README with none loads nothing.
+Both display formulas are block math, the inline ones keep their place in
+bold and emphasis, prices ($5 and $10), code spans, a fence and an
+escaped `\$` stay words, and math Temml can't read keeps its source. A
+display formula wider than a 420px window scrolls inside its own line and
+never the page. All five languages at 980px and 420px, Chromium and
+WebKit; the API is faked, `MAGPIE_ASSETS` selects older assets to see it
+fail, and `ARTIFACT_DIR` keeps screenshots:
+node --test internal/gui/tests/plugin-readme-math.test.cjs
+
 `lightweight.test.cjs` checks Settings → General's Lightweight mode row
 (#580): off for a user who never chose, On and Off saved as `lightweight`
 true and false without the page moving, another setting's save keeping the
@@ -3124,6 +3263,19 @@ blurred and its button pressed; an address shown on purpose with the button
 stays shown; on Settings › Privacy, turning Mask personal data on turns Hide
 accounts on, and Privacy's own Hide accounts row says so and turns it off,
 without scrolling. English and Chinese, Chromium and WebKit.
+
+`privacy-notice.test.cjs` checks the one-time card of what magpie sends
+(coldin04, Lovislexus and niyezaimenglima on X): when `/api/state` says
+`privacyNotice`, the window shows it in its corner with Privacy's Count me
+as a user and Share the agents, providers, models and plugins I use, each
+posting its own setting alone to `/api/settings/privacy-notice`, the second
+gone while the first is off. Got it posts `seen` and takes the card away
+for good; Privacy settings does too and opens Privacy at Count me as a user.
+It is whole in sight above the phone layout's tab bar, nothing over its
+buttons, with no sideways scroll; it comes in with the strong ease-out under
+300ms. Without the field, and in the panel, there is no card. Every
+language, Chromium and WebKit, 1100 and 420px; `MAGPIE_ASSETS` selects
+older assets to see it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
 
 `cli-path.test.cjs` checks Settings › About › Command line (PAMI on Discord):
 it says what `magpie` in a new terminal runs, with a dot for each shell (no
@@ -3479,6 +3631,61 @@ older assets folder, where the wheel leaves the page at 0.
 node --test internal/gui/tests/view-slow-frames.test.cjs
 ```
 
+## Labels keep their glyphs whole
+
+`label-ink.test.cjs` covers CattenLinger's KDE report on X: the words sat
+high in their lines, and every one-line label cut short with an ellipsis
+lost its top strokes, since `overflow: hidden` clips up and down. Such
+labels now clip only at their sides (`--line-clip` in app.css). The test
+font, `fixtures/line-mid.otf`, is Noto Sans CJK TC's Latin (SIL OFL 1.1)
+with its ascent and descent made equal, which puts the baseline at the
+line's middle as on KDE. Every page and Settings tab, both navigation
+layouts, at 100% and 110%, every language, Chromium and WebKit: no line of
+words loses more than 0.5px of its ink to a box around it
+(`ink-clip.cjs`). Boxes cut to N lines with line-clamp are left out
+(#9891). Its last test reads every style sheet for a one-line rule
+(`text-overflow: ellipsis` or `white-space: nowrap`) with a bare
+`overflow: hidden` and no height of its own. `LANGS` and `BROWSER` narrow
+the run, `MAGPIE_ASSETS` points the style sheet test at older assets, and
+`INK_LOG=1` prints every measurement. The API is faked.
+
+```sh
+node --test internal/gui/tests/label-ink.test.cjs
+```
+
+`control-ink-middle.test.cjs` covers his next words on X, 「有些控件裏仍然
+向上偏」: in Copilot's editor and the top navigation, under the same test
+font, the capitals of every choice (`.opt`), text button, model chip,
+context pick, plan pill and tick sit within 1.2px of their box's middle (a
+tick: its checkbox's). The words are trimmed to their capitals and
+baseline (`text-box` in app.css), and a box sized by its padding gets the
+trimmed part back (`--trim`). So it also checks that no control changes
+size: each is as tall as with the trim taken away, in the test font and the
+system's, in the editor and on every page `app-pages.cjs` visits. Every
+language, the window and a phone's browser, Chromium and WebKit.
+`MAGPIE_GUI_ASSETS` (the editor) and `MAGPIE_ASSETS` (the pages) select
+older assets to see it fail, and `LANGS` and `BROWSER` narrow the run.
+
+```sh
+node --test internal/gui/tests/control-ink-middle.test.cjs
+```
+
+## A field typed in stays put
+
+`modal-field-holds.test.cjs` covers CattenLinger's recording on X (KDE,
+Wayland): typing a proxy address at the foot of Copilot's editor moved the
+fields up by steps with each key. The page here has no scroll anchoring,
+as WebKitGTK has none. Typing in the proxy field, a scroll no one asked for
+is put back within 1px, and three redraws of the editor leave the field
+where it was, focused, with what was typed in it. The reader's wheel still
+scrolls the fields and Tab still moves on. Every language, his window's
+size (655x771) and a phone's browser, Chromium and WebKit.
+`MAGPIE_GUI_ASSETS` selects older assets to see it fail.
+
+```sh
+node --test internal/gui/tests/modal-field-holds.test.cjs
+```
+
 ## Controls laid out whole
 
 `button-text-center.test.cjs` walks Plugins, Library, Usage (its cards
@@ -3546,3 +3753,38 @@ assets to see it fail, and `ARTIFACT_DIR` keeps screenshots.
 ```sh
 node --test internal/gui/tests/routing-card-rows.test.cjs
 ```
+
+`main-go-keeps.test.cjs` checks that the window, already up, asked for a
+page again keeps what is open in it (gpt666666 on X: a custom provider half
+filled in while signing in in the browser was gone once the panel brought
+the window back). It runs what `openMain` hands the page (`goJS`): the page
+shown stays as it is, sheet and typed text too; another page asks first
+when typed text or a sign-in under way would go, Cancel keeps it all and
+Discard goes there; with nothing typed it goes there at once. All five
+languages at 980px and 420px on Chromium and WebKit; `MAGPIE_ASSETS`
+selects older assets to see it fail, `BROWSER` and `LANGS` narrow a run.
+
+```sh
+node --test internal/gui/tests/main-go-keeps.test.cjs
+```
+
+`remote-rows-in-body.test.cjs` opens a Remote magpie's editor from the
+Add sheet and a saved one's (LOYSoLuI4PG4WlN on X: "Model names" stood
+alone at the far right of a row above the fields, its tick at the far
+left) and checks that its Model names row, and the saved one's Update
+row, are in the dialog's scrolling body: each label in the label column
+and its tick or button where MCP servers' tick is, under that row, and
+the dialog nothing but its head, body and bar. In all five languages at
+947px and 420px on Chromium and WebKit; `MAGPIE_ASSETS` selects older
+assets to see it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run, and
+`ARTIFACT_DIR` keeps a screenshot of each.
+
+`skill-found-skip.test.cjs` checks leaving an agent out of finding skills
+(windy on Discord: Hermes has many skills for itself only). Under Skills'
+Advanced, "Look for skills in" reads All agents, then All but the ones left
+out; its menu ticks this computer's agents with skills, a twin with its
+agent, and posts the ones unticked once it closes, only when changed. One
+left out that isn't shown stays left out, and Advanced opens by itself while
+one is. Every language at 980px and 420px on Chromium and WebKit, with no
+click moving the page; `MAGPIE_ASSETS` selects older assets to see it fail,
+`BROWSER` and `LANGS` narrow a run.

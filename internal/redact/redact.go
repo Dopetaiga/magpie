@@ -103,6 +103,9 @@ type Options struct {
 	// before on Route has the model's finds and the known values it had
 	// then (sentSpans)
 	sent bool
+	// at, where set, is told where in the text each value apply masks,
+	// warns of or blocks is, with its hit (Places)
+	at func(start, end int, h Hit)
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -896,6 +899,7 @@ func placeholder(kind, v string) string {
 		values[p] = v
 		kinds[kind] = true
 		addKnown(p, v)
+		addLook(p)
 	}
 	touch(p)
 	mu.Unlock()
@@ -928,6 +932,7 @@ func makeRoom() {
 		delete(used, p)
 	}
 	reindexKnown()
+	reindexLooks()
 }
 
 // put is how o sends a value: as its placeholder, or as a made-up key of
@@ -2074,9 +2079,14 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			// a value warned of goes as written, and so moves no cursor:
 			// a mask or a block inside it still masks (#9232)
 			warnEnd, warnBy = f.end, f.by
-			if o.Seen != nil {
+			if o.Seen != nil || o.at != nil {
 				h.Placeholder = tag(f.kind, v)
+			}
+			if o.Seen != nil {
 				o.Seen(h)
+			}
+			if o.at != nil {
+				o.at(f.start, f.end, h)
 			}
 			continue
 		}
@@ -2096,6 +2106,9 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		}
 		if o.Seen != nil {
 			o.Seen(h)
+		}
+		if o.at != nil {
+			o.at(f.start, f.end, h)
 		}
 		last, n = f.end, n+1
 	}
@@ -2226,7 +2239,11 @@ func containsAny(s string, subs []string) bool {
 
 // placeholderBody is a placeholder without its braces, as a model may write
 // one back: API_KEY_k3v9x2mq, phone_b5puzbfv, PHONE_B5PUZBFV.
-var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}`)
+//
+// Its hash may have any letter or digit: a model that read the placeholder
+// off an image's pixels (imgmask draws it in the box) writes a 1 for an
+// l, a 0 for an o (lookalike).
+var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9]{8}`)
 
 // The ways a model writes a placeholder's braces and the spaces in them
 // back: as given; percent-encoded, in a link's target; as an HTML page's
@@ -2276,7 +2293,10 @@ func restore(s string, escaped bool, put map[string]int, unresolved *int) string
 		p := canonical(s[a:z])
 		v, ok := values[p]
 		if !ok {
-			continue
+			if p, ok = lookalike(s[a:z]); !ok {
+				continue
+			}
+			v = values[p]
 		}
 		a, z, enc := braces(s, a, z)
 		if a < last {
@@ -2546,10 +2566,11 @@ func wordTail(s string) int {
 	defer mu.RUnlock()
 	for k := range kinds {
 		k += "_"
-		if strings.HasPrefix(k, u) {
+		// read alike, as lookalike puts one back: PASSW0RD_duypn1
+		if looksPrefix(k, u) {
 			return len(w)
 		}
-		if strings.HasPrefix(u, k) && len(u)-len(k) <= 8 && strings.Trim(strings.ToLower(u[len(k):]), "abcdefghijklmnopqrstuvwxyz234567") == "" {
+		if len(u) > len(k) && len(u)-len(k) <= 8 && looksPrefix(u[:len(k)], k) && strings.Trim(strings.ToLower(u[len(k):]), "abcdefghijklmnopqrstuvwxyz0123456789") == "" {
 			return len(w)
 		}
 	}

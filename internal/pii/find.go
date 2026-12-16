@@ -1,7 +1,6 @@
 package pii
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -71,7 +70,7 @@ type backend struct {
 	// lets more than one read at once, a request with one of them waits
 	// for that read instead of reading it beside it (subagents started
 	// at once send one system prompt each)
-	reading readingSet
+	reading map[[32]byte]chan struct{} // guarded by cache.mu
 }
 
 func (b *backend) size() int {
@@ -245,6 +244,10 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				return
 			}
 			units := b.missing(texts, miss, got)
+			if len(units) == 0 {
+				miss = b.still(texts, miss, got, out)
+				continue
+			}
 			if early && !answered && !slices.ContainsFunc(units, func(u string) bool { return !backlog[textSum(u)] }) {
 				answer(result{slices.Clone(out), &Partial{Missing: len(miss), Of: len(texts), Err: afterSent}})
 				rctx = after
@@ -263,22 +266,20 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				}
 				units = keep
 			}
-			chunks, parts, wait, release := b.reading.claim(units, b.size())
-			if len(chunks) == 0 && wait != nil {
-				// another request reads what is left: what it finds
-				// comes through the cache
-				select {
-				case <-wait:
-				case <-rctx.Done():
-					answer(result{nil, errWaitEnded})
-					return
+			chunks, parts, wait, release := b.claim(units)
+			if len(chunks) == 0 {
+				// Another request is reading the remaining texts or has
+				// already finished them since we looked in the cache.
+				if wait != nil {
+					select {
+					case <-wait:
+					case <-rctx.Done():
+						answer(result{nil, errWaitEnded})
+						return
+					}
 				}
 				miss = b.still(texts, miss, got, out)
 				continue
-			}
-			if len(chunks) == 0 {
-				answer(result{nil, fmt.Errorf("the local masking model has no text to read for %d texts", len(miss))})
-				return
 			}
 			found, err := classifySafely(classify, chunks[:1])
 			if err != nil {
@@ -348,53 +349,52 @@ func (b *backend) still(texts []string, miss []int, got map[[32]byte][]redact.Fo
 	return left
 }
 
-// readingSet are the texts and pieces requests read now, by hash, each
-// with what is closed when its read ends. Its zero value is empty.
-type readingSet struct {
-	mu sync.Mutex
-	m  map[[32]byte]chan struct{}
-}
-
-// claim leaves out of units those another request reads now, and
-// claims the first chunk of the rest for this one: the rest's chunks and
-// parts (joinAt, at size), what is closed when a read of one left out
-// ends (nil when none was), and release, which ends this one's claim
-// once what it found is in the cache.
-func (r *readingSet) claim(units []string, size int) (chunks []string, parts [][]part, wait <-chan struct{}, release func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// claim takes the first chunk still to read. A request can finish and
+// release a text between missing and claim, so check the cache and the
+// reads in progress under the same lock. A waiter looks again when
+// the first read it found ends.
+func (b *backend) claim(units []string) (chunks []string, parts [][]part, wait <-chan struct{}, release func()) {
 	var rest []string
+	var ks [][32]byte
+	var n int
+	b.cache.mu.Lock()
 	for _, u := range units {
-		if c, ok := r.m[textSum(u)]; ok {
+		k := textSum(u)
+		if c := b.reading[k]; c != nil {
 			if wait == nil {
 				wait = c
 			}
 			continue
 		}
+		if fs, ok := b.cache.get(k); ok && fits(fs, u) {
+			continue
+		}
+		if len(rest) > 0 && n+len(u) > b.size() {
+			break
+		}
 		rest = append(rest, u)
+		ks = append(ks, k)
+		n += len(u) + len(sep)
 	}
-	chunks, parts = joinAt(rest, size)
-	if len(chunks) == 0 {
+	if len(rest) == 0 {
+		b.cache.mu.Unlock()
 		return nil, nil, wait, func() {}
 	}
-	if r.m == nil {
-		r.m = map[[32]byte]chan struct{}{}
+	if b.reading == nil {
+		b.reading = make(map[[32]byte]chan struct{})
 	}
 	c := make(chan struct{})
-	var ks [][32]byte
-	for _, p := range parts[0] {
-		k := textSum(p.s)
-		if _, ok := r.m[k]; !ok {
-			r.m[k] = c
-			ks = append(ks, k)
-		}
+	for _, k := range ks {
+		b.reading[k] = c
 	}
+	b.cache.mu.Unlock()
+	chunks, parts = joinAt(rest, b.size())
 	return chunks, parts, wait, func() {
-		r.mu.Lock()
+		b.cache.mu.Lock()
 		for _, k := range ks {
-			delete(r.m, k)
+			delete(b.reading, k)
 		}
-		r.mu.Unlock()
+		b.cache.mu.Unlock()
 		close(c)
 	}
 }
@@ -901,8 +901,15 @@ var cache = newLRU(20000)
 type lru struct {
 	mu  sync.Mutex
 	max int
-	ll  *list.List
-	m   map[[32]byte]*list.Element
+	// slots hold the entries, newest to oldest through prev and next (at
+	// head and tail), and m has each hash's slot. A list of its own
+	// object per entry, and a map of pointers to them, gave the GC two
+	// objects an entry to mark and the map to scan, ~40,000 objects for
+	// a full cache; a slot is a place in one slice, and m holds no
+	// pointers at all.
+	slots      []slot
+	m          map[[32]byte]int32
+	head, tail int32 // the newest and oldest slot, -1 with none
 	// fresh is what put learned since the cache file was last written,
 	// all the next write adds to the file (saveCache); lost is that more
 	// than max were, or one was taken back, and the whole file is
@@ -916,7 +923,58 @@ type entry struct {
 	fs []redact.Found
 }
 
-func newLRU(n int) *lru { return &lru{max: n, ll: list.New(), m: map[[32]byte]*list.Element{}} }
+// slot is an entry in the cache, and the slots of the entries used just
+// before (prev) and after (next) it, -1 at either end.
+type slot struct {
+	entry
+	prev, next int32
+}
+
+func newLRU(n int) *lru { return &lru{max: n, m: map[[32]byte]int32{}, head: -1, tail: -1} }
+
+// len is how many entries c holds.
+func (c *lru) len() int { return len(c.m) }
+
+// reset forgets every entry.
+func (c *lru) reset() {
+	c.slots, c.head, c.tail = nil, -1, -1
+	clear(c.m)
+}
+
+// oldestFirst calls f with each entry, from the one used longest ago.
+func (c *lru) oldestFirst(f func(*entry)) {
+	for i := c.tail; i >= 0; i = c.slots[i].prev {
+		f(&c.slots[i].entry)
+	}
+}
+
+// unlink takes slot i out of the order.
+func (c *lru) unlink(i int32) {
+	s := &c.slots[i]
+	if s.prev >= 0 {
+		c.slots[s.prev].next = s.next
+	} else {
+		c.head = s.next
+	}
+	if s.next >= 0 {
+		c.slots[s.next].prev = s.prev
+	} else {
+		c.tail = s.prev
+	}
+}
+
+// toFront makes slot i, out of the order, the newest.
+func (c *lru) toFront(i int32) {
+	s := &c.slots[i]
+	s.prev, s.next = -1, c.head
+	if c.head >= 0 {
+		c.slots[c.head].prev = i
+	}
+	c.head = i
+	if c.tail < 0 {
+		c.tail = i
+	}
+}
 
 // learnt notes k for the next write of the cache file.
 func (c *lru) learnt(k [32]byte) {
@@ -934,17 +992,20 @@ func (c *lru) learnt(k [32]byte) {
 }
 
 func (c *lru) get(k [32]byte) ([]redact.Found, bool) {
-	e, ok := c.m[k]
+	i, ok := c.m[k]
 	if !ok {
 		return nil, false
 	}
-	c.ll.MoveToFront(e)
-	return e.Value.(*entry).fs, true
+	if i != c.head {
+		c.unlink(i)
+		c.toFront(i)
+	}
+	return c.slots[i].fs, true
 }
 
 func (c *lru) put(k [32]byte, fs []redact.Found) {
-	if e, ok := c.m[k]; ok {
-		if en := e.Value.(*entry); !slices.Equal(en.fs, fs) {
+	if i, ok := c.m[k]; ok {
+		if !slices.Equal(c.slots[i].fs, fs) {
 			c.learnt(k)
 		}
 	} else {
@@ -955,15 +1016,28 @@ func (c *lru) put(k [32]byte, fs []redact.Found) {
 
 // place is put for what the cache file holds already (loadCache).
 func (c *lru) place(k [32]byte, fs []redact.Found) {
-	if e, ok := c.m[k]; ok {
-		c.ll.MoveToFront(e)
-		e.Value.(*entry).fs = fs
+	if i, ok := c.m[k]; ok {
+		if i != c.head {
+			c.unlink(i)
+			c.toFront(i)
+		}
+		c.slots[i].fs = fs
 		return
 	}
-	c.m[k] = c.ll.PushFront(&entry{k, fs})
-	for c.ll.Len() > c.max {
-		e := c.ll.Back()
-		c.ll.Remove(e)
-		delete(c.m, e.Value.(*entry).k)
+	if c.max <= 0 {
+		return
 	}
+	var i int32
+	if len(c.slots) < c.max {
+		i = int32(len(c.slots))
+		c.slots = append(c.slots, slot{})
+	} else {
+		// full: the oldest entry's slot is the new one's
+		i = c.tail
+		c.unlink(i)
+		delete(c.m, c.slots[i].k)
+	}
+	c.slots[i].entry = entry{k, fs}
+	c.toFront(i)
+	c.m[k] = i
 }

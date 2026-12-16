@@ -18,7 +18,7 @@ import (
 // OpenAI's Decisions API (/v1/decisions) and System One (/v1/systemone)
 // ask the same thing in two shapes, so a request at either reaches a
 // model that answers only the other (wudi_boy on Discord): a Decisions
-// request to Bailian's decision-model-preview, Ark's, a Jev, a Clef, a
+// request to Bailian's decision-model, Ark's, a Jev, a Clef, a
 // plugin's decision model or a group of them is asked as System One, and
 // a System One request to gpt-6-luna as Decisions; each answer comes back
 // in the shape it was asked in.
@@ -70,9 +70,10 @@ type systemOneTarget struct {
 
 // takesImages is whether the model takes a System One request's images:
 // a Clef on Workers AI does, Google's gemini-decision-1 does (as image
-// blocks of its input), and another magpie passes them on.
+// blocks of its input), Perplexity's deciders do (as image_url parts of
+// their state), and another magpie passes them on.
 func (t systemOneTarget) takesImages() bool {
-	if t.p.IsRemoteMagpie() || t.p.DecideVia() == provider.ViaGoogle {
+	if via := t.p.DecideVia(); t.p.IsRemoteMagpie() || via == provider.ViaGoogle || via == provider.ViaPerplexity {
 		return true
 	}
 	return t.p.DecideVia() == provider.ViaCloudflare && provider.CloudflareClef(t.model)

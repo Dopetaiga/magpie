@@ -277,6 +277,12 @@ type SubscriptionQuota struct {
 	// account's balance with others (balance_shared.go): the name of the
 	// first of them, whose card shows it once for all
 	SharedBalance string `json:"sharedBalance,omitempty"`
+	// CreditsPool is set on each ChatGPT account whose Balance is its
+	// workspace's credits, another account of that workspace being signed
+	// in too (credits_pool.go): the name of the first of them, the same on
+	// each, so a sum counts the credits once. Set as cards are handed out,
+	// never cached.
+	CreditsPool string `json:"creditsPool,omitempty"`
 	// SamePlan is set on a ChatGPT API account's row in the account lists
 	// (LoginUsageShown) that shows the reading of the Codex account that
 	// is the same ChatGPT account: that Codex account's user, whose card
@@ -287,7 +293,11 @@ type SubscriptionQuota struct {
 	// doesn't say which).
 	Until *time.Time `json:"until,omitempty"`
 	Renew string     `json:"renew,omitempty"`
-	Error string     `json:"error,omitempty"`
+	// SignInEnds is, on a Claude account's card, when its sign-in ends,
+	// set within claudeEndsWithin of it or past it (withSignInEnds), and
+	// told a magpie reading this one's cards; nil otherwise. Never cached.
+	SignInEnds *time.Time `json:"signInEnds,omitempty"`
+	Error      string     `json:"error,omitempty"`
 	// PluginError is an Error a plugin's own usage read gave, in its own
 	// words: magpie has no reading of it to say better, so the GUI shows
 	// it on the card rather than only in a tooltip (aqiu817/magpie-sensenova#1).
@@ -513,25 +523,35 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		})
 	}
 	pending := c.pending
+	if have || pending == nil {
+		// answered from the copy as it stood when it was found kept, taken
+		// in the same hold (c.data is only ever replaced, never changed in
+		// place): taken after letting go, a refresh landing in between
+		// (one with no account replaces every card) or an account change
+		// emptying the cache (forgetAccountCaches) was the answer, and a
+		// kept copy came back as no card at all (#10132)
+		data := c.data
+		c.Unlock()
+		return withDailyCredits(withHeardClaudeCards(visibleQuotas(data)), time.Now())
+	}
 	c.Unlock()
-	if !have && pending != nil {
-		select {
-		case <-pending:
-		case <-ctx.Done():
-			// the caller stopped waiting before the first read since
-			// magpie started landed: a new `magpie quota` process, whose
-			// 15 seconds ran out while an account was still being read.
-			// Nothing said meant every account's card was gone, and the
-			// CLI then called the provider a key with no balance endpoint
-			// (#9061). What was kept stands, saying it wasn't read now.
-			out := visibleQuotas(stillReading(keptCards()))
-			return withDailyCredits(withHeardClaudeCards(out), time.Now())
-		}
+	// nothing kept: the read under way is waited for
+	select {
+	case <-pending:
+	case <-ctx.Done():
+		// the caller stopped waiting before the first read since
+		// magpie started landed: a new `magpie quota` process, whose
+		// 15 seconds ran out while an account was still being read.
+		// Nothing said meant every account's card was gone, and the
+		// CLI then called the provider a key with no balance endpoint
+		// (#9061). What was kept stands, saying it wasn't read now.
+		out := visibleQuotas(stillReading(keptCards()))
+		return withDailyCredits(withHeardClaudeCards(out), time.Now())
 	}
 	c.Lock()
-	out := visibleQuotas(c.data)
+	data := c.data
 	c.Unlock()
-	return withDailyCredits(withHeardClaudeCards(out), time.Now())
+	return withDailyCredits(withHeardClaudeCards(visibleQuotas(data)), time.Now())
 }
 
 // errStillReading is a card's ReadError when its reading kept stands in
@@ -874,17 +894,10 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 	return out
 }
 
+// accountJSON reads an account's JSON at url into dst, tried again when
+// the way to the vendor fails under it (accountGet).
 func accountJSON(ctx context.Context, url, token string, headers map[string]string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	res, err := Keyed(http.DefaultClient).Do(req)
+	res, err := accountGet(ctx, url, token, headers)
 	if err != nil {
 		return err
 	}
@@ -1024,24 +1037,76 @@ var claudeUsageWait = func() time.Duration {
 }
 
 // claudeUsedSince says whether Claude Code was used since t: one of its
-// sessions (a .jsonl in a project's folder under its projects/) was written
-// to since. A var so tests can say.
+// sessions (a .jsonl in a project's folder under its projects/, or in a
+// folder of the user's below it, or a subagent's of a session written to
+// lately) was written to since. A var so tests can say.
 var claudeUsedSince = func(t time.Time) bool {
 	projects := filepath.Join(filepath.Dir(claudeCredentialsPath()), "projects")
 	dirs, _ := os.ReadDir(projects)
 	for _, d := range dirs {
-		root := filepath.Join(projects, d.Name())
-		if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
-			continue
+		if claudeFolder(projects, d) && claudeWrittenSince(filepath.Join(projects, d.Name()), t, 0) {
+			return true
 		}
-		files, _ := os.ReadDir(root)
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".jsonl") {
+	}
+	return false
+}
+
+// claudeWrittenSince says whether a session in dir, a project's folder or
+// one below it, or a subagent of a session there written to lately, was
+// written to since t.
+func claudeWrittenSince(dir string, t time.Time, depth int) bool {
+	files, _ := os.ReadDir(dir)
+	var folders []os.DirEntry
+	mod := map[string]time.Time{}
+	for _, f := range files {
+		name := f.Name()
+		if strings.HasSuffix(name, ".jsonl") && !f.IsDir() {
+			fi, err := f.Info()
+			if err != nil {
+				continue
+			}
+			if fi.ModTime().After(t) {
+				return true
+			}
+			mod[strings.TrimSuffix(name, ".jsonl")] = fi.ModTime()
+		} else if name != "tool-results" && claudeFolder(dir, f) {
+			folders = append(folders, f)
+		}
+	}
+	recent := t.Add(-claudeSubagentsRecent)
+	for _, f := range folders {
+		name, path := f.Name(), filepath.Join(dir, f.Name())
+		if m, ok := mod[name]; ok || claudeSessionID(name) {
+			if ok && m.After(recent) && claudeSubagentWrittenSince(filepath.Join(path, "subagents"), t, 0) {
+				return true
+			}
+		} else if name == "subagents" && depth > 0 {
+			if claudeSubagentWrittenSince(path, t, 0) {
+				return true
+			}
+		} else if depth < claudeTreeDepth && claudeWrittenSince(path, t, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeSubagentWrittenSince says whether a subagent's file in dir, a
+// session's subagents/ (depth 0) or a folder below it, was written to
+// since t.
+func claudeSubagentWrittenSince(dir string, t time.Time, depth int) bool {
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		name := f.Name()
+		if !f.IsDir() && strings.HasSuffix(name, ".jsonl") {
+			if depth > 0 && !strings.HasPrefix(name, "agent-") {
 				continue
 			}
 			if fi, err := f.Info(); err == nil && fi.ModTime().After(t) {
 				return true
 			}
+		} else if depth < claudeTreeDepth && claudeFolder(dir, f) && claudeSubagentWrittenSince(filepath.Join(dir, name), t, depth+1) {
+			return true
 		}
 	}
 	return false

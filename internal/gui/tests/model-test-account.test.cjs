@@ -101,10 +101,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.ok(await pick.getByText(PICKS[2].name, { exact: true }).evaluate((n) =>
         n.offsetHeight > parseFloat(getComputedStyle(n).lineHeight)), "long names wrap to show their suffix");
       await search.press("ArrowUp");
-      assert.ok(await pick.evaluate((m) => m.scrollTop > 0), "the last account is scrolled into view");
       for (const { name } of [...PICKS].reverse()) {
         const row = pick.locator(".pm-item:focus");
         assert.equal(await row.locator(".pm-name").textContent(), name);
+        // WebKit can move focus before it scrolls the row into the menu.
+        await page.waitForFunction((b) => {
+          const menu = b.closest(".proto-menu").getBoundingClientRect();
+          const r = b.getBoundingClientRect();
+          return b === document.activeElement && r.top >= menu.top && r.bottom <= menu.bottom;
+        }, await row.elementHandle());
+        if (name === PICKS.at(-1).name) assert.ok(await pick.evaluate((m) => m.scrollTop > 0), "the last account is scrolled into view");
         assert.ok(await row.evaluate((b) => {
           const r = b.getBoundingClientRect();
           return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.x + r.width / 2, y)));
