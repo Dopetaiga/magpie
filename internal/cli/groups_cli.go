@@ -52,6 +52,9 @@ const groupUsage = `usage:
                                           classify-image=yes (the classifier, when it takes images, is shown the
                                           first image of the message made small, 384 px, sent to its provider;
                                           classify-image=no, the default, tells it how many there are),
+                                          wait-full=yes (a member whose requests at once are all out keeps the
+                                          request waiting for it, within its queue size and wait, rather than
+                                          the next member taking it; wait-full=no, the default, moves it on),
                                           pick=<model> (routing=manual, every request to that one of its models),
                                           review=<model> (the member that checks the others' final answers before
                                           the agent has them, and answers again one it finds wrong; those answers
@@ -446,6 +449,15 @@ func editDistance(a, b string) int {
 	return prev[len(b)]
 }
 
+// meantWords points a pattern that matches nothing to the one its writer
+// most likely meant (provider.PatternMeant), when there is one.
+func meantWords(meant string) string {
+	if meant == "" {
+		return ""
+	}
+	return "; " + meant + " matches"
+}
+
 // applyGroupPairs sets a group's fields from k=v pairs. id is taken only
 // where allowID (a new group's).
 func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (string, error), allowID bool) error {
@@ -461,7 +473,15 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				if err != nil {
 					return nil, err
 				}
-				patterns = append(patterns, ps...)
+				for _, p := range ps {
+					// one that matches nothing as typed is kept as meant,
+					// as the group editor adds it (PatternMeant)
+					if alt, ms := provider.PatternMeant(p); alt != "" {
+						fmt.Printf("%s matches no provider/model id; kept as %s (%d models)\n", p, alt, len(ms))
+						p = alt
+					}
+					patterns = append(patterns, p)
+				}
 				continue
 			}
 			id, err := resolve(m)
@@ -642,6 +662,17 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 			default:
 				err = fmt.Errorf("classify-image=yes (the classifier shown the message's first image, made small, when it takes images) or classify-image=no, not %q", v)
 			}
+		case "wait-full", "waitfull":
+			// a member only at its requests at once keeps the request
+			// waiting for it, within its queue (Goodwu on Discord)
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "yes", "on", "true":
+				g.WaitFull = true
+			case "no", "off", "false", "":
+				g.WaitFull = false
+			default:
+				err = fmt.Errorf("wait-full=yes (a request waits for a member whose requests at once are all out, within its queue) or wait-full=no, not %q", v)
+			}
 		case "fast":
 			// the members sent in their vendor's fast mode, as they are in
 			// the group
@@ -721,7 +752,7 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				g.Review, err = pickMember(g.Members, v)
 			}
 		default:
-			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, fast, ultra, speed, standard, weight, listed; magpie group help)", k)
+			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, wait-full, fast, ultra, speed, standard, weight, listed; magpie group help)", k)
 		}
 		if err != nil {
 			return err
@@ -1151,7 +1182,10 @@ func catalogByID() map[string]provider.Entry {
 // servedEntry is the served model a member names: one saved in another
 // case than its provider lists the model by is that model, as the gateway
 // takes it (provider's listedSpelling; @CHENGJIAHEGOXIS on X:
-// deepseek-agents/DeepSeek-V4-Pro read "not served").
+// deepseek-agents/DeepSeek-V4-Pro read "not served"). A member its
+// provider serves without listing (codex/codex-auto-review, or a model
+// typed for a provider with no picks and no fetched list) falls back to
+// provider.ResolveRoute, as the gateway and Routing page do (#10276).
 func servedEntry(names map[string]provider.Entry, model string) (provider.Entry, bool) {
 	if e, ok := names[model]; ok {
 		return e, true
@@ -1163,8 +1197,14 @@ func servedEntry(names map[string]provider.Entry, model string) (provider.Entry,
 			found = id
 		}
 	}
-	e, ok := names[found]
-	return e, ok && found != ""
+	if found != "" {
+		e, ok := names[found]
+		return e, ok
+	}
+	if p, m, ok := provider.ResolveRoute(model); ok {
+		return provider.Entry{ID: p.ID + "/" + m, Provider: &p, Model: m, Name: m}, true
+	}
+	return provider.Entry{}, false
 }
 
 // groups: `magpie groups`
@@ -1364,7 +1404,7 @@ func groups() error {
 		}
 		for _, h := range provider.PatternHits(g) {
 			if h.Models == 0 {
-				ms = append(ms, amber.Render(h.Pattern+" (matches nothing)"))
+				ms = append(ms, amber.Render(h.Pattern+" (matches nothing"+meantWords(h.Meant)+")"))
 			} else {
 				ms = append(ms, muted.Render(fmt.Sprintf("%s (%d)", h.Pattern, h.Models)))
 			}
@@ -1473,7 +1513,7 @@ func showGroup(g provider.Group) error {
 		}
 		switch h.Models {
 		case 0:
-			kv(k, h.Pattern+amber.Render("  matches nothing now"))
+			kv(k, h.Pattern+amber.Render("  matches nothing now"+meantWords(h.Meant)))
 		case 1:
 			kv(k, h.Pattern+muted.Render("  1 model"))
 		default:
@@ -1512,6 +1552,9 @@ func showGroup(g provider.Group) error {
 	}
 	if g.ClassifyImage {
 		kv("classify-image", "yes"+muted.Render("  the classifier, when it takes images, is shown the message's first image, made small"))
+	}
+	if g.WaitFull && g.Routing != provider.Manual {
+		kv("wait-full", "yes"+muted.Render("  a member whose requests at once are all out keeps the request waiting for it"))
 	}
 	if u := groupUses()[g.ID]; len(u) > 0 {
 		kv("used by", green.Render(strings.Join(u, ", ")))
