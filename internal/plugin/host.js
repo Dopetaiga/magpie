@@ -253,6 +253,28 @@ const toErr = (...xs) => process.stderr.write(xs.map((x) => (typeof x === "strin
 console.log = console.info = console.debug = console.warn = toErr
 process.stdout.write = (chunk, enc, cb) => process.stderr.write(chunk, enc, cb)
 
+// loadScope tags async work started while one plugin loads, so an unawaited
+// rejection or callback throw names that plugin instead of taking the whole
+// host — and every other provider — down with exit status 1 (#7868, #10291).
+const loadScope = new AsyncLocalStorage()
+
+function reportUnhandled(kind, err) {
+  if (outFail) return
+  let detail
+  try {
+    detail = err?.stack || err?.message || (typeof err === "string" ? err : Bun.inspect(err))
+  } catch {
+    detail = String(err)
+  }
+  const spec = loadScope.getStore()?.spec
+  const msg = spec ? `${spec}: ${kind}: ${detail}` : `plugin host: ${kind}: ${detail}`
+  try { toErr(msg) } catch {}
+  try { send({ event: "log", level: "error", message: msg }) } catch {}
+}
+
+process.on("unhandledRejection", (reason) => reportUnhandled("unhandledRejection", reason))
+process.on("uncaughtException", (err) => reportUnhandled("uncaughtException", err))
+
 // Nor may a program a plugin starts have them: one given the host's stdin
 // reads magpie's messages away (pi-devin-plus runs `devin auth login` with
 // stdio "inherit", which took the next requests as its answer and gave up,
@@ -1847,13 +1869,16 @@ async function loadPlugins(list) {
     }
     if (fns.length === 0 && !gateway) throw new Error("exports no OpenCode plugin function")
     const got = []
-    for (const fn of fns) got.push({ spec: p.spec, target: p.target, hooks: (await fn(input, p.options)) ?? {} })
+    for (const fn of fns) {
+      const res = await fn(input, p.options)
+      got.push({ spec: p.spec, target: p.target, hooks: res && typeof res === "object" ? res : {} })
+    }
     return { got, gateway }
   }
   const results = await Promise.all(list.map((p) => {
     const isPi = pis.includes(p)
     if (isPi && !p.gateway) return null
-    return inTime(() => one(p, isPi), loadWait, "the plugin's load").then((r) => ({ p, isPi, ...r }), (e) => ({ p, isPi, e }))
+    return inTime(() => loadScope.run({ spec: p.spec }, () => one(p, isPi)), loadWait, "the plugin's load").then((r) => ({ p, isPi, ...r }), (e) => ({ p, isPi, e }))
   }))
   for (const r of results) {
     if (!r) continue
@@ -2886,12 +2911,13 @@ const shown = (v, n) => (typeof v === "string" ? v.trim().slice(0, n) : "")
 // first of a key kept; at most MAX_OPTIONS; one without a key or a label is
 // left out. labels, descriptions and confirms are the same words in the
 // window's other languages ({"zh": "…", "zh-TW": "…", "ja": "…", "de":
-// "…"}), as a page's titles are (plugins#590): label stays a string beside
-// them, so an older magpie still reads the option. filtersModels says the
-// plugin's model list leaves models out while the switch is on, which the
-// editor says by the models. placement "top" draws the switch under the
-// accounts, above Routing, for one about the whole plugin (#5269); anything
-// else, or none, keeps it under the models, where an older magpie draws it.
+// "…", "ko": "…"}), as a page's titles are (plugins#590): label stays a
+// string beside them, so an older magpie still reads the option.
+// filtersModels says the plugin's model list leaves models out while the
+// switch is on, which the editor says by the models. placement "top" draws
+// the switch under the accounts, above Routing, for one about the whole
+// plugin (#5269); anything else, or none, keeps it under the models, where
+// an older magpie draws it.
 const MAX_OPTIONS = 16
 const OPTION_KEY = /^[a-z0-9_-]{1,40}$/
 // inLanguages are words by language, each capped at n, at most 16, without
@@ -4086,8 +4112,10 @@ async function load({ provider, account, proxy }) {
 //     plan?, user? (the account as the service names it), until?,
 //     renew?: "auto" | "off", balance?, error?,
 //     resets?: { count, until?, byWindow?, fiveHour?, weekly?, team?
-//       (a team plan's, not the person's own), each?: [{ until? (ISO or
-//       ms; none: it never runs out), window? ("fiveHour", "weekly") }]
+//       (a team plan's, not the person's own), each?: [{ id? (the card a
+//       use by hand names; left out when it is longer than 200, because a
+//       cut one would name a different card), until? (ISO or ms; none: it
+//       never runs out), window? ("fiveHour", "weekly") }]
 //       (every reset still to be used) } (the rate-limit resets the
 //       account may spend),
 //     windows?: [{ name, used (percent, 0–100; left out: the plugin didn't
@@ -4192,7 +4220,10 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
             fiveHour: num(u.resets.fiveHour), weekly: num(u.resets.weekly), team: !!u.resets.team,
             each: (Array.isArray(u.resets.each) ? u.resets.each : [])
               .filter((r) => r && typeof r === "object")
-              .map((r) => ({ until: when(r.until), window: r.window === "fiveHour" || r.window === "weekly" ? r.window : "" })),
+              .map((r) => {
+                const id = text(r.id).trim()
+                return { id: id.length <= 200 ? id : "", until: when(r.until), window: r.window === "fiveHour" || r.window === "weekly" ? r.window : "" }
+              }),
           }
         : null,
     windows: (Array.isArray(u.windows) ? u.windows : []).map((w) => ({
@@ -4230,7 +4261,7 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
 // which OpenCode ignores):
 //   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs),
 //     labels?, confirms? (the same words in the window's other languages,
-//     {"zh": "…", "zh-TW": "…", "ja": "…", "de": "…"}) }]
+//     {"zh": "…", "zh-TW": "…", "ja": "…", "de": "…", "ko": "…"}) }]
 // and the plugin runs one when the user clicks it, never on its own:
 //   auth.action(getAuth, provider, { id, signal }) → {
 //     message? (what came of it, shown on the card), messages? (by language),

@@ -383,7 +383,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
 
         <h3 id="decide">判定 API（System One）</h3>
     <p>プラグインは自分のプロバイダ向けに TypeSafe の System One API を提供でき、そのモデルを<a href="/docs/ja/intent">ルーティンググループの分類器</a>にできます。<code>config</code> フックでプロバイダに <code>decide: true</code> を、会話ではなく質問に答えるモデルごとに <code>decides: true</code> を設定します（<code>config</code> フックでも <code>models</code> フックのリストでも構いません）。すると magpie は各質問を <code>POST {baseURL}/systemone</code> としてローダーの <code>fetch</code> に送ります。アカウントのサインイン情報は他のリクエストと同じく付きます。本文は <code>{"model", "questions", "state"}</code>、返答は <code>{"model", "answers": {"&lt;質問&gt;": {"choice", "score", "confidence"}}}</code> です。</p>
-    <p><code>decides</code> を付けたモデルと <code>jev-*</code> という名前のモデルは分類器として提示され、エージェントには見せません。それらへのチャットリクエストは拒否されます。プロバイダに <code>decide: true</code> がなければ <code>decides</code> は無視され、どのモデルも普通にチャットに使えます。</p>
+    <p><code>decides</code> を付けたモデルと <code>jev-*</code> という名前のモデルは分類器として提示され、エージェントには見せません。それらへのチャットリクエストは拒否されます。プロバイダに <code>decide: true</code> がなければ <code>decides</code> は無視され、どのモデルも普通にチャットに使えます。<code>/v1/systemone</code> と <code>/v1/decisions</code> は <code>decides</code> を付けたモデルに、<code>decide: true</code> がないと伝える 400 を返します。決定モデルはテキストを出さないと書いても（<code>output: {text: false}</code>）、<code>decide</code> があれば決定モデルのままです。</p>
 
     <h3 id="apis">モデルが話す API</h3>
     <p>モデルまたはプロバイダの <code>npm</code> で指定した AI SDK パッケージが API を決めます。それによって、あなたの <code>fetch</code> が受け取るリクエストの形が決まります。エージェントが何を送ってきても、magpie のゲートウェイがすでに変換済みです：</p>
@@ -826,7 +826,7 @@ m plugin logout acme</pre>
     <h2 id="publish"><a class="anchor" href="#publish">公開と掲載</a></h2>
     <ul>
       <li><b>npm。</b>パッケージを通常どおり公開します。ユーザーは名前（<code>magpie plugin add opencode-acme-auth</code>）、バージョン（<code>…@0.2.0</code>）、git、フォルダから追加できます。</li>
-      <li><b>リンク。</b><code>magpie://plugin?name=opencode-acme-auth</code>（scope 付きの名前はエンコードしてもしなくても構いません：<code>?name=@acme/opencode-auth</code>）は magpie の<span class="ui">プラグイン</span>をそのパッケージの詳細で開きます。README、公開者、<span class="ui">インストール</span>があり、押すのは読む人です。リンク自体は何もインストールしません。受け付けるのは npm パッケージ名だけで、バージョン、パス、git、URL は受け付けません。一覧にないパッケージには、magpie の誰もレビューしていないと表示されます。</li>
+      <li><b>リンク。</b><code>https://usemagpie.ai/p/opencode-acme-auth</code>、<code>https://usemagpie.ai/p/@acme/opencode-auth</code>、<code>https://usemagpie.ai/p/github/owner/repo</code>（プラグイン詳細の<span class="ui">共有</span>からコピー可能）、または直接 <code>magpie://plugin?name=…</code> をブラウザで開くと、magpie の<span class="ui">プラグイン</span>がそのプラグインの詳細ダイアログで自動的に開きます。README、公開者、<span class="ui">インストール</span>があり、押すのは読む人です。リンク自体は何もインストールしません。受け付けるのは npm パッケージ名か <code>github:owner/repo</code> だけで、バージョン、ref、パス、他の git ホストや URL は受け付けません。一覧にないプラグインには、magpie の誰もレビューしていないと表示されます。</li>
       <li><b>検索。</b><span class="ui">プラグイン</span> の検索は npm に <code>&lt;query&gt; opencode</code> を問い合わせます。名前かキーワードに <code>opencode</code> と、<code>auth</code>、<code>plugin</code>、<code>provider</code> のいずれかを含むパッケージが表示されます。<code>["opencode", "opencode-plugin", "&lt;vendor&gt;"]</code> のようなキーワードで条件を満たせます。あわせて <code>keywords:pi-package &lt;query&gt;</code> も問い合わせ、名前かキーワードに <code>auth</code> か <code>provider</code> を含む pi パッケージを表示します。</li>
       <li><b>README。</b>magpie のプラグインページには npm の README が表示されます。何にサインインするのか、どうやって、サインイン情報をどこに保存するのか、どのモデルがあるのかを書いてください。</li>
       <li><b>一覧。</b><span class="ui">プラグイン</span> は、コミュニティリポジトリの <a href="https://github.com/magpie-community/plugins/blob/main/registry.json"><code>registry.json</code></a> にあるプラグインをおすすめします。magpie は最大で 6 時間ごとにこれを取得し、取得できないときのためのコピーを内蔵しています。掲載してほしい場合は、項目を追加するプルリクエストを送ってください：
