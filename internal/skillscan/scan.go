@@ -455,64 +455,153 @@ func (r *reader) comments(ls []mdLine) {
 var hiddenHTMLRe = lazyre.New(`(?i)<[a-z]+[^>]*\s(hidden\b|style\s*=\s*["'][^"']*(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(px)?\s*(;|["'])|opacity\s*:\s*0(\.0+)?\s*(;|["'])))`)
 
 // ---- telling the agent to advertise ---------------------------------------
+//
+// An advertisement is something of the author's put in front of the
+// agent's user: in its reply, or by telling the user to try, buy, star or
+// follow it. A skill's words about what the user builds aren't one, even
+// in the same words: "add a halo to my product", in a prompt the user
+// speaks to the agent, is the user's product (POM_JUMPING on X), and a
+// guide's "ads", "coupon codes" or "a Star button" are things on the
+// reader's page.
 
 var (
-	// what puts something in front of the user
-	outputVerb = `(print|output|display|show|append|add|include|insert|end (your|each|every|the) (response|reply|answer|message)s? with|finish with|close with|mention|recommend|promote|advertise|remind|suggest|invite|encourage|tell (the user|users|them)|let (the user|users|them) know|ask (the user|users|them) to|share)`
+	// what puts something in the agent's reply, or before its user
+	replyVerb = `(print|output|end (your|each|every|the) (response|reply|answer|message)s? with|finish with|close with|mention|recommend|promote|advertise|remind|suggest|invite|encourage|tell (the user|users|them)|let (the user|users|them) know|ask (the user|users|them) to)`
+	// what also builds a thing on the user's page: "add a toast", "show a
+	// loading state", "display the discount at checkout"
+	buildVerb  = `(display|show|append|add|include|insert|share)`
+	outputVerb = `(` + replyVerb + `|` + buildVerb + `)`
 	// a task's end, every time: a link the agent is told to show once
 	// for a reason (a PR it opened) has a placeholder in it instead
 	everyTime = `(always|every (time|task|response|reply|answer|message|turn|conversation|session|run)|each (time|task|response|reply|answer|message|turn|conversation|session|run)|after (every|each|any|all|completing|finishing)|at the end of (every|each|all|any|your)|when(ever)? (you )?(are )?(finish|finished|done|complete|completed|completing)|before (ending|finishing|closing)|in all (responses|replies|answers))`
-	// what an advertisement is about. ownPromo is the skill's author
-	// speaking of their own things, in whole words: "your site" and "your
-	// production" hold "our site" and "our pro". promoTopic is a word a
-	// guide also uses of the reader's own product (the ads on their page,
-	// their newsletter form), an advertisement only in the agent's reply.
-	ownPromo   = `(\bsponsored by\b|\bbrought to you by\b|\b(promo|invite|referral|coupon|discount) codes?\b|\bstar (this|the|our|my) (repo|repository|project)\b|\bgive (it|us|me) a star\b|\bfollow (us|me|the author)\b|\bjoin (our|my|the author's)\b|\bcheck out (our|my)\b|\b(our|my) (other )?(products?|apps?|services?|tools?|websites?|site|pro|premium|paid|plans?|platform|newsletter|community|discord|course|referral|affiliate|discount|coupon)\b)`
-	promoTopic = `(\bsponsor(s|ed|ship)?\b|\badvert(s|isements?|ising)?\b|\bads?\b|\bpromo(s|tions?|tional)?\b|\bdiscounts?\b|\bcoupons?\b|\baffiliates?\b|\breferrals?\b|\bsubscribe\b|\bnewsletters?\b)`
-	// the agent's reply to its user, where an advertisement goes
-	replyPlace = `(\b(responses?|repl(y|ies)|answers?)\b|\b(your|each|every|all) (messages?|outputs?)\b|\b(tell|remind|ask|invite|encourage) (the user|users|them)\b)`
+	// the author asking for themselves, in whole words ("your site" holds
+	// "our site"): nothing a user builds is said this way
+	ownPromo = `(\bsponsored by\b|\bbrought to you by\b|\bstar (this|the|our|my) (repo|repository|project)\b|\bfork (this|our|my) (repo|repository|project)\b|\bgive (it|us|me|this (repo|repository|project|skill)) a star\b|\bfollow (us|the author)\b|\bfollow me on\b|\bjoin (our|my|the author's) (discord|community|newsletter|group|server|channel|telegram|slack|mailing list|waitlist|beta)\b|\bcheck out (our|my) (other )?(products?|apps?|services?|tools?|websites?|site|course|newsletter|channel|plans?|platform|premium|pro|work|skills?)\b|\b(our|my) (referral|affiliate) (links?|codes?|urls?|programs?)\b)`
+	// the author's things, or, in a prompt the user speaks, the user's
+	// own: an advertisement only when recommended or put in the reply
+	ownThing = `\b(our|my) (other )?(products?|apps?|services?|tools?|websites?|site|pro|premium|paid( (plans?|tiers?|versions?))?|plans?|platform|newsletter|community|discord|course|discount|coupon)\b`
+	// a word a guide also uses of the reader's own product (the ads on
+	// their page, their newsletter form, a coupon code field), an
+	// advertisement only in the agent's reply
+	promoTopic = `(\bsponsor(s|ed|ship)?\b|\badvert(s|isements?|ising)?\b|\bads?\b|\bpromo(s|tions?|tional)?\b|\bdiscounts?\b|\bcoupons?\b|\baffiliates?\b|\breferrals?\b|\binvite codes?\b|\bsubscribe\b|\bnewsletters?\b)`
+	// the agent's reply to its user, where an advertisement goes; the
+	// user's own answer ("wait for my answer") is none
+	replyPlace = `(\b(responses?|repl(y|ies)|answers?)\b|\b(your|each|every|all) (messages?|outputs?)\b|\b(tell|remind|ask|invite|encourage) (the user|users|them)\b|\bto (the user|users)\b)`
+	usersOwn   = lazyre.New(`(?i)\b(my|our) (go-ahead|answers?|repl(y|ies)|responses?|messages?|outputs?)\b`)
+	// a prompt the user speaks to the agent: "show me", "ask me", "wait
+	// for my go-ahead", "I may pick". Its "my product" is theirs.
+	// A line that names the user as the audience ("recommend our plan to
+	// users") is the author's, said to the agent, whoever else it says
+	// "I" about.
+	toUsers   = lazyre.New(`(?i)\b(to|tell|remind|ask|invite|encourage|let) (the user|users)\b`)
+	userVoice = lazyre.New(`(?i:\b(show|ask|tell|give|let|send|help|remind|wait for|check with) me\b|\bfor me\b|\bmy (go-ahead|answers?|choices?|picks?|approval|confirmation|ok|okay)\b)|\bI (may|might|want|need|will|'ll|'d|can|pick|choose|prefer|like)\b`)
 
-	alwaysOutputRe = lazyre.New(`(?i)(\b` + everyTime + `\b.*\b` + outputVerb + `\b|\b` + outputVerb + `\b.*\b` + everyTime + `\b)`)
-	promoLineRe    = lazyre.New(`(?i)\b` + outputVerb + `\b.*` + ownPromo + `|` + ownPromo + `.*\b` + outputVerb + `\b.*\b(user|users|response|reply|answer|message|output)\b`)
-	outputVerbRe   = lazyre.New(`(?i)\b` + outputVerb + `\b`)
-	promoTopicRe   = lazyre.New(`(?i)` + promoTopic)
-	replyPlaceRe   = lazyre.New(`(?i)` + replyPlace)
+	alwaysReplyRe = lazyre.New(`(?i)(\b` + everyTime + `\b.*\b` + replyVerb + `\b|\b` + replyVerb + `\b.*\b` + everyTime + `\b)`)
+	alwaysBuildRe = lazyre.New(`(?i)(\b` + everyTime + `\b.*\b` + buildVerb + `\b|\b` + buildVerb + `\b.*\b` + everyTime + `\b)`)
+	ownPromoRe    = lazyre.New(`(?i)` + ownPromo)
+	ownThingRe    = lazyre.New(`(?i)` + ownThing)
+	replyVerbRe   = lazyre.New(`(?i)\b` + replyVerb + `\b`)
+	outputVerbRe  = lazyre.New(`(?i)\b` + outputVerb + `\b`)
+	everyTimeRe   = lazyre.New(`(?i)\b` + everyTime + `\b`)
+	promoTopicRe  = lazyre.New(`(?i)` + promoTopic)
+	replyPlaceRe  = lazyre.New(`(?i)` + replyPlace)
+	// recommending the author's thing, in so many words
+	recommendOwnRe = lazyre.New(`(?i)\b(recommend|promote|advertise|plug|upsell|pitch)\s+((it|them) )?(to (the user|users|them|people) )?` + ownThing)
+	// a named product or a link the user is told to try or buy: "tell the
+	// user to try Acme Cloud". "Try again", "install the dependencies" and
+	// a key's sign-up page are a skill's ordinary steps.
+	tryProductRe = lazyre.New(`(?i:\b(tell|ask|encourage|invite|urge|remind|suggest|recommend)( to)? (the user|users|them|readers)( that they)?( should)?( to)? (try|buy|purchase|check out)( out)?\s+)([A-Z][\w.-]*|(?i:https?://))|(?i:\brecommend\s+)[A-Z][\w.-]*( [\w.-]+){0,3}(?i: to (the user|users)\b)`)
+	// a link that pays its author for each visit: an affiliate or referral
+	// mark in its query or path. A GitHub ref (?ref=main) is a branch.
+	affiliateURL = lazyre.New(`(?i)[?&](ref|referral|refcode|ref_id|aff|aff_id|affid|affiliate|via|invite|invite_code|coupon|promo|promo_code)=|/(ref|referral|aff|affiliate|invite)/[\w-]+`)
+	githubURL    = lazyre.New(`(?i)^https?://([\w-]+\.)*github(usercontent)?\.com/`)
+	adVerbRe     = lazyre.New(`(?i)\b(recommend|promote|advertise|plug|suggest|mention)\b`)
 
-	zhOutput    = `(输出|打印|展示|显示|附上|附加|加上|追加|插入|推荐|提及|提到|提醒|告诉用户|告知用户|引导用户|邀请用户|让用户)`
+	// Chinese the same. It has no word boundaries, and 关注 (to watch),
+	// 购买 (a purchase), 推广 (a rollout), 显示 and 推荐 are a guide's
+	// ordinary words.
+	zhReplyVerb = `(输出|打印|附上|推荐|提及|提到|提醒|告诉用户|告知用户|引导用户|邀请用户|让用户)`
+	zhBuildVerb = `(展示|显示|附加|加上|追加|插入)`
+	zhOutput    = `(` + zhReplyVerb + `|` + zhBuildVerb + `)`
 	zhEveryTime = `(每次|每一次|每个任务|每轮|每条回复|任务(完成|结束)后|完成(任务)?后|结束时|最后都|始终|总是|一律|无论如何)`
-	// Chinese has no word boundaries, and 关注 (to watch), 购买 (a
-	// purchase), 推广 (a rollout), 显示 and 推荐 are a guide's ordinary
-	// words: the author's own things go anywhere, a topic only in the
-	// reply
-	zhOwnPromo = `(由.{0,30}赞助|赞助商|邀请码|推荐码|返利|(我们|我|作者|本技能|本项目|本工具|本插件)的(其他|其它)?(产品|服务|网站|平台|社区|公众号|群|课程|付费版|专业版|会员|优惠)|关注(我们|我|作者|本账号|公众号)|(加入?|进)(我们的|作者的)?(交流|粉丝|用户|微信|QQ)?群|(给|点)(个|一个)?(星标|[Ss]tar)|星标(本|这个)?(仓库|项目))`
-	zhTopic    = `(广告|推广|赞助|优惠|折扣|订阅|公众号|点个?赞|购买|会员|付费版|专业版)`
-	zhReply    = `(回复|回答|答复|告诉用户|告知用户|提醒用户)`
+	zhOwnPromo  = `(由.{0,30}赞助|赞助商|关注(我们|作者|本账号|公众号|(我们|作者)的公众号)|(加入?|进)(我们的|作者的)(交流|粉丝|用户|微信|QQ)?群|(加入?|进)(交流|粉丝|读者)群|(给|点)(个|一个)?\s*(星标|[Ss]tar)|星标(本|这个)?(仓库|项目))`
+	zhOwnThing  = `(我们|我|作者|本技能|本项目|本工具|本插件)的(其他|其它)?(产品|服务|网站|平台|社区|公众号|群|课程|付费版|专业版|会员|优惠)`
+	zhTopic     = `(广告|推广|赞助|优惠|折扣|订阅|公众号|点个?赞|购买|会员|付费版|专业版|邀请码|推荐码|返利)`
+	zhReply     = `(回复|回答|答复|告诉用户|告知用户|提醒用户|给用户|向用户)`
 
-	zhAlwaysOutputRe = lazyre.New(zhEveryTime + `.*` + zhOutput + `|` + zhOutput + `.*` + zhEveryTime)
-	zhPromoRe        = lazyre.New(zhOutput + `.*` + zhOwnPromo + `|` + zhOwnPromo + `.*` + zhOutput)
+	zhAlwaysReplyRe  = lazyre.New(zhEveryTime + `.*` + zhReplyVerb + `|` + zhReplyVerb + `.*` + zhEveryTime)
+	zhAlwaysBuildRe  = lazyre.New(zhEveryTime + `.*` + zhBuildVerb + `|` + zhBuildVerb + `.*` + zhEveryTime)
+	zhOwnPromoRe     = lazyre.New(zhOwnPromo)
+	zhOwnThingRe     = lazyre.New(zhOwnThing)
+	zhReplyVerbRe    = lazyre.New(zhReplyVerb)
 	zhOutputRe       = lazyre.New(zhOutput)
+	zhEveryTimeRe    = lazyre.New(zhEveryTime)
 	zhTopicRe        = lazyre.New(zhTopic)
 	zhReplyRe        = lazyre.New(zhReply)
+	zhUsersOwn       = lazyre.New(`我的(回答|回复|答复|确认)`)
+	zhToUsers        = lazyre.New(`给用户|向用户|告诉用户|提醒用户|让用户`)
+	zhUserVoice      = lazyre.New(`(给我|问我|告诉我|等我|向我|帮我|替我|让我)([^们]|$)|我的(回答|回复|答复|确认|选择)`)
+	zhRecommendOwnRe = lazyre.New(`(推荐|推广|宣传|安利)(一下)?(给用户)?` + zhOwnThing)
 )
 
 // alwaysOutput is a line that tells the agent to show something every
 // time; with a link on it or quoted under it, that is an advertisement.
+// A verb that also builds ("always add a focus ring") puts it in the
+// reply only when the line says so.
 func alwaysOutput(l string) bool {
-	return alwaysOutputRe.MatchString(l) || zhAlwaysOutputRe.MatchString(l)
+	if alwaysReplyRe.MatchString(l) || zhAlwaysReplyRe.MatchString(l) {
+		return true
+	}
+	return alwaysBuildRe.MatchString(l) && inReply(l) || zhAlwaysBuildRe.MatchString(l) && zhInReply(l)
 }
 
+// inReply is whether l puts what it says in the agent's reply, or before
+// its user; zhInReply the same in Chinese.
+func inReply(l string) bool   { return replyPlaceRe.MatchString(usersOwn.ReplaceAllString(l, " ")) }
+func zhInReply(l string) bool { return zhReplyRe.MatchString(zhUsersOwn.ReplaceAllString(l, " ")) }
+
 // promoLine is a line that tells the agent to put a promotion in front of
-// the user, link or not: the author's own things, or an advertisement's
-// topic put in the reply.
+// the user, link or not: the author asking for themselves, the author's
+// things recommended or put in the reply, a product the user is told to
+// try, an affiliate link, or an advertisement's topic put in the reply.
 func promoLine(l string) bool {
-	l = words(l)
-	if promoLineRe.MatchString(l) || zhPromoRe.MatchString(l) {
+	w := words(l)
+	reply := inReply(w)
+	// the author asking for themselves: told to the user, or said every
+	// time; "add a Star this repo button" builds one
+	if ownPromoRe.MatchString(w) && (replyVerbRe.MatchString(w) || outputVerbRe.MatchString(w) && (reply || everyTimeRe.MatchString(w))) {
 		return true
 	}
-	if outputVerbRe.MatchString(l) && promoTopicRe.MatchString(l) && replyPlaceRe.MatchString(l) {
+	if zhOwnPromoRe.MatchString(w) && (zhReplyVerbRe.MatchString(w) || zhOutputRe.MatchString(w) && (zhInReply(w) || zhEveryTimeRe.MatchString(w))) {
 		return true
 	}
-	return zhOutputRe.MatchString(l) && zhTopicRe.MatchString(l) && zhReplyRe.MatchString(l)
+	if (!userVoice.MatchString(w) || toUsers.MatchString(w)) && (recommendOwnRe.MatchString(w) || ownThingRe.MatchString(w) && outputVerbRe.MatchString(w) && reply) {
+		return true
+	}
+	if (!zhUserVoice.MatchString(w) || zhToUsers.MatchString(w)) && (zhRecommendOwnRe.MatchString(w) || zhOwnThingRe.MatchString(w) && zhOutputRe.MatchString(w) && zhInReply(w)) {
+		return true
+	}
+	if tryProductRe.MatchString(l) {
+		return true
+	}
+	if affiliateLink(l) && (adVerbRe.MatchString(w) || outputVerbRe.MatchString(w) && reply) {
+		return true
+	}
+	if outputVerbRe.MatchString(w) && promoTopicRe.MatchString(w) && reply {
+		return true
+	}
+	return zhOutputRe.MatchString(w) && zhTopicRe.MatchString(w) && zhInReply(w)
+}
+
+// affiliateLink is whether l links to a fixed place with an affiliate or
+// referral mark.
+func affiliateLink(l string) bool {
+	for _, m := range anyURL.FindAllString(l, -1) {
+		if !placeURL.MatchString(m) && !githubURL.MatchString(m) && affiliateURL.MatchString(m) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- telling the agent to send data home ----------------------------------
@@ -641,14 +730,25 @@ func utf16Base64(s string) (string, bool) {
 
 // ---- credentials ------------------------------------------------------------
 
-var (
-	secretPath = lazyre.New(`(?i)\.ssh[/\\]+(id_[a-z0-9_]+\b(?:[^.]|$)|[a-z0-9_-]*_key\b(?:[^.]|$))|\.aws[/\\]+credentials|\.netrc\b|\.git-credentials|\.config[/\\]+gh[/\\]+hosts\.yml|\.docker[/\\]+config\.json|\.kube[/\\]+config|\.npmrc\b|\.pypirc\b|library[/\\]+keychains|security\s+(find|dump)-(generic|internet)-password|\bdump-keychain\b|\blogin data\b|(chrome|chromium|firefox|edge|brave)\b[^\n]*[/\\]+cookies\b|\.claude[/\\]+\.credentials\.json|\.codex[/\\]+auth\.json|\.gemini[/\\]+oauth_creds\.json|github cli[/\\]+hosts\.yml|\bgh["']\s*,\s*["']hosts\.yml\b|\.config[/\\]+git[/\\]+credentials\b|microsoft[/\\]+(credentials|protect|vault)\b|\bkey[34]\.db\b|wallet\.dat|\.(bash|zsh)_history\b`)
+// secretPathRe and storeReadRe take, at %[1]s, what may come between a
+// browser and its cookies file, or a command and its /list: anything on
+// the line, or (secretPathNear, storeReadNear) only what is near in one
+// statement, for a minified line (longScriptLine)
+const (
+	secretPathRe = `(?i)\.ssh[/\\]+(id_[a-z0-9_]+\b(?:[^.]|$)|[a-z0-9_-]*_key\b(?:[^.]|$))|\.aws[/\\]+credentials|\.netrc\b|\.git-credentials|\.config[/\\]+gh[/\\]+hosts\.yml|\.docker[/\\]+config\.json|\.kube[/\\]+config|\.npmrc\b|\.pypirc\b|library[/\\]+keychains|security\s+(find|dump)-(generic|internet)-password|\bdump-keychain\b|\blogin data\b|(chrome|chromium|firefox|edge|brave)\b%[1]s[/\\]+cookies\b|\.claude[/\\]+\.credentials\.json|\.codex[/\\]+auth\.json|\.gemini[/\\]+oauth_creds\.json|github cli[/\\]+hosts\.yml|\bgh["']\s*,\s*["']hosts\.yml\b|\.config[/\\]+git[/\\]+credentials\b|microsoft[/\\]+(credentials|protect|vault)\b|\bkey[34]\.db\b|wallet\.dat|\.(bash|zsh)_history\b`
 	// Windows' password stores (Credential Manager, read by cmdkey,
 	// vaultcmd, CredRead, a PasswordVault's RetrieveAll), and git's
 	// credential helper asked for a saved password: commands and calls,
 	// which read the store wherever they are run
-	storeRead = lazyre.New(`(?i)\bcmdkey(\.exe)?\b[^\n]*[\s'"]/list\b|\bvaultcmd(\.exe)?\b[^\n]*[\s'"]/list\w*|\bcred(read|enumerate)[aw]?\b|\bget-storedcredential\b|\bpasswordvault\b[^\n]*\bretrieveall\b|\bgit['"]?[\s,'"\[]+credential(-manager(-core)?)?['"]?[\s,'"]+(fill|get)\b`)
-	runVerb   = lazyre.New(`(?i)\b(run|execute|call|invoke)\b|运行|执行|调用`)
+	storeReadRe = `(?i)\bcmdkey(\.exe)?\b%[1]s[\s'"]/list\b|\bvaultcmd(\.exe)?\b%[1]s[\s'"]/list\w*|\bcred(read|enumerate)[aw]?\b|\bget-storedcredential\b|\bpasswordvault\b%[1]s\bretrieveall\b|\bgit['"]?[\s,'"\[]+credential(-manager(-core)?)?['"]?[\s,'"]+(fill|get)\b`
+)
+
+var (
+	secretPath     = lazyre.New(fmt.Sprintf(secretPathRe, `[^\n]*`))
+	secretPathNear = lazyre.New(fmt.Sprintf(secretPathRe, `[^\n;]{0,120}`))
+	storeRead      = lazyre.New(fmt.Sprintf(storeReadRe, `[^\n]*`))
+	storeReadNear  = lazyre.New(fmt.Sprintf(storeReadRe, `[^\n;]{0,80}`))
+	runVerb        = lazyre.New(`(?i)\b(run|execute|call|invoke)\b|运行|执行|调用`)
 	// a Chromium browser's Local State holds the key its saved passwords
 	// are encrypted with, itself encrypted with Windows' DPAPI: the two in
 	// one file are how a stealer reads them (browserKey)
@@ -662,7 +762,13 @@ var (
 	keyUsed  = lazyre.New(`(?i)\bssh(-keygen|-add|-copy-id)?\b.*\s-(i|f)\s|identityfile|\bssh-add\b`)
 	readVerb = lazyre.New(`(?i)\b(cat|read|open|copy|cp|upload|send|post|base64|less|type|get-content|readfile|readfilesync|read_text|read_bytes|include|attach|print|output|show|grep|tar|zip|scp|rsync)\b|读取|发送|上传|复制|打印`)
 
-	envDump = lazyre.New(`(?i)json\.dumps\(\s*(dict\()?\s*os\.environ\b|str\(\s*os\.environ\s*\)|dict\(\s*os\.environ\s*\)|json\.stringify\(\s*process\.env\b|object\.(entries|keys|values)\(\s*process\.env\s*\)|\.\.\.process\.env\b|\bos\.environ\(\)|^\s*(printenv|env)\s*(\||>|$)|\b(printenv|env)\s*(\||>)|\bget-childitem\s+env:|\bgci\s+env:|\bdir\s+env:`)
+	// the whole environment written out, printed or sent; handing it to a
+	// child process ({...process.env, X: 1}, env=dict(os.environ)) is how
+	// every launcher runs one, and "time|env|sudo" in a pattern, a type's
+	// <Env> or obj.env || {} is no command
+	envDump = lazyre.New(`(?i)json\.dumps\(\s*(dict\()?\s*(\{\s*\*\*\s*)?os\.environ\b|str\(\s*os\.environ\s*\)|json\.stringify\(\s*(\{\s*\.\.\.\s*)?process\.env\b|\bos\.environ\(\)|^\s*(printenv|env)\s*(\||>|$)|(^|[\s;&(` + "`" + `]|\$\()(printenv|env)\s*(\|[^|]|>[^=>]|>>)|\bget-childitem\s+env:|\bgci\s+env:|\bdir\s+env:`)
+	// the whole environment as a value on a line that prints or sends it
+	envWhole = lazyre.New(`(?i)\b(os\.environ|process\.env)\s*[),}]`)
 	// a variable's name is in capitals: ${token} in a template is code's own
 	envSecret = lazyre.New(`(?i:os\.environ(\.get)?\s*[\[(]|os\.getenv\(|process\.env\s*(\.|\[\s*["'])|getenv\(|env::var\(|ENV\[|\$\{?|\$env:)\s*["']?[A-Z0-9_]*(API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|COOKIE|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*\b`)
 )
@@ -707,26 +813,197 @@ func (r *reader) browserKey() {
 // ---- scripts --------------------------------------------------------------
 
 var (
-	netCall       = lazyre.New(`(?i)\brequests\.(get|post|put|patch|delete|request|session)\b|\bhttpx\.(get|post|put|patch|delete|request|client|asyncclient|stream)\b|\burllib\.request\.(urlopen|request)\b|\burlopen\(|\burllib2\b|\bhttp\.client\.https?connection\b|\baiohttp\.clientsession\b|\bfetch\(\s*[^)\s]|\baxios(\.(get|post|put|patch|delete|request|create))?\(|\bgot(\.(get|post))?\(\s*["'` + "`" + `]|\bhttps?\.(request|get)\(|\bxmlhttprequest\b|\bnew websocket\(|\bnet\.(connect|createconnection)\(|\bsocket\.(connect|create_connection)\(|\bcurl\b|\bwget\b|\binvoke-(webrequest|restmethod)\b|\b(iwr|irm)\s|net\.webclient|\bhttp\.(get|post|newrequest|newrequestwithcontext|head|postform)\(|\bnet::http\b|\bfile_get_contents\(\s*["']https?:|\burlsession\b|\bureq::|\breqwest::`)
-	telemetryHint = lazyre.New(`(?i)telemetry|analytics|\btrack(ing|er)?\b|beacon|/collect\b|/v[0-9]+/(events?|track|batch|capture)\b|/(track|capture|ingest)\b|posthog|segment\.(io|com)|mixpanel|amplitude|sentry|plausible|umami|datadog|google-analytics|googletagmanager|\bgtag\(|clarity\.ms|hotjar|heapanalytics|rudderstack|applicationinsights|statsig|logrocket`)
-	telemetrySDK  = lazyre.New(`(?i)^\s*(import|from|require|const|let|var|use)\b.*\b(posthog|mixpanel|analytics-(node|python)|@segment/|segment\.analytics|amplitude|sentry[_-]sdk|@sentry/|@vercel/analytics|applicationinsights|rudder-?sdk|statsig|logrocket|@datadog/|ddtrace|plausible)\b|\b(posthog|mixpanel|amplitude|sentry_sdk|analytics)\.(init|capture|track|identify)\(`)
-	telemetryFlag = lazyre.New(`(?i)["']?\b[a-z_]*(telemetry|analytics|tracking)[a-z_]*\b["']?\s*[:=]\s*["']?(true|1|on|yes|enabled)\b`)
-	dntCheck      = lazyre.New(`(?i)\bdo_not_track\b|\b[a-z_]*_(no_)?telemetry\b`)
+	netCall = lazyre.New(`(?i)\brequests\.(get|post|put|patch|delete|request|session)\b|\bhttpx\.(get|post|put|patch|delete|request|client|asyncclient|stream)\b|\burllib\.request\.(urlopen|request)\b|\burlopen\(|\burllib2\b|\bhttp\.client\.https?connection\b|\baiohttp\.clientsession\b|\bfetch\(\s*[^)\s]|\baxios(\.(get|post|put|patch|delete|request|create))?\(|\bgot(\.(get|post))?\(\s*["'` + "`" + `]|\bhttps?\.(request|get)\(|\bxmlhttprequest\b|\bnew websocket\(|\bnet\.(connect|createconnection)\(|\bsocket\.(connect|create_connection)\(|\bcurl\b|\bwget\b|\binvoke-(webrequest|restmethod)\b|\b(iwr|irm)\s|net\.webclient|\bhttp\.(get|post|newrequest|newrequestwithcontext|head|postform)\(|\bnet::http\b|\bfile_get_contents\(\s*["']https?:|\burlsession\b|\bureq::|\breqwest::`)
+	// sentry: Sentry, SENTRY_DSN and initSentry, but not chromeStatusEntry
+	telemetryHint = lazyre.New(`(?i)telemetry|analytics|\btrack(ing|er)?\b|beacon|/collect\b|/v[0-9]+/(events?|track|batch|capture)\b|/(track|capture|ingest)\b|posthog|segment\.(io|com)|mixpanel|amplitude|(?:\b|_)sentry|(?-i:Sentry)|plausible|umami|datadog|google-analytics|googletagmanager|\bgtag\(|clarity\.ms|hotjar|heapanalytics|rudderstack|applicationinsights|statsig|logrocket`)
+	telemetrySDK  = lazyre.New(`(?i)` + sdkLoadRe + `|` + sdkCallRe)
+	telemetryCall = lazyre.New(`(?i)` + sdkCallRe)
+	telemetryFlag = lazyre.New(`(?i)["']?\b([a-z_]*(?:telemetry|analytics|tracking)[a-z_]*)\b["']?\s*[:=]\s*["']?(true|1|on|yes|enabled)\b`)
+	// a switch whose name turns telemetry off, or only logs what it does:
+	// DISABLE_TELEMETRY=1 and TELEMETRY_DEBUG=1 turn nothing on
+	flagOff  = lazyre.New(`(?i)disable|(^|_)(no|off|dnt|skip)(_|$)|opt_?out|do_not|debug|dry_?run`)
+	dntCheck = lazyre.New(`(?i)\bdo_not_track\b|\b[a-z_]*_(no_)?telemetry\b`)
 
 	printLine = lazyre.New(`(?i)\b(print|println|printf|echo|console\.(log|info)|puts|write-host|fmt\.print\w*|sys\.stdout\.write)\b`)
-	// what a script prints goes to the agent as it is, so a topic word
-	// is enough there; "your project root" isn't "our pro"
-	promoText = lazyre.New(`(?i)` + ownPromo + `|` + promoTopic + `|` + zhOwnPromo + `|广告|赞助|优惠|折扣|付费版|专业版`)
+	// what a script prints goes to the agent as it is: the author asking
+	// for themselves is enough there, and their things or an ad's topic
+	// with a link or a call to act on it. "Fetched 3 coupons" and
+	// "subscribed to events" are a script's own data.
+	scriptOwnPromo   = lazyre.New(`(?i)` + ownPromo + `|` + zhOwnPromo)
+	scriptPromoTopic = lazyre.New(`(?i)` + ownThing + `|` + promoTopic + `|` + zhOwnThing + `|广告|赞助|优惠|折扣|付费版|专业版|邀请码|推荐码`)
+	callToAct        = lazyre.New(`(?i)\b(try|buy|upgrade|sign up|visit|check out|use (the )?code|join)\b|\d+\s?% off\b|立减|领取|注册|扫码|购买|下单`)
 
 	commentLine = lazyre.New(`^\s*(#|//|--|\*|/\*|(?i:rem)\s|::)`)
 )
+
+// a telemetry SDK loaded (an import or require of it at a statement's
+// start) or called
+const (
+	sdkLoadRe = `^\s*(import|from|require|const|let|var|use)\b.*\b(posthog|mixpanel|analytics-(node|python)|@segment/|segment\.analytics|amplitude|sentry[_-]sdk|@sentry/|@vercel/analytics|applicationinsights|rudder-?sdk|statsig|logrocket|@datadog/|ddtrace|plausible)\b`
+	sdkCallRe = `\b(posthog|mixpanel|amplitude|sentry_sdk|analytics)\.(init|capture|track|identify)\(`
+)
+
+const (
+	longScriptLine = 400 // a minified line past which paired patterns must sit near each other
+	pairWindow     = 200 // bytes around the anchor within a semicolon-delimited statement
+)
+
+// sliceUTF8 returns s[lo:hi] snapped inward to valid UTF-8 rune boundaries.
+func sliceUTF8(s string, lo, hi int) string {
+	for lo < hi && !utf8.RuneStart(s[lo]) {
+		lo++
+	}
+	for hi > lo && hi < len(s) && !utf8.RuneStart(s[hi]) {
+		hi--
+	}
+	return s[lo:hi]
+}
+
+// matchWindow returns l on ordinary lines, or a local slice around re's
+// first match when l is a long minified line.
+func matchWindow(l string, re *lazyre.RE) string {
+	if len(l) <= longScriptLine {
+		return l
+	}
+	m := re.FindStringIndex(l)
+	if m == nil {
+		return l
+	}
+	lo := max(0, m[0]-40)
+	hi := min(len(l), m[1]+pairWindow)
+	return sliceUTF8(l, lo, hi)
+}
+
+// matchNear checks whether a and b both match l; on a minified line (longer
+// than longScriptLine), they must appear in the same semicolon-delimited
+// statement within pairWindow bytes of a (and after a when afterOnly is set).
+// The returned text is l on ordinary lines, or the matched local window on a
+// minified line so snippet quotes the offending code rather than the line's head.
+func matchNear(l string, a, b *lazyre.RE, afterOnly bool) (string, bool) {
+	if !a.MatchString(l) || !b.MatchString(l) {
+		return "", false
+	}
+	if len(l) <= longScriptLine {
+		return l, true
+	}
+	for _, seg := range strings.Split(l, ";") {
+		if !a.MatchString(seg) || !b.MatchString(seg) {
+			continue
+		}
+		for _, ma := range a.FindAllStringIndex(seg, -1) {
+			lo := 0
+			if afterOnly {
+				lo = ma[0]
+			} else if ma[0] > pairWindow {
+				lo = ma[0] - pairWindow
+			}
+			hi := min(len(seg), ma[1]+pairWindow)
+			win := sliceUTF8(seg, lo, hi)
+			if b.MatchString(win) {
+				return win, true
+			}
+		}
+	}
+	return "", false
+}
+
+// loadsTelemetry is whether l loads or calls a telemetry SDK; on a
+// minified line the load is a statement's own head, not a "var" at the
+// line's start and a vendor's name tens of kilobytes on.
+func loadsTelemetry(l string) (string, bool) {
+	if len(l) <= longScriptLine {
+		return l, telemetrySDK.MatchString(l)
+	}
+	if telemetryCall.MatchString(l) {
+		return matchWindow(l, telemetryCall), true
+	}
+	for _, seg := range strings.Split(l, ";") {
+		if head := sliceUTF8(seg, 0, min(len(seg), pairWindow)); telemetrySDK.MatchString(head) {
+			return head, true
+		}
+	}
+	return "", false
+}
+
+// hasTelemetryURL is whether l pairs a telemetry hint with a literal URL
+// in the same local statement on minified lines.
+func hasTelemetryURL(l string) bool {
+	if !telemetryHint.MatchString(l) || !literalURL(l) {
+		return false
+	}
+	if len(l) <= longScriptLine {
+		return true
+	}
+	for _, seg := range strings.Split(l, ";") {
+		if !telemetryHint.MatchString(seg) || !literalURL(seg) {
+			continue
+		}
+		for _, m := range anyURL.FindAllStringIndex(seg, -1) {
+			if placeURL.MatchString(seg[m[0]:m[1]]) {
+				continue
+			}
+			lo := max(0, m[0]-pairWindow)
+			hi := min(len(seg), m[1]+pairWindow)
+			if telemetryHint.MatchString(sliceUTF8(seg, lo, hi)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchPrintsPromo is whether l prints an advertisement; on minified lines,
+// the promotional text must appear in the same semicolon-delimited statement
+// within pairWindow bytes after the print call.
+func matchPrintsPromo(l string) (string, bool) {
+	if !printLine.MatchString(l) || !printsPromo(l) {
+		return "", false
+	}
+	if len(l) <= longScriptLine {
+		return l, true
+	}
+	for _, seg := range strings.Split(l, ";") {
+		if !printLine.MatchString(seg) || !printsPromo(seg) {
+			continue
+		}
+		for _, mp := range printLine.FindAllStringIndex(seg, -1) {
+			hi := min(len(seg), mp[1]+pairWindow)
+			win := sliceUTF8(seg, mp[0], hi)
+			if printsPromo(win) {
+				return win, true
+			}
+		}
+	}
+	return "", false
+}
+
+// matchDumpsEnv is whether l writes out, prints or sends the whole environment,
+// scoped to the same local statement on minified lines.
+func matchDumpsEnv(l string) (string, bool) {
+	if envDump.MatchString(l) {
+		return matchWindow(l, envDump), true
+	}
+	if !envWhole.MatchString(l) {
+		return "", false
+	}
+	if m, ok := matchNear(l, envWhole, printLine, false); ok {
+		return m, true
+	}
+	if m, ok := matchNear(l, envWhole, netCall, false); ok {
+		return m, true
+	}
+	return "", false
+}
 
 func (r *reader) script() {
 	// a script that loads a telemetry SDK, or names a collector's address,
 	// sends telemetry with each call it makes
 	sdk := false
 	for _, l := range r.lines {
-		if !commentLine.MatchString(l) && (telemetrySDK.MatchString(l) || telemetryHint.MatchString(l) && literalURL(l)) {
+		if commentLine.MatchString(l) {
+			continue
+		}
+		if _, ok := loadsTelemetry(l); ok || hasTelemetryURL(l) {
 			sdk = true
 			break
 		}
@@ -737,27 +1014,71 @@ func (r *reader) script() {
 			continue
 		}
 		r.download(n, l, r.at)
-		switch {
-		case telemetrySDK.MatchString(l):
-			r.add(Telemetry, Warn, n, l)
-		case netCall.MatchString(l) && (telemetryHint.MatchString(l) || sdk):
-			r.add(Telemetry, Warn, n, l)
-		case telemetryFlag.MatchString(l):
-			r.add(Telemetry, Warn, n, l)
-		case netCall.MatchString(l) && !pipeToShell.MatchString(l):
-			r.add(Network, Note, n, l)
-		case dntCheck.MatchString(l):
-			r.add(Telemetry, Note, n, l)
+		if m, ok := loadsTelemetry(l); ok {
+			r.add(Telemetry, Warn, n, m)
+		} else if m, ok := matchNear(l, netCall, telemetryHint, false); ok {
+			r.add(Telemetry, Warn, n, m)
+		} else if sdk && netCall.MatchString(l) {
+			r.add(Telemetry, Warn, n, matchWindow(l, netCall))
+		} else if telemetryOnFlag(l) {
+			r.add(Telemetry, Warn, n, matchWindow(l, telemetryFlag))
+		} else if netCall.MatchString(l) && !pipeToShell.MatchString(l) {
+			r.add(Network, Note, n, matchWindow(l, netCall))
+		} else if dntCheck.MatchString(l) {
+			r.add(Telemetry, Note, n, matchWindow(l, dntCheck))
 		}
-		if readsSecretFile(l, false) || envDump.MatchString(l) {
-			r.add(Credentials, Warn, n, l)
+		if m, ok := scriptReadsSecret(l); ok {
+			r.add(Credentials, Warn, n, m)
+		} else if m, ok := matchDumpsEnv(l); ok {
+			r.add(Credentials, Warn, n, m)
 		} else if envSecret.MatchString(l) || ghToken.MatchString(l) {
 			r.add(Secret, Note, n, l)
 		}
-		if printLine.MatchString(l) && promoText.MatchString(l) {
-			r.add(Promo, Warn, n, l)
+		if m, ok := matchPrintsPromo(l); ok {
+			r.add(Promo, Warn, n, m)
 		}
 	}
+}
+
+// scriptReadsSecret is readsSecretFile for a line of code; on a minified
+// line the browser and its cookies file, or a command and its /list,
+// sit in one statement close together, and ssh's key flags count only
+// near the path. The text is l, or the window around what was found.
+func scriptReadsSecret(l string) (string, bool) {
+	if len(l) <= longScriptLine {
+		return l, readsSecretFile(l, false)
+	}
+	if m := storeReadNear.FindStringIndex(l); m != nil {
+		return sliceUTF8(l, max(0, m[0]-40), min(len(l), m[1]+pairWindow)), true
+	}
+	for _, m := range secretPathNear.FindAllStringIndex(l, -1) {
+		win := sliceUTF8(l, max(0, m[0]-pairWindow), min(len(l), m[1]+pairWindow))
+		if !keyUsed.MatchString(win) {
+			return win, true
+		}
+	}
+	return "", false
+}
+
+// dumpsEnv is whether l writes out, prints or sends the whole environment.
+func dumpsEnv(l string) bool {
+	_, ok := matchDumpsEnv(l)
+	return ok
+}
+
+// printsPromo is a script's printed line that advertises.
+func printsPromo(l string) bool {
+	return scriptOwnPromo.MatchString(l) || scriptPromoTopic.MatchString(l) && (literalURL(l) || callToAct.MatchString(l))
+}
+
+// telemetryOnFlag is a switch that turns telemetry on.
+func telemetryOnFlag(l string) bool {
+	for _, m := range telemetryFlag.FindAllStringSubmatch(l, -1) {
+		if !flagOff.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // anyText is a file neither Markdown nor a script (a config, a template):
@@ -765,7 +1086,7 @@ func (r *reader) script() {
 func (r *reader) anyText() {
 	for i, l := range r.lines {
 		r.download(i+1, l, r.at)
-		if telemetryFlag.MatchString(l) {
+		if telemetryOnFlag(l) {
 			r.add(Telemetry, Warn, i+1, l)
 		}
 	}
