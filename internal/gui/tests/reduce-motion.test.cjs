@@ -7,6 +7,8 @@
 //   with the system's switch;
 // - turned off in Settings, the rules are the system's again, and the
 //   Routing page's live dot pulses; turned on, it stops, with no reload;
+// - the goals sheet and More features load after the saved choice takes
+//   effect. Their buttons follow it from the start and the system on Off;
 // - a spinner stands still while motion is reduced, and turns otherwise: an
 //   endless animation cut to .01ms restarted every frame at a random angle
 //   and spun faster than ever (_yukirock on X, 0.1.3036);
@@ -74,23 +76,44 @@ const looks = (page) => page.evaluate(async () => {
   return { reduce, all, anim, spin, calm: calm(), motion: document.documentElement.dataset.motion || "" };
 });
 
+// usefor.js brings its own stylesheet after layout.js has applied the
+// saved setting (#10733). Read the goal while the pointer is still down.
+async function goalMotion(page) {
+  // More redraws its arrow on each load. Look it up and read it together.
+  const transition = await page.evaluate(() => getComputedStyle(document.querySelector(".uf-more-h svg")).transitionProperty);
+  await page.locator("#useForRow button").click();
+  const goal = page.locator(".uf-goal").first();
+  await goal.hover();
+  await page.mouse.down();
+  const press = await goal.evaluate((b) => ({ active: b.matches(":active"), transform: getComputedStyle(b).transform }));
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await page.locator(".uf-sheet").waitFor({ state: "hidden" });
+  assert(press.active, "read the pressed goal");
+  return { transform: press.transform, transition };
+}
+
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`${engine}: Reduce motion stills magpie as the system's switch does`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
-    const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 }, reducedMotion: "no-preference" })).newPage();
+    const page = await (await browser.newContext({ viewport: { width: 1100, height: 800 }, reducedMotion: "no-preference" })).newPage();
     page.setDefaultTimeout(5000);
     page.setDefaultNavigationTimeout(60000);
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    const st = { reduceMotion: true }, posted = [];
+    // Pages left out of the sidebar put More features at its foot.
+    const st = { reduceMotion: true, useForChosen: true, useFor: ["own", "route"], useForHidden: ["gateway", "usage", "masking"] }, posted = [];
     await page.route("**/*", serve(st, posted));
     await page.goto("http://magpie.test/?view=settings");
     const on = page.locator("#reduceMotionSegs .opt", { hasText: /^On$/ });
     const off = page.locator("#reduceMotionSegs .opt", { hasText: /^Off$/ });
     await on.waitFor();
+    await page.locator(".uf-more-h svg").waitFor();
 
     const first = await looks(page);
+    const still = { transform: "none", transition: "none" };
+    assert.deepEqual(await goalMotion(page), still, "the late stylesheet follows the saved choice");
     assert(first.all > 20, `the reduced-motion rules must apply from the start (${JSON.stringify(first)})`);
     assert.deepEqual({ ...first, all: 0 }, { reduce: 0, all: 0, anim: "none", spin: 0, calm: true, motion: "reduce" });
     assert.match(await on.getAttribute("class"), /\bon\b/);
@@ -101,11 +124,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual({ ...moving, reduce: 0 }, { reduce: 0, all: 0, anim: "rtlive", spin: 1, calm: false, motion: "" });
     assert.equal(moving.reduce, first.all, "every rule held must be the system's again");
     assert.equal(posted.at(-1).reduceMotion, false);
+    const ordinary = await goalMotion(page);
+    assert.notEqual(ordinary.transform, "none");
+    assert.equal(ordinary.transition, "transform");
 
     await on.click();
     await page.waitForFunction(() => document.documentElement.dataset.motion === "reduce");
     assert.deepEqual(await looks(page), first, "turned on again, the page is as still as it started");
     assert.equal(posted.at(-1).reduceMotion, true);
+    assert.deepEqual(await goalMotion(page), still);
+
+    await off.click();
+    await page.waitForFunction(() => !document.documentElement.dataset.motion);
+    assert.deepEqual(await looks(page), moving, "Off restores the same rules a second time");
+    assert.deepEqual(await goalMotion(page), ordinary);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.deepEqual(await goalMotion(page), still, "Off follows the system");
     assert.deepEqual(errors, []);
   });
 }

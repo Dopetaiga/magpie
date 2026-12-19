@@ -373,3 +373,4 @@ st.textContent = `
 @media (prefers-reduced-motion: reduce) { .uf-goal:active { transform: none; } .uf-more-h svg { transition: none; } }
 `;
 document.head.append(st);
+window.holdStill.addSheet(st.sheet);
