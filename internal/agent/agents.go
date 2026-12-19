@@ -19,6 +19,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/gateway"
@@ -85,16 +86,17 @@ func init() {
 	// no ChatGPT account: the app-server goes by none
 	provider.CodexNoAccount = codexNoAccount
 	// and whether the takeover was turned off by the user rather than
-	// ended by the reset (Keep on ChatGPT, Always ChatGPT, a Disconnect)
+	// ended by the reset (Keep on ChatGPT, the sign-in ChatGPT, a Disconnect)
 	// and when magpie's list is named for the Codex app after its
 	// app-servers started, which list Codex's models alone till then
 	provider.CodexAppDesk = func() time.Time {
 		home, _ := homes()
 		// asked every 3s too: DeskAt is zero with no list named for the
-		// app (codex.desk_at) or no catalog in Codex's config, and a
-		// profile's agent has none, so the agent isn't built for those
+		// app (codex.desk_at, or codex.own_at with magpie Codex's provider)
+		// or no catalog in Codex's config, and a profile's agent has none,
+		// so the agent isn't built for those
 		at := here(home)
-		if codexProfileOnly(at) || stashShared()[at.key("codex.desk_at")] == "" {
+		if codexProfileOnly(at) || stashShared()[at.key("codex.desk_at")] == "" && stashShared()[at.key("codex.own_at")] == "" {
 			return time.Time{}
 		}
 		if c, _ := edit.GetTOMLTop(codexConfigAt(at), "model_catalog_json"); c == "" {
@@ -113,6 +115,16 @@ func init() {
 			return ""
 		}
 		return a.DeskList()
+	}
+	// and whether that list, wanted, is no longer named, for the
+	// gateway's loop to write it again (KeepCodexDeskFresh)
+	gateway.CodexDeskMissing = func() bool {
+		home, _ := homes()
+		if codexProfileOnly(here(home)) {
+			return false
+		}
+		a := codex(home)
+		return a.DeskMissing != nil && a.DeskMissing()
 	}
 	provider.CodexTakeoverOff = func() bool {
 		home, _ := homes()
@@ -142,10 +154,22 @@ func init() {
 	// Claude Code's own sign-in is left where the user put it while its
 	// requests go through the gateway, which moves them to an account with
 	// room by itself (oreoft on Discord)
+	// pi's auth.json, where its own ChatGPT login is (provider/pi_login.go)
+	provider.PiAuthPath = func() string {
+		home, _ := homes()
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(PiDir(home), "auth.json")
+	}
 	provider.ClaudeThroughMagpie = func() bool {
 		home, _ := homes()
 		at := here(home)
 		return claudeRouted(at, filepath.Join(at.claudeDir(), "settings.json"))
+	}
+	provider.ClaudeFolderThroughMagpie = func(dir string) bool {
+		home, _ := homes()
+		return claudeRouted(place{home: home, dir: dir}, filepath.Join(dir, "settings.json"))
 	}
 	// and the codex the Codex app and the editor extensions carry, which
 	// the backend's model list is asked for too: the app runs ahead of
@@ -159,6 +183,12 @@ func init() {
 			}
 		}
 		return out
+	}
+	// and whether every Codex that reads the catalogs magpie writes here
+	// knows "audio" as an input kind (codexAudioAt)
+	codexcat.ReadersTakeAudio = func() bool {
+		home, _ := homes()
+		return codexAudioAt(here(home))
 	}
 	provider.CodexHoldMatters = func() bool {
 		home, _ := homes()
@@ -524,6 +554,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		wox(home),
 		juggler(home, cfg),
 		nextai(home, cfg),
+		deeptutor(home, cfg),
 		kiroCrew(home),
 		t3code(home),
 		orca(home, cfg),
@@ -600,7 +631,7 @@ func openCodeSpelled(path string, v1 func() string) func(string) bool {
 // mergeMaps, at v2.1.4); OpenChamber's provider form saves one there and
 // takes it out of provider (#3915).
 func openCodeBaseURL(path, p string) string {
-	if _, ok := edit.GetJSON(path, "providers."+p); ok {
+	if edit.HasJSON(path, "providers."+p) {
 		base, _ := edit.GetJSON(path, "providers."+p+".settings.baseURL")
 		return base
 	}
@@ -934,7 +965,7 @@ func piBlockKept(path string, value func() any) func() any {
 		v := value()
 		piOutputsKept(path, v)
 		piAPIsKept(path, v)
-		if _, set := edit.GetJSON(path, "providers."+magpieID+".compat.sendSessionAffinityHeaders"); !set {
+		if !edit.HasJSON(path, "providers."+magpieID+".compat.sendSessionAffinityHeaders") {
 			return v
 		}
 		if m, ok := v.(map[string]any); ok {
@@ -966,7 +997,7 @@ func openCodeKept(path string, value func() any) func() any {
 				openCodeOutputsKept(path, ms)
 			}
 		}
-		if _, set := edit.GetJSON(path, "provider."+magpieID+".options.setCacheKey"); set {
+		if edit.HasJSON(path, "provider."+magpieID+".options.setCacheKey") {
 			v = withoutOption(v, "options", "setCacheKey")
 		}
 		raw, ok := edit.GetJSON(path, "provider."+magpieID+".models")
@@ -1076,12 +1107,90 @@ func objectPairs(raw []byte) orderedJSON {
 //   - Feynman (feynman.go) runs its bundled Pi 1.7.0 on its own folder,
 //     with extensions of its own (Pi packages it installs) that magpie
 //     hasn't tried with Gemini's API, so it goes the way Pi's folder does.
+//
+// Google's Interactions API (catalog.Model.Interactions) is Pi's own
+// folder's alone, and its callers hand it a model with Interactions only
+// where that folder's every reader streams it (place.piInteractions).
+// Every other folder's model stays on what it had: OmO, Prime Agent, mu,
+// Feynman, StepCode and Aside run a Pi of their own that magpie hasn't
+// tried there.
 func piAsked(agentID string, m catalog.Model) catalog.Model {
 	if agentID == "stepcode" || agentID == "pi" || agentID == "mu" || agentID == "feynman" {
 		m.APIs = slices.DeleteFunc(slices.Clone(m.APIs), func(a string) bool { return a == string(provider.Gemini) })
 	}
+	if agentID != "pi" {
+		m.Interactions = false
+	}
 	return m
 }
+
+// piInteractionsSince is the first Pi whose pi-ai has google-interactions
+// (pi-ai 1.9.0's api/google-interactions.js; Pi 1.8.0 has no such api).
+const piInteractionsSince = "1.9.0"
+
+// piVersion is the version of the pi on PATH, "" when not known; a var so
+// tests can set it.
+var piVersion = func() string { return (&Agent{ID: "pi", Bin: "pi"}).InstalledVersion() }
+
+// piInteractions says magpie's models in agent id's Pi models.json at p
+// can be on google-interactions: Pi's own folder on this machine, the pi
+// on PATH of 1.9.0 or later (an unknown version isn't), and no Raft here.
+// Raft's daemon reads the same folder with its own pi-ai, 0.83.0 in
+// @botiverse/raft-daemon 1.0.17, which has no google-interactions and
+// throws "No API provider registered" on such a model, where on Chat it
+// worked; a folder whose Raft can't be looked for counts as Raft's. A
+// WSL distro's Pi isn't tried, so it stays on Chat.
+func (p place) piInteractions(id string) bool {
+	if id != "pi" || p.spell != nil || p.gen || p.cold {
+		return false
+	}
+	if _, err := os.Stat(sessions.SlockDir()); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	v := piVersion()
+	return v != "" && !Newer(piInteractionsSince, v)
+}
+
+// withoutInteractions is models with none on Google's Interactions API.
+func withoutInteractions(models []catalog.Model) []catalog.Model {
+	if !slices.ContainsFunc(models, func(m catalog.Model) bool { return m.Interactions }) {
+		return models
+	}
+	out := slices.Clone(models)
+	for i := range out {
+		out[i].Interactions = false
+	}
+	return out
+}
+
+// piInteractionsKeyed has Pi send the gateway key as an Authorization
+// header (the provider's authHeader) when block, magpie's provider in a Pi
+// models.json, has a model on google-interactions. pi-ai's
+// google-interactions sends only the headers it is handed and throws "No
+// credentials for provider" without an Authorization among them: unlike
+// Pi's other APIs it doesn't send the provider's apiKey itself. A model's
+// own headers aren't among them from pi-ai 1.10.0, the provider's
+// authHeader is from 1.9.0 (and is known to Raft's 0.83.0); Pi's Chat
+// models then send the same Authorization they send anyway.
+func piInteractionsKeyed(block map[string]any) {
+	ms, _ := block["models"].([]map[string]any)
+	if slices.ContainsFunc(ms, func(e map[string]any) bool { return e["api"] == piInteractionsAPI }) {
+		block["authHeader"] = true
+	}
+}
+
+// piAuthHeaderOff says the user turned magpie's provider's authHeader off
+// in the Pi models.json at path. That value is theirs and stays, and
+// without it google-interactions has no key, so no model goes there.
+func piAuthHeaderOff(path string) bool {
+	v, ok := edit.GetJSON(path, "providers."+magpieID+".authHeader")
+	return ok && strings.TrimSpace(v) == "false"
+}
+
+// piInteractionsAPI is pi-ai's name for Google's Interactions API, which
+// it sends to `${baseUrl}/interactions:createPerUserQuota`, the gateway's
+// /v1beta/interactions:createPerUserQuota.
+const piInteractionsAPI = "google-interactions"
 
 // piModelJSON is one of magpie's models as an entry of Pi's models.json.
 // native selects the model's preferred gateway API (its own api and
@@ -1089,6 +1198,28 @@ func piAsked(agentID string, m catalog.Model) catalog.Model {
 // openai-completions (Pencil, pencil.go).
 func piModelJSON(m catalog.Model, gw string, native bool) map[string]any {
 	return piModelOn(m, gw, native, "")
+}
+
+// piResponsesCompat is the compat of a model Pi asks on OpenAI's Responses
+// API. supportsStrictMode has pi-ai say strict: false on an ordinary tool:
+// strict left out is taken as a strict-mode schema, every property
+// required, optional ones filled (#3055). A model served on Responses
+// itself (GPT on a ChatGPT sign-in, OpenAI's API or Copilot's) is told
+// supportsOpenAIGrammarTools too, as pi-ai's own catalog tells every such
+// model: a tool with a grammar (Pi's codemode) then goes as the custom
+// lark tool Codex's own exec is, its input the code as written. Without
+// it codemode went as a function taking {"code": string}, raw JavaScript
+// escaped into a JSON string under a description that says "not JSON",
+// and GPT on Codex wrote millions of characters of blank space into it
+// until Pi gave up (我只会玩单机 on Discord). A model on Responses only as
+// the user picked it for the provider (Claude, GLM) isn't: its custom
+// tool would be translated back into the same function anyway.
+func piResponsesCompat(m catalog.Model) map[string]any {
+	c := map[string]any{"supportsStrictMode": true}
+	if slices.Contains(m.APIs, string(provider.Responses)) {
+		c["supportsOpenAIGrammarTools"] = true
+	}
+	return c
 }
 
 // piModelOn is piModelJSON for a provider block whose api the user picked
@@ -1117,13 +1248,19 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	switch {
 	case on == "openai-completions":
 	case on == "openai-responses":
-		e["compat"] = map[string]any{"supportsStrictMode": true}
+		e["compat"] = piResponsesCompat(m)
 	case on == "anthropic-messages":
 		e["api"], e["baseUrl"] = on, gw
 		if gateway.AsksAdaptively(m.ID) {
 			e["compat"] = map[string]any{"forceAdaptiveThinking": true}
 		}
 	case !native:
+	case m.Interactions:
+		// a model the gateway asks on Copilot's own Interactions API
+		// (wv4kvKSQAWfm4Nq on X): Pi's request is relayed there as Pi
+		// sent it, its thought signatures among it, where on Chat it
+		// was translated twice; set for Pi's own folder alone (piAsked)
+		e["api"], e["baseUrl"] = piInteractionsAPI, gw+"/v1beta"
 	case slices.Contains(m.APIs, string(provider.Gemini)):
 		// first, as a Gemini model a relay also serves on Messages is
 		// listed there too (provider.AgentGemini); Pi's own folder has
@@ -1135,7 +1272,7 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		// filled (#3055): pi-ai says strict: false on an ordinary tool
 		// only when the model's compat says so
 		e["api"] = "openai-responses"
-		e["compat"] = map[string]any{"supportsStrictMode": true}
+		e["compat"] = piResponsesCompat(m)
 	case slices.Contains(m.APIs, string(provider.Anthropic)):
 		e["api"], e["baseUrl"] = "anthropic-messages", gw
 		if gateway.AsksAdaptively(m.ID) {
@@ -1154,10 +1291,12 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		// on google-generative-ai Pi resolves a level through the map to
 		// one of Gemini's four (pi-ai's resolveGoogleThinkingLevel) and
 		// throws before sending on any other name, so a level the model
-		// calls something else (xhigh, max) is hidden there (#3282)
-		if e["api"] == "google-generative-ai" {
+		// calls something else (xhigh, max) is hidden there (#3282); on
+		// google-interactions, a Pi of 1.9.0 on, the same resolver takes
+		// xhigh too
+		if named := map[any][]string{"google-generative-ai": {"minimal", "low", "medium", "high"}, piInteractionsAPI: {"minimal", "low", "medium", "high", "xhigh"}}[e["api"]]; named != nil {
 			for l, v := range levels {
-				if s, ok := v.(string); ok && l != "off" && !slices.Contains([]string{"minimal", "low", "medium", "high"}, strings.ToLower(s)) {
+				if s, ok := v.(string); ok && l != "off" && !slices.Contains(named, strings.ToLower(s)) {
 					levels[l] = nil
 				}
 			}
@@ -1877,15 +2016,22 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	pair := pairSet(set, "defaultProvider", "defaultModel")
 	// the model a new session starts on, as the model field shows it
 	startup := func() string { return piStartup(path, pairGet(get, "defaultProvider", "defaultModel")()) }
+	// whether a model may go on google-interactions here (piInteractions),
+	// and the user hasn't turned the key's header off (piAuthHeaderOff)
+	ix := func() bool { return at.piInteractions(id) && !piAuthHeaderOff(modelsPath) }
 	block := piBlockKept(modelsPath, func() any {
-		b := magpieProviderJSONAt("pi", id, at.gw()).(map[string]any)
+		models := magpieModels(id)
+		if !ix() {
+			models = withoutInteractions(models)
+		}
+		on := ""
 		if id == "pi" {
 			// the protocol picked in its row (pi_protocol.go)
-			if on := piProtocol(at); on != "" {
-				b = piProviderOn(id, magpieModels(id), at.gw(), on)
-			}
+			on = piProtocol(at)
 		}
+		b := piProviderOn(id, models, at.gw(), on)
 		b["apiKey"] = key()
+		piInteractionsKeyed(b)
 		return b
 	})
 	// Pi's own: magpie's decision and image models, for codemode
@@ -1936,11 +2082,11 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		// there the agent stays connected, its catalog kept current by Sync,
 		// and Disconnect takes it out
 		Joined: func() bool {
-			_, has := edit.GetJSON(modelsPath, "providers."+magpieID)
+			has := edit.HasJSON(modelsPath, "providers."+magpieID)
 			return has
 		},
 		Unwire: func() error {
-			if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has {
+			if !edit.HasJSON(modelsPath, "providers."+magpieID) {
 				return extension()
 			}
 			main := pairGet(get, "defaultProvider", "defaultModel")()
@@ -2008,7 +2154,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 						return piScopeWithout(path)
 					}
 					if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
-						if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has {
+						if !edit.HasJSON(modelsPath, "providers."+magpieID) {
 							if p, _ := get("defaultProvider"); p != magpieID {
 								before.take()
 							}
@@ -2041,7 +2187,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 				Key: "effort", Label: "thinking",
 				Get: func() string {
 					v, _ := get("defaultThinkingLevel")
-					if offered := piOffered(id, startup()); v != "" && offered != nil {
+					if offered := piOfferedIx(id, startup(), ix()); v != "" && offered != nil {
 						return piClamp(v, offered)
 					}
 					return v
@@ -2057,7 +2203,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 					return set(edit.KV{Path: "defaultThinkingLevel", Value: v})
 				},
 				Options: func(cur map[string]string) []Option {
-					if offered := piOffered(id, cur["model"]); offered != nil {
+					if offered := piOfferedIx(id, cur["model"], ix()); offered != nil {
 						return static(offered...)
 					}
 					return static(piLevels...)
@@ -2071,7 +2217,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		// fields keeps the catalog for explicit launches, and Unwire removes
 		// it on Disconnect
 		writeSub := func() error {
-			if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has && !viaExt() {
+			if !edit.HasJSON(modelsPath, "providers."+magpieID) && !viaExt() {
 				if p, _ := get("defaultProvider"); p != magpieID {
 					before.take()
 				}
@@ -2230,6 +2376,11 @@ func cursor(home string) *Agent {
 		// (@G_Z_Y on X saw a Cursor row that wasn't the CLI)
 		dirShared: true,
 		synced:    cursorSynced,
+		// switched to Grok Build 2.x, cursor-agent runs Grok Build's agent
+		// host and cli-config.json is what was left from before: the
+		// install is the Grok Build row's (cursorgrok.go)
+		binNot:  provider.CursorRunsGrok,
+		pathOwn: func() bool { return !cursorOnGrok(home) },
 		Fields: []Field{{
 			Key: "model", Label: "model",
 			Get: jsonGet(path, "model.modelId"),

@@ -180,9 +180,11 @@ const providerUsage = `usage:
   magpie provider account-weight <id> [account [n|default]]
                                           a subscription account's share of the requests with routing=weight:
                                           one weighing 3 takes three for each one weighing 1 takes (default 1)
-  magpie provider queue <id> [length [seconds]]
+  magpie provider queue <id> [length [seconds] | refuse]
                                           how many may wait for each account or key past its limit, and how long;
-                                          past either a request is turned away with a 429 (0: no bound)
+                                          past either a request is turned away with a 429 (0: no bound). refuse
+                                          queues none: past the limit a request goes to the next account, key or
+                                          member at once, else is turned away with a 429
   magpie provider rpm <id> [n|off]        how many requests each account or key sends the vendor in any minute;
                                           one more waits for room, up to 2 minutes, then is turned away with a 429
   magpie provider sessions <id> [n|off]   how many conversations each account or key serves at once; a new one
@@ -213,10 +215,17 @@ const providerUsage = `usage:
   magpie provider retry-in-place <id> yes|no
                                           no: the last one left isn't asked again after a 429, a busy moment
                                           or a dropped connection; the agent is told at once (default: yes)
+  magpie provider retries <id> [count=0..10|default] [on=<codes>|default] [pass=<codes>|default]
+                                          how many times a failed request is asked again, at which status
+                                          codes (429, 500-599), and which go to the agent at once; default:
+                                          as in Settings (#10287)
   magpie provider listed <id> yes|no      no: its models serve only through routing groups, not in the list
   magpie provider this-device <id> yes|no
                                           yes: kept on this computer; sync neither sends it out nor lets
                                           another computer's copy replace or remove it
+  magpie provider report-agents <id> yes|no
+                                          a Remote magpie: yes lists this computer's connected agents and the
+                                          models they are set to on its Agents page (default: no)
   magpie provider off|on <id>             switch it off (kept, but no agent or request uses it), or on again
   magpie provider off <id> --for 1h       switch it off for a while (1h, 1d, 7d, 30d), then on again by itself
   magpie provider test <id> [--as codex|claude-code] [model…]
@@ -230,7 +239,8 @@ const providerUsage = `usage:
        magpie provider add remote-magpie sk-magpie-… url=http://192.168.1.20:3425 id=office
                                    (another computer's magpie, shared on its network: its models and routing
                                     groups as office/…, each request sent on in the API the agent spoke)
-       magpie provider add bailian-decision sk-… workspace=<workspace id>   (or region=ap-southeast-1, or region=token-plan with an sk-sp- key)
+       magpie provider add bailian-decision sk-… workspace=<workspace id>   (or region= ap-southeast-1, us-east-1, eu-central-1,
+                                    ap-northeast-1 or cn-hongkong for that region's workspace, or token-plan with an sk-sp- key)
        magpie provider add bailian-token-plan sk-sp-…   (Bailian's Token Plan: its chat models, and its decision model for routing groups;
                                     qwen-token-plan is the Qwen AI platform's, qwen-decision its pay-as-you-go decision model)
        magpie provider add qwencloud sk-ws-… region=us-east-1   (Qwen Cloud, Alibaba's international platform, pay as you go;
@@ -286,6 +296,11 @@ const providerUsage = `usage:
                                     conversation: past it the oldest are left out, each replaced by a line
                                     of text, the latest message's images kept; max-images.<model> for one
                                     of its models; 0 or empty clears it)
+       magpie provider set my-relay image-size=1024
+                                   (every image of a request to it, the whole conversation's, fitted to 1024 px
+                                    on its long edge and written again smaller before it is sent; an image at
+                                    a URL, or one that wouldn't come out smaller, goes as it came;
+                                    image-size=off, the default, sends them as they came)
        magpie provider add "My Relay" url=https://relay.example.com/v1 key=sk-… balance=https://relay.example.com/api/usage/token balance.path='$data.total_available / 500000'
        magpie provider set my-relay balance.path='(1 - credits.monthlyCredits / 70) %'
        magpie provider set my-relay balance.path='剩余: $left; 重置: quota.resetsAt@'
@@ -576,15 +591,15 @@ func notExposed(p provider.Provider) ([]string, string) {
 		}
 	}
 	why := "not picked"
-	if len(p.Models) == 0 && p.BestInFamily {
+	if !p.Picking() && p.BestInFamily {
 		why = "best in family: an older one of its family"
 		// a family past the first 24 is left out whole (#9871)
 		if len(shown) >= 24 && len(catalog.BestInFamily(p.Available())) > len(shown) {
 			why += fmt.Sprintf(", or past the first %d", len(shown))
 		}
-	} else if len(p.Models) == 0 && p.FreeOnly {
+	} else if !p.Picking() && p.FreeOnly {
 		why = "free only: not listed free"
-	} else if len(p.Models) == 0 {
+	} else if !p.Picking() {
 		why = fmt.Sprintf("none picked, so only the first %d", len(shown))
 	}
 	return out, why
@@ -879,6 +894,8 @@ func providerCmd(args []string) error {
 			fmt.Printf("%s · the last one left is asked again in place after a 429, a busy moment or a dropped connection (magpie's own)\n", p.Name)
 		}
 		return nil
+	case "retries":
+		return retriesCmd(rest)
 	case "listed":
 		// no: the provider's models leave the list agents see and serve
 		// only through the routing groups they are in
@@ -917,6 +934,38 @@ func providerCmd(args []string) error {
 		} else {
 			fmt.Println(green.Render("✓"), p.Name, muted.Render("syncs with your other computers"))
 		}
+		return nil
+	case "report-agents":
+		// yes: this computer's connected agents, and the models they are
+		// set to, are told to the Remote magpie for its Agents page
+		// (#8318; AGI_on_the_way on X: a server with no window has no
+		// other way to turn it on)
+		if len(rest) != 2 || (rest[1] != "yes" && rest[1] != "no") {
+			return fmt.Errorf("magpie provider report-agents <id> yes|no")
+		}
+		p, err := provider.Find(rest[0])
+		if err != nil {
+			return err
+		}
+		if !p.IsRemoteMagpie() {
+			return fmt.Errorf("%s is no Remote magpie: only another magpie lists this computer's agents", p.Name)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*provider.RemoteAgentReportWait)
+		defer cancel()
+		if rest[1] == "no" {
+			if err := agent.StopReportingAgents(ctx, p.ID); err != nil {
+				fmt.Println(green.Render("✓"), p.Name, muted.Render("no longer told this computer's agents; it couldn't be told to forget them: "+err.Error()))
+				return nil
+			}
+			fmt.Println(green.Render("✓"), p.Name, muted.Render("no longer lists this computer's agents"))
+			return nil
+		}
+		agent.SetReportAgents(p.ID, true)
+		if err := agent.ReportAgentsNow(ctx, p.ID); err != nil {
+			fmt.Println(green.Render("✓"), p.Name, muted.Render("will list this computer's agents once magpie serve runs and reaches it; now: "+err.Error()))
+			return nil
+		}
+		fmt.Println(green.Render("✓"), p.Name, muted.Render("lists this computer's agents on its Agents page"))
 		return nil
 	case "off", "on":
 		// off: kept with its keys, but agents are given none of its
@@ -1237,6 +1286,9 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 	}
 	if p.NoStandIn {
 		kv("fallback-for-others", "no"+muted.Render("  never takes another model's request"))
+	}
+	if p.ImageSide > 0 {
+		kv("image-size", fmt.Sprintf("%d px", p.ImageSide)+muted.Render("  each image is fitted to it and written again smaller before it is sent"))
 	}
 	if len(p.MaxImages) > 0 {
 		kv("max-images", maxImagesText(p.MaxImages)+muted.Render("  a request past it has its oldest images left out"))
@@ -1783,6 +1835,17 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 				return fmt.Errorf("unmasked=yes|no, not %q", v)
 			}
 			p.Unredacted = v == "yes"
+		case "image-size", "imagesize":
+			// the long edge every image of a request to it is fitted to
+			// before it is sent (loved0ln on X), off for as they came
+			switch n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "px")); {
+			case strings.EqualFold(v, "off") || v == "" || err == nil && n == 0:
+				p.ImageSide = 0
+			case err != nil || n < provider.ImageSideLeast || n > provider.ImageSideMost:
+				return fmt.Errorf("image-size: off or a long edge in pixels from %d to %d, not %q", provider.ImageSideLeast, provider.ImageSideMost, v)
+			default:
+				p.ImageSide = n
+			}
 		case "max-images", "maximages":
 			// how many images one request to it may carry (#6849:
 			// 100milionseek and Coarena take 8 and refuse the ninth, and
@@ -2184,6 +2247,9 @@ func keyNote() string {
 	if u, err := url.Parse(gateway.URL()); err == nil && gateway.OnNetwork() && !net.ParseIP(u.Hostname()).IsLoopback() {
 		return "(not taken here: it listens on " + u.Hostname() + " alone, so this machine needs an enabled gateway key too — magpie gateway-key add <name>)"
 	}
+	if gateway.KeyHere() {
+		return "(asked of this computer's apps too: Advanced › Require a key on this computer; from other machines, an enabled gateway key)"
+	}
 	if settings.Shared().LAN || gateway.OnNetwork() {
 		if gateway.InContainer() {
 			return "(anything works inside the container; from its host and other machines, an enabled gateway key — magpie gateway-key add <name>)"
@@ -2256,13 +2322,15 @@ func serve() error {
 	// before a change and no codex session is on it
 	go agent.KeepCodexDaemonCurrent(context.Background())
 	go agent.KeepCodexRolloutsPortable(context.Background())
+	// the Antigravity app's WSL mode follows its row (Windows only)
+	go agent.KeepAntigravityWSLFollowed(context.Background())
 	// a launch agent an older magpie wrote, brought up to date (#2961)
 	daemon.Mend()
 	public := advertisedURL()
 	fmt.Println(green.Render("●"), "magpie gateway on", bold.Render(gateway.URL()))
 	fmt.Println(muted.Render("  OpenAI  "), public+"/v1/chat/completions", muted.Render("·"), public+"/v1/responses")
 	fmt.Println(muted.Render("  Anthropic"), public+"/v1/messages")
-	fmt.Println(muted.Render("  key     "), gateway.Token, muted.Render(keyNote()))
+	fmt.Println(muted.Render("  key     "), gateway.OwnKey(), muted.Render(keyNote()))
 	if l := tlsLine(); l != "" {
 		fmt.Println(l)
 	}
@@ -2296,6 +2364,7 @@ func serve() error {
 	// another magpie using this one updated (serve_update.go), and this
 	// one's own Remote magpies follow it
 	gateway.SetUpdater(serveUpdateAsked(follow))
+	gateway.SetPusher(servePusher{follow}) // an update pushed to it
 	go provider.KeepRemotesUpdated(ctx, version)
 	// the models a Remote magpie's agents are on, as the app follows them
 	go agent.KeepFollowingRemote(ctx, 30*time.Second)
@@ -2747,13 +2816,22 @@ func accountWeightCmd(rest []string) error {
 // (#892).
 func queueCmd(rest []string) error {
 	if len(rest) < 1 || len(rest) > 3 {
-		return fmt.Errorf("magpie provider queue <id> [length [seconds]]")
+		return fmt.Errorf("magpie provider queue <id> [length [seconds] | refuse]")
 	}
 	p, err := provider.Find(rest[0])
 	if err != nil {
 		return err
 	}
-	if len(rest) > 1 {
+	if len(rest) == 2 && (rest[1] == "refuse" || rest[1] == "no-queue") {
+		// none waits (hxy920830 on X): past the limit a request goes on,
+		// or is turned away
+		if err := provider.SetNoQueue(p.ID, true); err != nil {
+			return err
+		}
+		if p, err = provider.Find(p.ID); err != nil {
+			return err
+		}
+	} else if len(rest) > 1 {
 		num := func(s, what string) (int, error) {
 			if s == "off" || s == "none" || s == "-" {
 				return 0, nil
@@ -2787,6 +2865,10 @@ func queueCmd(rest []string) error {
 	}
 	if p.QueueWait > 0 {
 		wait = fmt.Sprintf("%ds", p.QueueWait)
+	}
+	if p.NoQueue {
+		fmt.Printf("%s · no queue: past its limit a request goes to the next account, key or member, else is turned away with a 429\n", p.Name)
+		return nil
 	}
 	fmt.Printf("%s · queue for each account or key: %s waiting, each for %s\n", p.Name, length, wait)
 	return nil
@@ -3365,4 +3447,66 @@ func listChangeNote(c *provider.ListChange) string {
 		return "same as last time"
 	}
 	return strings.Join(parts, " · ")
+}
+
+// retriesCmd shows or sets a provider's own retry rules (#10287, HeavenZhi
+// on X): count= how many times a failed request is asked again, on= the
+// status codes asked again, pass= those handed to the agent at once; each
+// default to go back to Settings'.
+func retriesCmd(rest []string) error {
+	const usage = "magpie provider retries <id> [count=0..10|default] [on=<codes>|default] [pass=<codes>|default]"
+	if len(rest) < 1 {
+		return errors.New(usage)
+	}
+	p, err := provider.Find(rest[0])
+	if err != nil {
+		return err
+	}
+	count, on, pass := p.RetryCount, p.RetryCodes, p.PassCodes
+	for _, a := range rest[1:] {
+		k, v, ok := strings.Cut(a, "=")
+		v = strings.TrimSpace(v)
+		if v == "default" {
+			v = ""
+		}
+		switch {
+		case !ok:
+			return errors.New(usage)
+		case k == "count" && v == "":
+			count = nil
+		case k == "count":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("count is 0 to %d or default, not %q", settings.RetryCountMost, v)
+			}
+			count = &n
+		case k == "on":
+			on = v
+		case k == "pass":
+			pass = v
+		default:
+			return errors.New(usage)
+		}
+	}
+	if err := settings.RetryRulesOK(count, on, pass); err != nil {
+		return err
+	}
+	if len(rest) > 1 {
+		p.RetryCount, p.RetryCodes, p.PassCodes = count, on, pass
+		if err := provider.Save(*p); err != nil {
+			return err
+		}
+	}
+	times := "as in Settings"
+	if count != nil {
+		times = strconv.Itoa(*count)
+	}
+	or := func(s string) string {
+		if s == "" {
+			return "as in Settings"
+		}
+		return s
+	}
+	fmt.Printf("%s · asked again: %s · on: %s · to the agent at once: %s\n", p.Name, times, or(on), or(pass))
+	return nil
 }

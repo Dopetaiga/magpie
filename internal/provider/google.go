@@ -119,6 +119,11 @@ const ClaudeRisk = "Anthropic may suspend or ban a Claude account it sees used o
 // account is added, as the window does (WORKBUDDY_RISK in riskmark.js).
 const WorkBuddyRisk = "Tencent may suspend a WorkBuddy account it sees used outside WorkBuddy. Accounts of the international build, WorkBuddy AI, have been banned after use through other agents (DeepSeek Harness among them), and changing an agent's prompt doesn't prevent it. Use an account you can afford to lose."
 
+// ZCodeRisk is what magpie says before a ZCode account is added, as the
+// window does (ZCODE_RISK in riskmark.js): a Start Plan used through
+// magpie was suspended with Zhipu's 405, code 3012 (12-19).
+const ZCodeRisk = "Zhipu may suspend a ZCode Start Plan it sees used outside the ZCode app: accounts have been suspended (405, code 3012) after use through magpie. Use an account you can afford to lose."
+
 // geminiCLIVersion is the Gemini CLI magpie says it is.
 const geminiCLIVersion = "0.61.0"
 
@@ -441,13 +446,18 @@ func (g googleAccount) token(ctx context.Context) (string, error) {
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := postToken(ctx, googleTokenURL, "application/x-www-form-urlencoded", []byte(form.Encode()), &fresh); err != nil || fresh.AccessToken == "" {
-		how := "sign in again from magpie"
-		if g.own {
-			how = "run gemini and sign in again"
-		}
 		msg := "no token"
 		if err != nil {
 			msg = err.Error()
+		}
+		// only Google turning the refresh token away signs it out; a 429,
+		// a 5xx or no answer is a renewal to try again, the sign-in kept
+		if !signInRefused(err) {
+			return "", fmt.Errorf("%s couldn't renew its sign-in with Google (%s); magpie tries again on the next request", g.app.name, msg)
+		}
+		how := "sign in again from magpie"
+		if g.own {
+			how = "run gemini and sign in again"
 		}
 		return "", fmt.Errorf("%s is signed out (%s); %s", g.app.name, msg, how)
 	}

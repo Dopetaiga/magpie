@@ -235,7 +235,7 @@ var Gateway atomic.Bool
 // gatewayOn says whether the terminal is in gateway mode, decided as
 // magpie web's page is; a test's own.
 var gatewayOn = func() bool {
-	on, _ := gatewaymode.Decide(Gateway.Load(), gatewaymode.InContainer, gatewaymode.AgentsHere)
+	on, _ := gatewaymode.Decide(Gateway.Load(), gatewaymode.ContainerApp, gatewaymode.AgentsHere)
 	return on
 }
 
@@ -590,6 +590,11 @@ func (m *model) openFieldPicker() {
 				return flashMsg{text: label + " → " + v, ok: true}
 			}
 		},
+	}
+	// a field typed in (Codex's account name) has no list to wait for
+	if f.Options == nil {
+		m.pk.input = newInput(tr("type a value, then enter"))
+		m.pk.empty = ""
 	}
 	m.pk.refilter()
 	m.mode = modePick

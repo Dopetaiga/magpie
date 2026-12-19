@@ -11,6 +11,7 @@ window.renderImages = function renderImages(s, keep) {
   const models = s.visionModels || [];
   const named = namedIn(models);
   const r = el("div", "row pref");
+  r.id = "visionRow"; // a link to it: an image description's (ownAsk)
   const who = el("div", "who");
   const v = s.vision || "";
   who.append(el("div", "name", t("Image recognition")), el("div", "sub",
@@ -113,8 +114,8 @@ function renderImageGen(s, keep, box) {
   if (v !== "off") {
     const vr = el("div", "row pref");
     box.append(vr);
-    if (window.videoGenFill) videoGenFill(vr, s, keep);
-    else { vr.hidden = true; import("./videogen.js").then(() => videoGenFill(vr, s, keep), () => {}); }
+    if (!window.videoGenFill) vr.hidden = true;
+    modDraw("videoGenFill", () => import("./videogen.js"), () => videoGenFill(vr, s, keep));
   }
   // how long a vendor is given to draw an image and send it: 5 minutes
   // unless set, as a slow image endpoint needs more (neighbads on X)

@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/egress"
 	"github.com/yetone/magpie/internal/lazyre"
@@ -141,8 +142,9 @@ func plainUnavailable(c candidate, status int, body []byte) bool {
 	default:
 		return false
 	}
+	_, refused := policyRefusal(body)
 	return failureOf(c, status, body) == failOther && !vendorOverloaded(status, body) &&
-		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) &&
+		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) && !refused &&
 		!bodyHas(body, didNotStream) && !unansweredWords.Match(body) && refusalWords(status, body) != ""
 }
 
@@ -249,6 +251,7 @@ func clearRest(key string) {
 	delete(restingUntil.note, key)
 	delete(restingUntil.askedResting, key) // back, it is handed requests again
 	restingUntil.Unlock()
+	forgetLacks(key, false) // it answered the model (lacking)
 	if kept {
 		saveRests() // its rung starts over after a restart too
 	}
@@ -372,16 +375,10 @@ func creditBackoff(id string, header http.Header, body []byte, now time.Time) (d
 	return creditLadder[min(n, len(creditLadder))-1], "credit", n, true
 }
 
-// pointsSpent: AStudio's (iFlytek Astron Studio) 429 for an account
-// whose points are spent, "Astron points exhausted" (煮酒 on Discord: on
-// DeepSeek, GLM-5.2 and Auto, which spend 通用积分). It names no credit or
-// quota, so it read as a rate limit: the account was asked again and
-// again, the request held for the provider's patience, and the agent told
-// it was rate limited. Points are the account's money, as a wallet's
-// balance is (creditWords, brokeWords). Only Astron's words: "points
-// exhausted" alone is also a rate limiter's (rate-limiter-flexible counts
-// requests as points), which a moment does mend.
-const pointsSpent = `\bastron points exhausted\b`
+// pointsSpent: AStudio's 429 for an account whose points are spent,
+// "Astron points exhausted": the account's money, as a wallet's balance is
+// (creditWords, brokeWords). provider.PointsSpent owns the words.
+const pointsSpent = provider.PointsSpent
 
 // allowanceSpent: words saying an allowance is used up, in either order
 // ("You've used this period's free allowance", "allowance exhausted"),
@@ -419,6 +416,19 @@ var (
 	// quarter of an hour rather than a minute (#153).
 	// "Frequency limit" is the English of 频率 (zoecats on Discord).
 	rateWords = lazyre.New(`(?i)rate.?limit|frequency.?limit|too many requests|per.?(second|sec|minute|min)\b|\b[rt]pm\b|频率|太频繁|过于频繁|速率`)
+	// concurrentWords: an upstream's refusal for too many requests in flight
+	// at once, not a plan's usage window spent. Kimi Code answers 403
+	// access_terminated_error "You've reached your concurrent request limit.
+	// Please wait for your ongoing requests to finish and try again.", whose
+	// "reached your … limit" matched usedUpWords and rested the account for
+	// quotaRest (15 minutes) instead of retrying or failing over as a rate
+	// limit once an in-flight request finishes.
+	concurrentWords = lazyre.New(`(?i)concurrent.?(?:requests?|calls?|connections?).?limit|concurrency.?limit|too many concurrent|并发(?:请求|数)?(?:过多|过高|超限|达到上限|限制)`)
+	// concurrentLongWords: explicit quota or longer-window phrases beside a
+	// refusal that mean a plan window rather than an in-flight concurrency
+	// cap (without "(?:hit|reached) your .*limit", which concurrent request
+	// limit messages themselves contain).
+	concurrentLongWords = lazyre.New(`(?i)usage.?limit|limit.{0,24}resets|per.?(hour|day|week|month)|\bhours?\b|hourly|daily|weekly|monthly|\b[rt]p[dh]\b|quota|allowance|额度|用量|套餐|限额已用完|小时|每天|每日|每周|每月`)
 	// plannedWords: a 429 that says the plan's own allowance is used, rate
 	// words or not — a day's free requests, say, or a sub2api key's own
 	// 5-hour, day or 7-day limit ("api key 7天限额已用完", sent as
@@ -529,6 +539,18 @@ var (
 	// isn't out of anything (demanded). Antigravity's "exhausted your
 	// capacity on this model" is its quota, so capacity alone isn't one.
 	demandWords = lazyre.New(`(?i)high demand|(?:heavy|high|unusually high|increased) (?:load|traffic|volume)|experiencing (?:high|heavy|unusually high|increased) (?:demand|load|traffic|volume)|(?:at|over) capacity|capacity (?:issues?|constraints?)|(?:servers?|service|system|model) (?:is |are )?(?:currently |temporarily )?(?:busy|overloaded)|\boverloaded\b|try again shortly|服务器?(?:繁忙|忙碌)|系统繁忙|负载(?:过高|较高|已满)|访问(?:量|人数)?过(?:多|大)`)
+	// originGuess: a CDN's guess, in its own error page, at why the server
+	// behind it failed: Cloudflare's 502 "The origin web server returned an
+	// invalid or incomplete response to Cloudflare. This typically
+	// indicates the origin is overloaded or misconfigured." (HeavenZhi on
+	// X, #10287, a relay's DeepSeek behind it). The relay's server broke a
+	// reply once; no vendor said it is too busy. Read as an overload, the
+	// lone provider wasn't asked again in place, rested on the overload
+	// ladder, and the requests after it were answered "(overloaded: not
+	// asked again before …)" without one try (overloadHeld). Not words
+	// that say overloaded (demanded, saidOverloaded): the 502 is a busy
+	// moment as any other's (busyStatus)
+	originGuess = lazyre.New(`(?i)\bthe origin(?: web)?(?: server)? (?:is|was|may be|might be|could be|seems to be|appears to be) (?:\w+ )?overloaded\b`)
 	// spentSaidWords say an account is out of what it pays for: its balance
 	// (brokeWords) or its allowance used up, which a moment doesn't mend,
 	// busy words beside them or not
@@ -777,6 +799,11 @@ func failure(status int, body []byte) string {
 		// in words too (resetsDated): Token Harbor's "period starts on 8 Dec
 		// 2026 at 12:56 UTC" read as a minute's rate limit (Boss_Xiaoyin)
 		return failQuota
+	case concurrentLimit(status, body):
+		// too many requests in flight at once (such as Kimi Code's 403
+		// access_terminated_error "You've reached your concurrent request
+		// limit…"): transient like a rate limit, not a plan's quota spent
+		return failRate
 	case status == 429 && minuteRate(body):
 		// a limit per minute, whatever it calls itself: back in a
 		// minute, not a plan used up (minuteWords)
@@ -798,6 +825,19 @@ func failure(status int, body []byte) string {
 		return failRate
 	}
 	return failOther
+}
+
+// concurrentLimit says a 403 or 429 refusal is a concurrency cap on
+// in-flight requests (concurrentWords), not a longer usage window or a
+// spent balance.
+func concurrentLimit(status int, body []byte) bool {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return false
+	}
+	w := urlWords.ReplaceAll(wordsOf(body), nil)
+	return concurrentWords.Match(w) && !creditWords.Match(w) && !brokeWords.Match(w) &&
+		!resetsWhen.Match(w) && !zhipuResets.Match(w) && !resetsDated.Match(w) &&
+		!concurrentLongWords.Match(w)
 }
 
 // minuteRate says a 429's words name a limit per minute or less
@@ -861,7 +901,12 @@ func failureOf(c candidate, status int, body []byte) string {
 	if dashScopeRate(c.p, status, body) {
 		return failRate
 	}
-	if grokBalanceOut(c.p, status, body) || copilotQuotaOut(c.p, status, body) {
+	if arkAccountOut(c.p, status, body) {
+		// Volcengine Ark's plan expired or its balance overdue: the
+		// account's money, not the model or the request (ark_subscription.go)
+		return failCredit
+	}
+	if grokBalanceOut(c.p, status, body) || copilotQuotaOut(c.p, status, body) || vercelPassOut(c.p, status, body) != "" {
 		return failQuota
 	}
 	f := failure(status, body)
@@ -910,6 +955,49 @@ func copilotQuotaOut(p provider.Provider, status int, body []byte) bool {
 	return status == http.StatusPaymentRequired && copilotAccount(p)
 }
 
+// Vercel AI Gateway's refusals of a key scoped to Vercel Token Pass
+// (vercel.com/docs/ai-gateway/token-pass, Errors, as of 2026-12-17):
+// a 429 rate_limit_exceeded "Your Vercel Token Pass 5-hour limit is used
+// up." with the reset time in UTC after it and Retry-After the seconds
+// till then, and a 403 no_providers_available "Your Vercel Token Pass
+// credits are used up until your next billing cycle." Both are the
+// pass's allowance spent, not the key's sign-in, nor a rate (justacati
+// on X).
+var (
+	vercelWindowWords = lazyre.New(`(?i)token pass 5-hour limit is used up`)
+	vercelSpentWords  = lazyre.New(`(?i)token pass credits are used up`)
+)
+
+// vercelWindow is how long a Token Pass's window runs: a Retry-After it
+// sends is trusted up to this, past longestWait's hour.
+const vercelWindow = 5 * time.Hour
+
+// vercelPassOut says p, a key at Vercel AI Gateway, was refused because
+// its Token Pass is used up: "window" for the 5-hour limit (a 429),
+// "month" for the credits until the next billing cycle (a 403); "" for
+// any other reply, or another vendor's same words. Out of quota either
+// way: the window's rests until the time it names, else its Retry-After
+// (up to vercelWindow); the month's names no day the key can read (a
+// scoped key is refused /v1/credits, where the pass's resets_at is told),
+// so it climbs copilotQuotaLadder, asked again at most a day after the
+// cycle renews. Read as out of credit before, the month's rested half an
+// hour "until someone tops it up", which no top-up does for a scoped key;
+// the window's Retry-After was cut to an hour when its words named no
+// time magpie reads, and it was asked again and refused each hour.
+func vercelPassOut(p provider.Provider, status int, body []byte) string {
+	if p.Account != nil || !catalog.VercelGateway(p.Base(provider.Chat)) {
+		return ""
+	}
+	w := wordsOf(body)
+	switch {
+	case status == http.StatusTooManyRequests && vercelWindowWords.Match(w):
+		return "window"
+	case status == http.StatusForbidden && vercelSpentWords.Match(w):
+		return "month"
+	}
+	return ""
+}
+
 // copilotQuotaLadder is how long a Copilot account refused 402 sits out
 // when neither GitHub (Retry-After, a reset) nor its reading (a window
 // full) says when it is back (copilotBackoff): its allowance is a
@@ -919,7 +1007,8 @@ func copilotQuotaOut(p provider.Provider, status int, body []byte) bool {
 var copilotQuotaLadder = []time.Duration{quotaRest, time.Hour, 4 * time.Hour, 12 * time.Hour, 24 * time.Hour}
 
 // copilotBackoff is the rest of c, a Copilot account refused 402 with no
-// time named, and its rung on copilotQuotaLadder: the same rung while
+// time named (or a Vercel key its Token Pass's month used up,
+// vercelPassOut), and its rung on copilotQuotaLadder: the same rung while
 // the last rest still runs, one up once it has ended, kept under the
 // account or its model alike. An answer, or "Try now", starts it over.
 func copilotBackoff(c candidate, now time.Time) (time.Duration, int) {
@@ -1473,6 +1562,7 @@ func (s *Server) Unrest(key string) bool {
 	delete(restingUntil.note, key)
 	liftedLocked(key, time.Now())
 	restingUntil.Unlock()
+	forgetLacks(key, true) // asked again, its models too (lacking)
 	saveDropped()
 	if kept {
 		saveRests()
@@ -1500,6 +1590,7 @@ func (s *Server) UnrestAll(key string) int {
 	}
 	liftedLocked(key, now)
 	restingUntil.Unlock()
+	forgetLacks(key, true)
 	// and the notices of its models whose rests ended already
 	for _, n := range LimitNoticesUnder(key + "/") {
 		if dropNotice(n.Key) {
@@ -1944,12 +2035,16 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// says that status where the rest is shown — first among equals the
 	// one its stream's error frame named outright (#4855)
 	status = failedNamed(header, carriedStatus(status, body))
+	// the wait its body carries counts as one its headers said: the
+	// ChatGPT backend's overload says it there (#9332)
+	header = withCarriedWait(header, body)
 	now := time.Now()
 	d := fallbackCooldown
 	why := failureOf(c, status, body)
-	if imageSizeLimitRefused(status, body) {
-		// The provider is fine for smaller images; only this request's image
-		// exceeds its limit, so a group may try a sibling without cooling it.
+	if imageLimitRefused(status, body) {
+		// The provider is fine for smaller or fewer images (#7870, #10284);
+		// only this request exceeds its cap, so a group may try a sibling
+		// without cooling it.
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
 	if why == failOther && azureSuspended(c, status) {
@@ -2043,11 +2138,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// none is set aside and the failure counts nowhere
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
-	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusUnprocessableEntity {
-		// a 403 too: Factory's usage policy check refuses at 403
-		// (content_policy_rejected), which failureOf alone reads as the
-		// account's; and a 422, NVIDIA NIM's content safety screening
-		// (nimScreened)
+	if status >= http.StatusBadRequest {
+		// 400, 403 (Factory's content_policy_rejected), 422 (NVIDIA NIM's
+		// content safety screening), 451, or a 502 wrapping Anthropic's
+		// safeguards refusal (#10216): read from the vendor's error object
 		if _, ok := policyRefusal(body); ok {
 			// the safety filter refused the request's content (#3274:
 			// Codex's 400 cyber_policy), read from the vendor's error
@@ -2214,6 +2308,17 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// daily quota's Retry-After of an hour or more had the seat
 			// asked again every hour, whatever rest the user set)
 			d, r.By = w, "retry-after"
+		}
+		if out := vercelPassOut(c.p, status, body); out == "window" && (r.By == "quota" || r.By == "retry-after") {
+			// the 5-hour window's Retry-After is when it renews: trusted
+			// past the hour a header is held to (vercelPassOut)
+			if w := retryAfterSaid(header, now); w > 0 && own <= w {
+				d, r.By = min(w, vercelWindow), "retry-after"
+			}
+		} else if out == "month" && r.By == "quota" && own <= 0 {
+			// the pass's credits until the next billing cycle, which
+			// the key can't read: the ladder's next rung (vercelPassOut)
+			d, r.Failures = copilotBackoff(c, now)
 		}
 		if r.By == "quota" && own <= 0 && copilotQuotaOut(c.p, status, body) {
 			// GitHub's 402 is the account's allowance spent, for the
@@ -2461,7 +2566,9 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	if id == c.restID() {
 		r.Model = c.model
 	}
-	r.Rate = rateUntilSaid(why, r.By, body)
+	// Token Pass's 5-hour window used up is its allowance, not a rate,
+	// whatever its type says (vercelPassOut)
+	r.Rate = rateUntilSaid(why, r.By, body) && vercelPassOut(c.p, status, body) == ""
 	r.Probed = probeable(c, r, header, now) && !probeMissed(id, now)
 	restingUntil.Lock()
 	if why == failQuota || why == failCredit {
@@ -2555,9 +2662,9 @@ func demandRefused(status int, w []byte) bool {
 // demanded says an error's words (wordsOf) are the vendor too busy for
 // anyone just now (demandWords), and say nothing of a balance or an
 // allowance spent (brokeWords, spentSaidWords). Words in a link don't
-// count.
+// count, nor a CDN's guess at its origin (originGuess).
 func demanded(w []byte) bool {
-	w = urlWords.ReplaceAll(w, nil)
+	w = originGuess.ReplaceAll(urlWords.ReplaceAll(w, nil), nil)
 	return demandWords.Match(w) && !brokeWords.Match(w) && !spentSaidWords.Match(w)
 }
 
@@ -2598,7 +2705,28 @@ func modelLimited(c candidate, why string, body []byte) bool {
 // Resets in 3h22m19s.", which the agy-cli plugin relays) or Code Assist's
 // ("You have exhausted your capacity on this model. Your quota will reset
 // after 3h19m30s.").
-var antigravityPoolQuota = lazyre.New(`(?i)\b(?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
+//
+// The agy plugins frame each quota refusal of a model as "Antigravity
+// quota reached: …" or "Antigravity quota or rate limit reached: …", and
+// agy words the third-party pool's newer notice by its window ("5-hour
+// third-party usage limit reached. Switch to Gemini models …",
+// plugins#2371). CNYellowMaster on X (magpie 0.1.6650, agy-tui 0.1.86):
+// the 首选账号's Gemini pool at 0%, its "agy-tui: Antigravity quota or rate
+// limit reached: RESOURCE_EXHAUSTED (code 429): Resource has been
+// exhausted (e.g. check quota)." matched none of these, so it rested the
+// whole account, Claude and GPT with 86% left too. Google has no
+// allowance of the whole Antigravity account to run out, so each of them
+// is the model's pool; the one account-wide refusal, AI credits too low,
+// is worded apart and still rests the account.
+//
+// agy-tui 0.1.92 (plugins#2702) words a bare RESOURCE_EXHAUSTED, one with
+// no reset, as "agy-tui: Antigravity rate limited (RESOURCE_EXHAUSTED, no
+// reset given)", without "quota", so it reads as a rate limit's short rest
+// and not a quota's (one conversation Antigravity turned away swept 8
+// accounts, each rested 15 minutes). It is the same 429 of the model's
+// pool, so it rests the model for that short time, not the account
+// (#10633).
+var antigravityPoolQuota = lazyre.New(`(?i)\b(?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b|\bantigravity quota (?:or rate limit )?reached\b|\bantigravity rate limited\b|\b\d+-(?:hour|day|week|month) (?:[a-z-]+ ){0,3}usage limit reached\b`)
 
 // antigravityPoolSpent says a quota refusal is Antigravity's for the
 // model's pool, not the account's: Google counts an Antigravity account's
@@ -2638,8 +2766,12 @@ func antigravityPoolSpent(c candidate, why string, body []byte) bool {
 // on ("agy bridge: Antigravity quota reached: Individual quota reached. …
 // Resets in 115h…"), the agy-tui plugin's ("agy-tui: Antigravity quota
 // reached: Third-party quota reached. …", plugins#2093), or Code Assist's,
-// which names the model itself.
-var agyBridgeQuota = lazyre.New(`(?i)\bagy(?: bridge|-tui): antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
+// which names the model itself. Each plugin's framing of a model's 429
+// ("… Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED …", or
+// a quota notice in agy's newer words) is the pool's as well, and so is
+// agy-tui's bare 429 with no reset, "agy-tui: Antigravity rate limited
+// (RESOURCE_EXHAUSTED, no reset given)" (plugins#2702, #10633).
+var agyBridgeQuota = lazyre.New(`(?i)\bagy(?: bridge|-tui): antigravity (?:quota (?:or rate limit )?reached|rate limited)\b|\bexhausted your capacity on this model\b`)
 
 // modelLimitedBy is modelLimited, and a Claude account's plain rate limit
 // (claudeModelRate) too, which the reply's headers help tell.
@@ -2839,7 +2971,8 @@ func restSlow(c candidate, now time.Time) (Rest, bool) {
 // how many overloads in a row that makes: overloadRest() the first time,
 // twice as long for each one after, up to 20 times that (10 minutes),
 // each a fifth longer or shorter at random; never shorter than the vendor's
-// Retry-After, up to overloadRestMost. Overloaded again while it still
+// Retry-After, or the one its body carries (withCarriedWait), up to
+// overloadRestMost. Overloaded again while it still
 // rests (asked all the same, as the last one left, or by another request
 // that took it before the rest) keeps the count where it is, so one
 // request's tries don't climb it; it climbs once a rest is over and the
@@ -3311,6 +3444,64 @@ func resetsNoted(h http.Header, now time.Time) time.Duration {
 	return time.Unix(n, 0).Sub(now)
 }
 
+// carriedWaitHeaders are the headers a failure's body may carry its wait
+// in (withCarriedWait).
+var carriedWaitHeaders = []string{"Retry-After-Ms", "Retry-After"}
+
+// withCarriedWait is header with the wait a failure's body carries in a
+// headers object of its own, when the reply's headers say none: the
+// ChatGPT backend's server_is_overloaded says how long to stay away
+// there, {"error":{"code":"server_is_overloaded",…,"headers":
+// {"retry-after":"371","retry-after-ms":"371000"}}}, over HTTP, in a
+// stream's response.failed (whose failure body is that error object,
+// eventOf) and beside an error event's error. Codex waits it out before
+// it asks again (codex-rs sse/responses_error.rs, retry_after_header),
+// and a WebSocket's error frame had its headers read so already
+// (codexSocketError). Unread, an overloaded seat rested 30s, 60s, 120s
+// and was asked again in each of its 5 or 6 minutes, and answered 529
+// every time (DongMou85990 on X, #9332). header itself when the body
+// carries nothing, or the reply said a wait of its own.
+func withCarriedWait(header http.Header, body []byte) http.Header {
+	for _, k := range carriedWaitHeaders {
+		if header.Get(k) != "" {
+			return header
+		}
+	}
+	b := bytes.TrimSpace(body)
+	if len(b) == 0 || b[0] != '{' || !bytes.Contains(b, []byte(`"headers"`)) {
+		return header
+	}
+	// the first value alone: a stream's failure says its message after
+	// the error object (eventOf)
+	var first json.RawMessage
+	if json.NewDecoder(bytes.NewReader(b)).Decode(&first) != nil {
+		return header
+	}
+	var out http.Header
+	for _, path := range []string{"error.headers", "response.error.headers", "headers"} {
+		gjson.GetBytes(first, path).ForEach(func(k, v gjson.Result) bool {
+			for _, name := range carriedWaitHeaders {
+				if strings.EqualFold(k.String(), name) && (v.Type == gjson.String || v.Type == gjson.Number) {
+					if out == nil {
+						out = header.Clone()
+						if out == nil {
+							out = http.Header{}
+						}
+					}
+					if out.Get(name) == "" {
+						out.Set(name, v.String())
+					}
+				}
+			}
+			return true
+		})
+	}
+	if out == nil {
+		return header
+	}
+	return out
+}
+
 // retryAfter is when a vendor says to try again: Retry-After, in seconds
 // or as a date, or the reset headers of OpenAI's and Anthropic's kind.
 func retryAfter(h http.Header, now time.Time) time.Duration {
@@ -3427,6 +3618,16 @@ var priceClock = time.Now
 type seatPrice struct {
 	in, out, cache float64
 	peak           bool
+}
+
+func seatPriceOf(c candidate, set settings.Settings, at time.Time) (seatPrice, bool) {
+	pr, ok := c.p.PriceAt(set, c.model, at)
+	if !ok {
+		return seatPrice{}, false
+	}
+	peak := pr.Peak.At(at)
+	pr = pr.In(at)
+	return seatPrice{in: pr.Input, out: pr.Output, cache: pr.CacheRead, peak: peak}, true
 }
 
 type allowanceKey struct {
@@ -3698,14 +3899,12 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		set, at := settings.Shared(), priceClock()
 		wg.price = map[string]seatPrice{}
 		for i, c := range cs {
-			pr, ok := c.p.PriceAt(set, c.model, at)
+			pr, ok := seatPriceOf(c, set, at)
 			if !ok {
 				continue
 			}
-			peak := pr.Peak.At(at)
-			pr = pr.In(at)
-			seats[i].Priced, seats[i].Cost, seats[i].CacheCost = true, pr.Input+pr.Output, pr.CacheRead
-			wg.price[c.restID()] = seatPrice{in: pr.Input, out: pr.Output, cache: pr.CacheRead, peak: peak}
+			seats[i].Priced, seats[i].Cost, seats[i].CacheCost = true, pr.in+pr.out, pr.cache
+			wg.price[c.restID()] = pr
 		}
 	}
 	if st.ByWindow {

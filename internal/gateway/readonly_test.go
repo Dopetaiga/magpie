@@ -29,6 +29,8 @@ var readOnlyRefused = []string{
 	"GET /v1/magpie/agent-models",
 	// an agent's files for another computer: a client's setup, not a display's
 	"POST " + AgentConfigPath,
+	// another computer's agents, reported: a client's write, not a display's
+	"POST " + provider.RemoteAgentReportPath,
 	// model lists and their Ollama spellings: what the key could use
 	"GET /v1/models", "GET /models", "GET /v1/models/{id...}", "GET /muse-code/models",
 	"GET /api/hello", "GET /api/version", "GET /api/tags",
@@ -47,8 +49,8 @@ var readOnlyRefused = []string{
 	mgmtPattern,
 	// a Codex reset, which can't be undone (#3850)
 	"POST " + provider.RemoteCodexResetPath,
-	// an update another magpie asks for
-	"POST " + provider.RemoteUpdatePath,
+	// an update another magpie asks for, or pushes
+	"POST " + provider.RemoteUpdatePath, "GET " + update.PushPath, "POST " + update.PushPath,
 	"GET /v1/magpie/route", "GET /v1/magpie/trace",
 	"GET " + ClaudeRunsPath, "GET " + HeapPath, "GET " + CPUPath, "GET " + GoroutinesPath,
 	"POST " + RestartPath,
@@ -56,6 +58,8 @@ var readOnlyRefused = []string{
 	"GET /v1/magpie/omarchy", "OPTIONS /v1/magpie/omarchy",
 	// a rest lifted, which spends the account's next request (unrestAsked)
 	"POST " + UnrestPath,
+	// an MCP server reconnected, which ends its calls under way
+	"POST " + MCPReconnectPath,
 	// a reading's word told by a magpie beside this one, which lets a
 	// rest go as a lifted one does (toldAsked)
 	"GET " + ToldPath,
@@ -80,11 +84,11 @@ var readOnlyRefused = []string{
 	// MCP servers, plugins' and Codex's backends, Gemini, everything else
 	"POST " + claudeMCPPath + "{token}", "/mcp/{name}", "/mcp/run/{name}",
 	SearchMCPPath, VisionMCPPath, ImageMCPPath, ImageMCPFiles + "{name}",
-	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, ArtifactsMCPPath, "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
+	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, MailboxMCPPath, ArtifactsMCPPath, "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
 	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",
 	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta", "POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets", "POST " + ArtifactPagePath + "{ref}/_api/sample", "GET " + ArtifactPagePath + "{ref}/_api/live", "POST " + ArtifactPagePath + "{ref}/_api/files", "POST " + ArtifactPagePath + "{ref}/_api/mcp", "POST " + ArtifactPagePath + "{ref}/_api/dictation", "POST " + ArtifactPagePath + "{ref}/_api/tts", "GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/comments", "GET " + artifactBlobPath + "{id}", "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath, ToolsMCPPath, ToolsMCPOne + "{plugin}",
 	HubMCPPath + "{agent}", HubMCPAll, CodexPath + "/", "GET " + CodexCatalogPath,
-	"GET /v1beta/models", "POST /v1beta/models/{call...}", "POST " + interactionsPath, "/",
+	"GET /v1beta/models", "POST /v1beta/models/{call...}", "POST " + interactionsPath, "POST " + interactionsQuotaPath, "/",
 }
 
 var wildcard = regexp.MustCompile(`\{[a-z]+(\.\.\.)?\}`)

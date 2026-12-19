@@ -22,6 +22,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // A vendor's own /models endpoint is the truth about what it serves today;
@@ -531,6 +532,35 @@ func LiveNewest(provider string) time.Time {
 	return newest
 }
 
+// LiveRecent is which models of provider's list were first in it within d
+// before now, other than those of its first save: models its vendor
+// listed lately, which the editor marks new where it has no record yet of
+// what the user has seen there (canlee886 on X: a model a background
+// fetch brought sat unseen under Picked only). A list saved before each
+// model's time was kept has none.
+func LiveRecent(provider string, d time.Duration, now time.Time) map[string]bool {
+	f, err := readLive(provider)
+	if err != nil || len(f.Since) == 0 {
+		return nil
+	}
+	first := now
+	for _, t := range f.Since {
+		if t.Before(first) {
+			first = t
+		}
+	}
+	var out map[string]bool
+	for id, t := range f.Since {
+		if t.After(first) && now.Sub(t) < d {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // SaveLiveSides is SaveLive, keeping what each endpoint answered with beside
 // the merged list (LiveSplit): a provider whose protocols sit at bases of
 // their own asks every base, and a base that can't be asked next time has to
@@ -940,24 +970,50 @@ func fetchOne(ctx context.Context, url, key string, anthropic bool, headers map[
 // A caller that has to ask the list itself, for the headers it takes or
 // the shape it reads, pages it here rather than with a rule of its own
 // (provider.kiloModels).
+//
+// A vendor that takes a smaller page than PageLimit is still read to the
+// end: a page refused for the size asked is asked again at a smaller one
+// (smallerPage), and the pages after it at that size (Ledun on X: Ant
+// Digital's MaaS answers limit=1000 "400 limit must be between 1 and
+// 100", and the list was left unread).
 func Paged(list string, page func(at string) (more bool, last string, err error)) error {
 	after := ""
+	size := PageLimit
 	for n := 0; ; n++ {
-		at := list
-		if after != "" {
-			u, err := url.Parse(list)
-			if err != nil {
-				return fmt.Errorf("%s: not a URL to page: %w", list, err)
+		var more bool
+		var last string
+		for {
+			at := list
+			if after != "" {
+				u, err := url.Parse(list)
+				if err != nil {
+					return fmt.Errorf("%s: not a URL to page: %w", list, err)
+				}
+				q := u.Query()
+				q.Set("after_id", after)
+				if size > 0 {
+					q.Set("limit", strconv.Itoa(size))
+				} else {
+					q.Del("limit")
+				}
+				u.RawQuery = q.Encode()
+				at = u.String()
 			}
-			q := u.Query()
-			q.Set("after_id", after)
-			q.Set("limit", strconv.Itoa(PageLimit))
-			u.RawQuery = q.Encode()
-			at = u.String()
-		}
-		more, last, err := page(at)
-		if err != nil {
-			return err
+			var err error
+			more, last, err = page(at)
+			if err == nil {
+				break
+			}
+			// the first page is asked as the list stands, with no size of
+			// magpie's to lower
+			smaller, ok := 0, false
+			if after != "" {
+				smaller, ok = smallerPage(err, size)
+			}
+			if !ok {
+				return err
+			}
+			size = smaller
 		}
 		if !more {
 			return nil
@@ -965,12 +1021,49 @@ func Paged(list string, page func(at string) (more bool, last string, err error)
 		if last == "" || last == after {
 			return fmt.Errorf("%s: only a page of the model list (has_more, last id %q), not the whole list", list, last)
 		}
-		if n+1 >= modelPages {
-			return fmt.Errorf("%s: still paging after %d pages of the model list (last id %q)", list, modelPages, last)
+		// as many models as modelPages pages of PageLimit, at the size
+		// asked now (the vendor's own, when none is, taken as 100 or more)
+		if pages := modelPages * PageLimit / max(size, 100); n+1 >= pages {
+			return fmt.Errorf("%s: still paging after %d pages of the model list (last id %q)", list, pages, last)
 		}
 		after = last
 	}
 }
+
+// smallerPage is the page size to ask a list again at, after a page
+// asked at size (0: no size asked) was refused for it: a vendor whose
+// pages are smaller than magpie asks answers 400 (Ant Digital's MaaS:
+// "limit must be between 1 and 100") or 422, a validator's status. The
+// size the refusal names comes first (the largest number in its words
+// that is under size), then 100, the most OpenAI-style lists take, then
+// no size at all, the vendor's own; ok is false when none is left to try,
+// or the refusal is not one of a page size: another status, or words
+// about something else (Google's 400 "API key not valid" is not asked
+// again three times).
+func smallerPage(err error, size int) (int, bool) {
+	var le *ListError
+	if size <= 0 || !errors.As(err, &le) || (le.Status != http.StatusBadRequest && le.Status != http.StatusUnprocessableEntity) {
+		return 0, false
+	}
+	if m := strings.ToLower(le.Msg); m != "" && !strings.Contains(m, "limit") && !strings.Contains(m, "page") && !strings.Contains(m, "size") {
+		return 0, false
+	}
+	named := 0
+	for _, d := range pageDigits.FindAllString(le.Msg, -1) {
+		if n, err := strconv.Atoi(d); err == nil && n > 1 && n < size && n > named {
+			named = n
+		}
+	}
+	switch {
+	case named > 0:
+		return named, true
+	case size > 100:
+		return 100, true
+	}
+	return 0, true
+}
+
+var pageDigits = lazyre.New(`[0-9]+`)
 
 // fetchPage asks one page of the model list at url, and says whether
 // another page follows, and the id it starts after. The caller bounds the
@@ -1102,7 +1195,8 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// Another magpie's list is already what its user exposed. Keep
 		// its retrieval models too; a vendor's general list still leaves
 		// out models agents can't chat with.
-		decision := r.Kind == "decision" || strings.EqualFold(r.Type, "decision")
+		modelType, _ := r.Type.(string)
+		decision := r.Kind == "decision" || strings.EqualFold(modelType, "decision")
 		ins, outs := Kinds(r.Modalities.Input), Kinds(r.Modalities.Output)
 		if ins == nil && outs == nil {
 			// Volcengine Ark's names: {"input_modalities": […],
@@ -1171,14 +1265,14 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 				drawer, films, serves = false, false, r.Kind
 			}
 		}
-		switch strings.ToLower(r.Type) {
+		switch strings.ToLower(modelType) {
 		case "embedding", "embeddings":
 			drawer, films, serves = false, false, ServesEmbedding
 		case "rerank", "reranking":
 			drawer, films, serves = false, false, ServesRerank
 		}
 		if together {
-			switch r.Type {
+			switch modelType {
 			case "moderation":
 				continue
 			case "image":
@@ -1195,7 +1289,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			if strings.HasSuffix(id, "-batch") {
 				continue
 			}
-			switch r.Type {
+			switch modelType {
 			case "evaluation":
 				decision, drawer, films, serves = true, false, false, ""
 			case "realtime":
@@ -1251,6 +1345,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			m.Output = int(n)
 		}
 		m.Efforts = levelsOf(r.Levels)
+		m.LlamaCpp = r.OwnedBy == "llamacpp"
 		if SyntheticAPI(url) {
 			syntheticFacts(&m, r)
 		}
@@ -1356,6 +1451,7 @@ type liveModel struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	DisplayName string `json:"display_name"`
+	OwnedBy     any    `json:"owned_by"` // llama-server says "llamacpp"; not a string everywhere
 	// object ({"input":[…],"output":[…]} or Volcengine Ark's
 	// {"input_modalities":[…],"output_modalities":[…]}), or a flat string
 	// array (["text","image"]); any odd value mustn't lose the whole list
@@ -1424,8 +1520,9 @@ type liveModel struct {
 	// what Vercel's AI Gateway says a model is: "language", "image",
 	// "video", "embedding", "reranking", "speech", "transcription",
 	// "realtime" or "evaluation" (read for its list alone; Anthropic's
-	// rows say "model")
-	Type string `json:"type"`
+	// rows say "model"). any, as a vendor's non-string value (e.g. a
+	// numeric enum, #10273) mustn't lose the whole list
+	Type any `json:"type"`
 	// a Codex catalog entry's (CodexEntry): its id, its window and the
 	// most it may be raised to, and what it takes. any, as an odd value
 	// mustn't lose the whole list
@@ -1660,7 +1757,10 @@ func Decorate(live []Model, known []Model) []Model {
 			if m.Name == "" || m.Name == m.ID {
 				fallback[i] = k.Name
 			}
-			m.Efforts, m.Released, m.Provider = k.Efforts, k.Released, k.Provider
+			if !m.TemplateEffort { // the loaded GGUF's template knows its own levels
+				m.Efforts = k.Efforts
+			}
+			m.Released, m.Provider = k.Released, k.Provider
 			m.Reasoning = m.Reasoning || k.Reasoning
 			if m.ImageInput == nil {
 				m.ImageInput = k.ImageInput
@@ -1682,7 +1782,7 @@ func Decorate(live []Model, known []Model) []Model {
 		}
 		out = append(out, m)
 	}
-	fillNames(out, fallback)
+	fillNames(out, fallback, false)
 	return out
 }
 

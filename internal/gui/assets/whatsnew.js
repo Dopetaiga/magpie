@@ -387,7 +387,9 @@ function noteLink(text, url) {
 // confirmUpdate shows what changed before an update downloaded is put in
 // (Hu9956, #844: every update came unseen, its notes three clicks away in
 // Settings › About): every release's notes after this one up to it, newest
-// first, with Restart to update and Later. go restarts. The tray's panel,
+// first, with Restart to update and Later. go restarts; for one only
+// found, it downloads it and then restarts, so nothing is downloaded
+// before the ask (噜噜噜~ on Discord). The tray's panel,
 // with no room for a dialog, restarts as before.
 // The sheet opens once, with the whole list. It used to open on the
 // update's own notes and swap in the releases between seconds later, which
@@ -396,8 +398,42 @@ function noteLink(text, url) {
 // WN_WAIT the update's own notes are shown.
 const WN_WAIT = 15000;
 let wnAsking = false;
+// wnWhen: Settings' When to show what's new (humorce on Discord), as the
+// server's Settings.WhatsNewWhen reads it: not chosen, the old switch
+// off (noWhatsNew) is Off, and anything else Before updating
+const wnWhen = (s) => ["off", "before", "after"].includes(s?.whatsNew) ? s.whatsNew : s?.noWhatsNew ? "off" : "before";
+
+// Settings' When to show what's new, under the What's new row: Off, they
+// wait there (Alex on Discord); Before updating, the default, in the ask
+// before a restart to update, and the restart's first start keeps quiet;
+// After updating, no ask, and the update's first start shows them
+window.wnWhenPick = function wnWhenPick(b, s, keep) {
+  const when = wnWhen(s), names = { off: "Off", before: "Before updating", after: "After updating" };
+  b.type = "button";
+  b.dataset.value = when;
+  b.setAttribute("aria-label", t("When to show what's new"));
+  b.replaceChildren(el("span", "", t(names[when])), svg(CHEV, 11, 1.6));
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(b, Object.entries(names).map(([v, name]) => ({ v, name, note: "" })), when, (v) => v !== when && savePrefs({ ...keep, whatsNew: v }), "When to show what's new", "sess-menu", "right");
+  };
+};
+
 async function confirmUpdate(u, go, b) {
+  // the notes come before the restart on Before updating alone; Off and
+  // After updating restart at once
+  if (wnWhen(prefs || state?.settings) !== "before") {
+    b?.classList.remove("busy");
+    return go();
+  }
   if (wnAsking) return b?.classList.remove("busy");
+  // the panel has no room for it: the window comes up and asks
+  // (updateask.go); a page with no window restarts
+  if (mode === "panel") {
+    b?.classList.remove("busy");
+    return api("window/askupdate", {}).then((a) => a?.asked || go(), go);
+  }
   wnAsking = true;
   // the notes' answer asks the feed again first, and names a release out
   // since the one downloaded (#910), which the restart then waits for
@@ -449,5 +485,20 @@ async function confirmUpdate(u, go, b) {
   ok.focus(NO_SCROLL);
 }
 
+// wnOpen: Settings' way back to the notes, up to the waiting update;
+// last: the range picked (wnRange); a failed ask keeps the last shown
+let wnKept = null;
+async function wnOpen(b, last = "") {
+  if (b) { b.disabled = true; b.classList.add("busy"); }
+  const w = await api(updatePath("whatsnew?all=1" + (last && "&last=" + last))).catch(() => null);
+  if (b) { b.disabled = false; b.classList.remove("busy"); }
+  let list = w?.releases || [], failed = !w || !!w.error;
+  if (!failed) wnKept = list;
+  else if (!list.length && wnKept) list = wnKept;
+  if (!list.length && !w?.current) return status(t("Couldn't load the release notes"), "err");
+  showWhatsNew(list, false, { failed, current: w?.current, url: w?.url, last, retry: () => wnOpen(null, last) });
+}
+
 window.wnShow = showWhatsNew;
+window.wnOpen = wnOpen;
 window.wnConfirm = confirmUpdate;

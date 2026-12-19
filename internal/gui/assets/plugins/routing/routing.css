@@ -6,6 +6,11 @@
 .rt-toprow { display: flex; align-items: flex-start; gap: 8px; }
 .rt-what { font-size: 13px; color: var(--muted); flex: 1; min-width: 0; }
 .rt-what b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
+/* the group's pinned note: plain text on the head's line, its pin set at
+   the line's top and moved by position only, so the line is no taller and
+   nothing under it moves when it comes and goes */
+.rt-what .rt-pinned { margin-left: 8px; color: var(--fg); white-space: nowrap; }
+.rt-what .rt-pinned svg { vertical-align: top; position: relative; top: calc((1lh - 12px) / 2); margin-right: 3px; }
 .rt-mode { margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.45; }
 /* the agents' and magpie's columns at least 124px, and as wide as their
    words up to 15% of the stage: at 124px a full-screen window cut an agent
@@ -19,6 +24,12 @@
 /* lit: the way the request shown went, over; only a request in flight flows (#2386) */
 .rt-wires path.lit { stroke: var(--agent, var(--muted)); }
 .rt-wires path.rest { stroke-dasharray: 2 6; opacity: .45; }
+/* the first draw in sight again says what the wires are now, not a change
+   to glide from what they were before the page went out of sight: a rest
+   that ran out meanwhile took its wire's .45 away only as the page was
+   shown, and the wire faded in from there (#9455). Set by resume(), for
+   that draw alone. */
+.rt-wires.settle path { transition: none; }
 /* a flowing wire is drawn by its copy in .rt-flows, a layer of its own, so
    the wires that don't move aren't drawn again each frame (#3164) */
 .rt-wires path.flown { visibility: hidden; animation: none; }
@@ -148,7 +159,7 @@
 .rt-accts li.rt-sub i { margin-left: auto; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--fg-2); white-space: nowrap; }
 /* it folds from its heading (Aiirobyte on Discord): folded, it says what
    it routes to together on a line of its own */
-.rt-accts li.rt-sub { flex-wrap: wrap; row-gap: 4px; cursor: pointer; user-select: none; }
+.rt-accts li.rt-sub { flex-wrap: wrap; row-gap: 4px; cursor: pointer; }
 .rt-accts li.rt-sub .n { white-space: nowrap; }
 .rt-accts li.rt-sub .n:empty, .rt-accts li.rt-sub em:empty, .rt-accts li.rt-sub i:empty { display: none; }
 /* a route's heading, when more than one route is on the stage: its provider's logo */
@@ -189,9 +200,16 @@
 /* the session an account answers (connor_yang on Discord): one line cut
    short, also where a narrow stage lets the status wrap */
 .rt-accts :is(em, .pick) .ses { display: inline-block; max-width: 100%; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-/* an account's bar is Usage's .quota-track (app.css), its colours the
-   same in either theme (normalcoder_ on X: grey and black here, blue
-   there); only its size and place are the stage's */
+/* an account's bar is Usage's .quota-track (app.css), alike for every
+   account and in either theme (normalcoder_ on X: grey, black for the
+   one that answered); only its size and place are the stage's. A row's
+   long bar (> .bar, a fold's too) keeps Usage's blue; only the short bars
+   of its windows (.wins, and .wq in the accounts list) are filled neutral
+   grey, the light grey of the Groups page's plan bars (.rt-gplan .rt-pbar),
+   a full one darker (chen on Discord: the long bar blue, the short ones
+   grey; --fg-2 alone read nearly black) */
+:is(.rt-accts .wins, .rt-act .wq) .quota-track i { background: var(--fg-2); opacity: .5; }
+:is(.rt-accts .wins, .rt-act .wq) .quota-track.full i { background: var(--fg); }
 .rt-accts .bar { grid-column: 2 / 4; height: var(--px3); }
 .rt-accts .bar i { width: 0; transition: width .4s; }
 .rt-accts li.nobar .bar { display: none; }
@@ -200,6 +218,9 @@
 .rt-accts li > .wins { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 11px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rt-accts li > .wins:empty { display: none; }
 .rt-accts li > .wins b { font-weight: calc(450 + var(--ui-shift, 0)); color: var(--fg-2); }
+/* each of those windows' own short bar, as the accounts list's (.wq .b),
+   between its name and what is used (LongC24 on Discord) */
+.rt-accts li > .wins .wb { display: inline-block; width: 28px; height: var(--px3); margin: 0 2px; vertical-align: middle; }
 /* what the card the request was picked for did with it (answering,
    answered, the session's title), on a line of its own under its windows,
    one line cut short; only that card says it, and it keeps it while
@@ -255,6 +276,24 @@
 /* a reply still out with no content for 15s: the dot stops pulsing */
 .rt-accts li.quiet .dot { background: var(--amber); border-color: var(--amber); }
 .rt-accts li.quiet .dot::after { animation: none; }
+/* An account's circle, on a request to a group of the user's (and in the
+   group editor's plan): a click on it pins the account first in the group
+   (Group.First, pinDot in client.js), on the one pinned lets the group's
+   order go first again. Only the circle does, not the row (chen on
+   Discord: selecting a row's text pinned it). Its hit area is 22px round
+   (20px in the plan) without moving the row; pinned, a filled pin in ink,
+   14px (12px in the plan), over the circle's place and past it. */
+:is(.rt-accts, .rt-gplan-list) .dot.pin, :is(.rt-accts, .rt-gplan-list) .dot.pinned { position: relative; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin { cursor: pointer; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin::before { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin:focus { outline: none; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin:focus-visible::before { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.rt-accts li .dot.pinned { border-color: transparent; background: none; }
+:is(.rt-accts, .rt-gplan-list) .dot.pinned > svg { position: absolute; left: 50%; top: 50%; translate: -50% -50%; color: var(--fg); pointer-events: none; }
+@media (hover: hover) and (pointer: fine) {
+  :is(.rt-accts, .rt-gplan-list) li .dot.pin:not(.pinned):hover { border-color: var(--fg); }
+  :is(.rt-accts, .rt-gplan-list) .dot.pin.pinned:hover { opacity: .6; }
+}
 .rt-accts li.rest > :not(.tag) { opacity: .5; }
 .rt-accts li.rest em { color: var(--red); opacity: .85; }
 .rt-accts li.left { border-style: dotted; }
@@ -266,7 +305,7 @@
 .rt-accts li.tagged .tag { opacity: 1; transform: none; }
 /* a provider's keys for one model, folded into one row (#1319): it opens
    to head them, as a group in the group heads its models */
-.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, max-content) minmax(min(14em, 40%), 1fr) auto; cursor: pointer; user-select: none; }
+.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, max-content) minmax(min(14em, 40%), 1fr) auto; cursor: pointer; }
 .rt-accts li.rt-fold em { text-align: right; }
 /* its bar runs from its name to the row's end, as its accounts' do. It
    stopped short of the chevron, and held to the name's column
@@ -807,7 +846,7 @@ button.rt-session { cursor: pointer; }
 .rt-act .bar { height: var(--px2); margin: 2px 0 -4px; }
 .rt-act:has(> .bar) { padding-bottom: 8px; }
 /* a provider's keys summed up in one row (#1319), opened to each */
-.rt-act.rt-keys { cursor: pointer; user-select: none; }
+.rt-act.rt-keys { cursor: pointer; }
 .rt-act.rt-keys .chev { display: inline-flex; align-self: center; margin-left: auto; color: var(--muted); transition: transform .2s; }
 .rt-act.rt-keys:hover .chev { color: var(--fg); }
 .rt-act.rt-keys.open .chev { transform: rotate(180deg); }
@@ -887,6 +926,10 @@ button.rt-session { cursor: pointer; }
 .rt-gedit .fallback:not(.rt-rules) > .fbl:not(.sorting) > .fbrow > .n, .rt-gaccts > .fbrow > .n { user-select: text; -webkit-user-select: text; }
 .rt-group .rt-gnote { margin-top: 1px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
 .rt-group .mem { margin-top: 2px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
+/* a saving line drawn on a group (a $0 one too) is a whole 16px, not
+   11.5px type's 16.09, so it moves the rows under it by whole pixels and
+   their names' letters keep meeting their logos (routing-group-row-align) */
+.rt-group .rt-gsave { line-height: 16px; }
 /* a member reads as one piece, its provider quiet and its model after,
    so the list's own comma or arrow is what parts one from the next
    (tmr11235 on X) */
@@ -920,6 +963,9 @@ button.rt-session { cursor: pointer; }
 .rt-gspark rect.now { opacity: .5; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
+/* a provider's patterns (pickmatch.js), laid out as a group editor's rows */
+.mpats .fbrow .n { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.mpats .fbrow .n small { color: var(--muted); font-size: 11.5px; flex: none; }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
 /* a classifier that failed (#1929): a dot, never a stripe */
 .rt-group .mem.clsfail { color: var(--amber); }
@@ -972,6 +1018,22 @@ button.rt-session { cursor: pointer; }
 .rt-gfound .rt-skip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
 .rt-gfound .rt-skip .rt-skip-pick { flex: 1 1 200px; max-width: 420px; }
 .rt-gnames .txt, .rt-gdef .txt { flex-basis: 220px; }
+/* the groups magpie found, under the user's own: one line folds them
+   (foundFold), its chevron after its words as every fold's on the page
+   (.adv-fold) */
+.rt-gfoundfold > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 9px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: 18px; color: var(--fg-2); text-align: left; cursor: pointer; transition: color .12s ease; }
+.rt-gfoundfold > button .note { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.rt-gfoundfold > button::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s cubic-bezier(.23, 1, .32, 1), background-color .12s ease;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.rt-gfoundfold.open > button::after { transform: rotate(90deg); }
+.rt-gfoundfold > button:disabled { cursor: default; }
+.rt-gfoundfold > button:disabled::after { opacity: .5; }
+.rt-gfoundfold > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { .rt-gfoundfold > button:not(:disabled):hover { color: var(--fg); } .rt-gfoundfold > button:not(:disabled):hover::after { background: var(--fg-2); } }
+@media (prefers-reduced-motion: reduce) { .rt-gfoundfold > button, .rt-gfoundfold > button::after { transition: none; } }
+/* the pin by a pinned group's name */
+.rt-group .nm .rt-gpin { display: inline-flex; flex: none; margin-left: -3px; color: var(--muted); }
 .rt-ghidden { display: flex; align-items: center; padding: 4px 12px 4px 8px; }
 .rt-ghidden .rt-gremoved { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); }
 .rt-ghidden .rt-gremoved:hover, .rt-ghidden .rt-gremoved.open { color: var(--fg-2); }
@@ -983,6 +1045,13 @@ button.rt-session { cursor: pointer; }
 body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4px); }
 .rt-group.rt-gpick { cursor: default; }
 .rt-group.rt-gpick.on { background: var(--card-2); }
+/* picking, a narrow list's row is its box, its logos and its words, a
+   tag under the words: the card's columns (Edit, the switch) left its
+   words pushed to the right edge */
+@container rt-groups (max-width: 1000px) {
+  .rt-groups > .rt-group.rt-gpick { grid-template-columns: auto auto minmax(0, 1fr); }
+  .rt-groups > .rt-group.rt-gpick > .tags { grid-column: 3; }
+}
 .rt-gedit { cursor: default; scroll-margin-top: 12px; }
 /* the rows folded under Advanced keep the editor's own columns, so their
    fields start where the ones above do; a label longer than the column
@@ -995,10 +1064,14 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
    push button's size (Jiabubu on Discord). The list clips instead of
    hiding its overflow, so the bar can stick. */
 .list.rt-groups { overflow: hidden; overflow: clip; }
-.rt-groups > .rt-gedit { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
-.rt-groups > .rt-gedit:first-child { border-radius: 11px 11px 0 0; }
-.rt-groups > .rt-gedit:last-child { border-radius: 0 0 11px 11px; }
-.rt-groups > .rt-gedit:only-child { border-radius: 11px; }
+/* held, the heading's ground resolves it again from its own --card,
+   which a picture behind the pages keeps whole there (wallOpaque) */
+.rt-groups > .rt-gedit, .rt-groups > .rt-gedit > .ehead.stuck { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); }
+.rt-groups > .rt-gedit { background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
+/* its ring has the list's rounded corners wherever it is in the list, the
+   middle too, where they were square (chen on Discord); the line between
+   rows over it goes, as it does under it, or it bent round the corners */
+.rt-groups > .rt-gedit { border-radius: 11px; border-top-color: transparent; background-clip: padding-box; }
 .rt-groups > .rt-gedit + * { border-top-color: transparent; }
 /* the editor's Cancel and Add stay in sight, the bar's ground down to the
    window's edge: the view's own foot padding (.view, body.window and the
@@ -1009,6 +1082,23 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit > .bar > button.text:not(.danger) { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 13px; }
 .rt-gedit .ehead.folds { cursor: pointer; }
 .rt-gedit .ehead.folds:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* its heading stays at the top of the window while its rows scroll by,
+   under the held toolbar in a narrow window, and goes with the group's
+   end; clicked there it folds the group as it does in place (chen on
+   Discord). Its ground reaches the ring and the editor's top as it does
+   unscrolled, so held it looks as it did at the top; the heading's own
+   box is every editor's (group-fold.test.cjs). The ground is drawn only
+   held (client.js gStuck): in place the editor's own is behind it. It is
+   square, and a click on it is the heading's. Under Save and Cancel's
+   bar as the group leaves */
+.rt-gedit { --ged-pt: 16px; --ged-px: 18px; }
+.rt-gedit > .ehead { position: sticky; top: calc(var(--ged-pt) - 1.5px); z-index: 2; }
+body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 26px) + 4px + var(--ged-pt) - 1.5px); }
+.rt-gedit > .ehead.stuck::before {
+  content: ""; position: absolute; z-index: -1;
+  top: calc(1.5px - var(--ged-pt)); bottom: 0; left: calc(1.5px - var(--ged-px)); right: calc(1.5px - var(--ged-px));
+  background: var(--ged-bg, var(--card));
+}
 .rt-gedit .segs { max-width: 100%; }
 /* its hint as close under the choices as every other row's: 4px */
 .rt-gedit .ctx-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -1016,7 +1106,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .gsuffix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .rt-gedit .gsuffix .hint { overflow-wrap: anywhere; }
 .rt-gedit .ctx-wrap input.ctx-in { width: 96px; flex: none; }
-.rt-gedit input.cmp-in { width: 96px; flex: none; }
+.rt-gedit input.cmp-in, .rt-gedit input.out-in { width: 96px; flex: none; }
 .rt-gedit .ctx-wrap input.first-in { width: 64px; }
 .rt-gedit .ctx-wrap .first-unit { margin-left: -2px; color: var(--muted); font-size: 12px; }
 .rt-gedit .ctx-wrap .first-unit[hidden] { display: none; }
@@ -1024,7 +1114,9 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-pool .nm { flex: 1 1 12em; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .rt-pool .nm .ic { width: 16px; height: 16px; }
 .rt-pool .nm b { font-weight: calc(600 + var(--ui-shift, 0)); }
-.rt-pool .nm span:last-child { font-size: 12px; color: var(--muted); }
+/* the count: a child of .nm, not a mono logo's .mask inside its .ic (chen on
+   Discord: Open Design's and Command Code's logos drawn muted) */
+.rt-pool .nm > span:last-child { font-size: 12px; color: var(--muted); }
 /* a label column and a control column, so Routing's and Stays' segments
    start at one edge whatever their labels' widths */
 .rt-pool .ctl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; justify-items: start; gap: 6px 8px; min-width: 0; max-width: 100%; }
@@ -1091,7 +1183,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
   body.web .rt-gplan .fig .unk { display: block; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
-  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
+  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; --ged-pt: 12px; --ged-px: 12px; }
   body.web .rt-gedit label { text-align: left; padding-top: 8px; }
   body.web .rt-gedit .rt-gadv .inner { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   body.web .rt-gedit .segs { flex-wrap: wrap; }
@@ -1171,15 +1263,20 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbl > .fbrow.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit .fbl.sorting > .fbrow { transition: none; } }
 .rt-gedit .fbrow.muted > :not(.rt-mon):not(.text) { opacity: .45; }
-/* a member's own reasoning, beside its Up and Remove */
+/* a member's own reasoning, beside its Test and Remove */
 .rt-gedit .fbrow .rt-fixed { height: 24px; padding: 0 9px; font-size: 11.5px; flex: none; }
 /* a member's weight under By weight (#1910), edited in place */
 .rt-gedit .fbrow .rt-weight { font-variant-numeric: tabular-nums; }
 .rt-gedit .fbrow .rt-weight-in { width: 64px; flex: none; height: 24px; font-size: 12px; padding: 0 6px; }
+/* a member's cap on the group's requests at once (Group.Caps), on its
+   row and asked under Advanced for the member picked there */
+.rt-gedit .fbrow .rt-mcap { font-variant-numeric: tabular-nums; }
+.rt-gedit .rt-gcaps input.rt-cap-in { width: 12ch; flex: none; height: 28px; font-size: 12.5px; padding: 0 8px; }
+.rt-gcaps-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 /* a member's own Test (#4540): a dot after the word says what its model
    answered, as a model chip's does on the Providers page (green, a red
    cross, amber queued), and its title gives the time or the error. The word
-   stays the same while it is asked, so the Up and Remove beside it stay put */
+   stays the same while it is asked, so the Remove beside it stays put */
 .rt-gedit .fbrow .rt-mtest { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .rt-gedit .fbrow .rt-mtest[aria-busy="true"] { cursor: default; }
 .rt-gedit .fbrow .rt-mtest .tdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
@@ -1622,6 +1719,9 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gplan-list .bar { margin-left: auto; width: 36px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .rt-gplan-list .bar > i { display: block; height: 100%; background: var(--muted); }
 .rt-gplan-list em { font-style: normal; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); text-overflow: ellipsis; min-width: 0; margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; flex-shrink: 1; }
+/* its circle pins its account first in the group, as the stage's do */
+.rt-gplan-list li .dot.pinned { border-color: transparent; background: none; }
+.rt-gplan-list .dot.pinned > svg { width: 12px; height: 12px; }
 .rt-gplan-list .bar + em { margin-left: 0; }
 .rt-gplan > .hint { margin-top: 6px; }
 @media (max-width: 520px) {
@@ -1697,7 +1797,6 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 /* back to the groups (galUp), at the toolbar's leading edge */
 .rt-gal-head .rt-gal-up { flex: none; }
 .rt-gal-head .pm-pop { flex: none; }
-.proto-menu.rt-sharemenu .pm-note:empty { display: none; }
 .rt-gal.open .rt-gal-head { display: none; }
 /* narrow: back, Sort and Share… on one line, the search the whole width under them */
 .rt-galpage.max520 .rt-gal-head { flex-wrap: wrap; height: auto; min-height: 26px; row-gap: 8px; }
@@ -1783,7 +1882,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-gf .rt-src b::before { content: none; }
 .rt-gf-rows { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .rt-gf-rows li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
-.rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; user-select: none; }
+.rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; }
 .rt-gf-rows .no { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
 .rt-gf-rows li > b { min-width: 0; font-weight: calc(500 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .rt-gf-rows li > em { min-width: 0; max-width: 220px; display: flex; justify-content: flex-end; font-style: normal; font-size: 11.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1885,10 +1984,10 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 /* a small card and its ×, which hides the small cards and leaves the
    Routing groups page's panel (Settings › General's Routing savings,
    On, brings them back); with Routing savings off, nothing of it is drawn;
-   the page's panel's Hide takes each group's saving line with it, and
-   the line's own Hide this line takes the lines alone */
+   the page's panel's Hide takes the panel alone, and the line's own Hide
+   this line (Savings on group cards) takes the lines alone */
 .sv-box { position: relative; }
-.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero, .rt-gsave), :root[data-savings-panel="off"] :is(.sv-hero, .rt-gsave), :root[data-group-savings="off"] .rt-gsave { display: none; }
+.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero, .rt-gsave), :root[data-savings-panel="off"] .sv-hero, :root[data-group-savings="off"] .rt-gsave { display: none; }
 .sv-box > .sv-side { width: 100%; }
 /* .icon's 44px on a phone's page (app.css) would cover the card: drawn
    small. Over the card's own layers */
@@ -1978,7 +2077,10 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sv-top .sv-v { flex: none; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
 .sv-top .sv-pct { flex: none; font-size: 11.5px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
 .sv-top .sv-none { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; padding: 0; }
-.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); }
+.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); white-space: nowrap; min-width: 0; }
+/* a sum too long for its card even made small (saved.js: fitSum) breaks
+   between its digits rather than leave the card */
+:is(.sv-big, .sv-side > .sv-v).sv-wrap { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .sv-hero .sv-sub { margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .sv-read { margin-top: 14px; font-size: 11px; color: var(--faint); min-height: 15px; }
 .sv-chart { position: relative; height: 88px; margin-top: 4px; touch-action: pan-y; }

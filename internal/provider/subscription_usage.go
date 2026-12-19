@@ -277,6 +277,12 @@ type SubscriptionQuota struct {
 	// account's balance with others (balance_shared.go): the name of the
 	// first of them, whose card shows it once for all
 	SharedBalance string `json:"sharedBalance,omitempty"`
+	// CreditsPool is set on each ChatGPT account whose Balance is its
+	// workspace's credits, another account of that workspace being signed
+	// in too (credits_pool.go): the name of the first of them, the same on
+	// each, so a sum counts the credits once. Set as cards are handed out,
+	// never cached.
+	CreditsPool string `json:"creditsPool,omitempty"`
 	// SamePlan is set on a ChatGPT API account's row in the account lists
 	// (LoginUsageShown) that shows the reading of the Codex account that
 	// is the same ChatGPT account: that Codex account's user, whose card
@@ -287,7 +293,11 @@ type SubscriptionQuota struct {
 	// doesn't say which).
 	Until *time.Time `json:"until,omitempty"`
 	Renew string     `json:"renew,omitempty"`
-	Error string     `json:"error,omitempty"`
+	// SignInEnds is, on a Claude account's card, when its sign-in ends,
+	// set within claudeEndsWithin of it or past it (withSignInEnds), and
+	// told a magpie reading this one's cards; nil otherwise. Never cached.
+	SignInEnds *time.Time `json:"signInEnds,omitempty"`
+	Error      string     `json:"error,omitempty"`
 	// PluginError is an Error a plugin's own usage read gave, in its own
 	// words: magpie has no reading of it to say better, so the GUI shows
 	// it on the card rather than only in a tooltip (aqiu817/magpie-sensenova#1).
@@ -393,6 +403,10 @@ type SubscriptionQuota struct {
 	// by the key's name now (KeyShownOf), a rename before the next read
 	// too (quentin_hsu on X). "" on any other card.
 	Key string `json:"key,omitempty"`
+	// SignInKey is, on a card read with a key's own sign-in (the Qwen AI
+	// platform's, qianwen_plan.go), that key's id: signing in again from
+	// the card signs that key in, not the provider. "" on any other card.
+	SignInKey string `json:"signInKey,omitempty"`
 	// GatewayKey is set on the card of a gateway key a remote magpie gave
 	// this computer (#1547, remote_key_limits.go): the limit that magpie
 	// holds the key to, beside the windows that show it.
@@ -513,25 +527,35 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		})
 	}
 	pending := c.pending
+	if have || pending == nil {
+		// answered from the copy as it stood when it was found kept, taken
+		// in the same hold (c.data is only ever replaced, never changed in
+		// place): taken after letting go, a refresh landing in between
+		// (one with no account replaces every card) or an account change
+		// emptying the cache (forgetAccountCaches) was the answer, and a
+		// kept copy came back as no card at all (#10132)
+		data := c.data
+		c.Unlock()
+		return withDailyCredits(withHeardClaudeCards(visibleQuotas(data)), time.Now())
+	}
 	c.Unlock()
-	if !have && pending != nil {
-		select {
-		case <-pending:
-		case <-ctx.Done():
-			// the caller stopped waiting before the first read since
-			// magpie started landed: a new `magpie quota` process, whose
-			// 15 seconds ran out while an account was still being read.
-			// Nothing said meant every account's card was gone, and the
-			// CLI then called the provider a key with no balance endpoint
-			// (#9061). What was kept stands, saying it wasn't read now.
-			out := visibleQuotas(stillReading(keptCards()))
-			return withDailyCredits(withHeardClaudeCards(out), time.Now())
-		}
+	// nothing kept: the read under way is waited for
+	select {
+	case <-pending:
+	case <-ctx.Done():
+		// the caller stopped waiting before the first read since
+		// magpie started landed: a new `magpie quota` process, whose
+		// 15 seconds ran out while an account was still being read.
+		// Nothing said meant every account's card was gone, and the
+		// CLI then called the provider a key with no balance endpoint
+		// (#9061). What was kept stands, saying it wasn't read now.
+		out := visibleQuotas(stillReading(keptCards()))
+		return withDailyCredits(withHeardClaudeCards(out), time.Now())
 	}
 	c.Lock()
-	out := visibleQuotas(c.data)
+	data := c.data
 	c.Unlock()
-	return withDailyCredits(withHeardClaudeCards(out), time.Now())
+	return withDailyCredits(withHeardClaudeCards(visibleQuotas(data)), time.Now())
 }
 
 // errStillReading is a card's ReadError when its reading kept stands in
@@ -594,7 +618,7 @@ func SubscriptionUsageReading() bool {
 // visibleQuotas drops accounts removed from magpie since the last refresh.
 func visibleQuotas(all []SubscriptionQuota) []SubscriptionQuota {
 	hidden := map[string]bool{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	var chosen map[string]map[string]bool
@@ -716,12 +740,15 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	}
 	ctx, _ = quotaReading(ctx)
 	// read for every card's caller alike, or for the one card ctx reads
-	// again (RefreshUsage), as long as a refresh of them all would be
-	ctx0, cancel := context.WithTimeout(context.WithoutCancel(ctx), subscriptionTimeout)
+	// again (RefreshUsage), as long as a refresh of them all would be:
+	// subscriptionTimeout, not counting the time a read waits its turn
+	// (usageReadsAtOnce), so 400 accounts read six at a time each get
+	// their full time
+	ctx0, cancel := withQueueDeadline(ctx, subscriptionTimeout, usageQueueLongest)
 	defer cancel()
 	// each account asked through its own proxy, if it has one (#237)
 	proxies := map[string]string{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		proxies[p.ID] = p.Proxy
 	}
 	via := func(id string) context.Context { return netproxy.With(ctx0, proxies[id]) }
@@ -729,12 +756,12 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	// and loginQuota ask each so)
 	viaLogin := func(id, user string) context.Context { return ViaLogin(ctx0, id, user) }
 	hidden := map[string]bool{}
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	if r, ok := refreshing(ctx); ok {
 		// one card read again: the others not asked
-		for _, p := range load().Providers {
+		for _, p := range storedFile().Providers {
 			hidden[p.ID] = hidden[p.ID] || p.ID != r.provider
 		}
 		for _, id := range []string{"claude", "cursor", "grok", "codex", "copilot", "kiro", "zcode", wbCN.id, wbAI.id, CommandCodePlanID, "qoder", QoderCNID, "zed", "devin", "factory", MiMoID, ChatGPTAPIID, "gemini", "antigravity"} {
@@ -831,7 +858,9 @@ func fetchSubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	fetches = append(fetches, agyCardFetches(ctx, via, hidden)...)
 	fetches = append(fetches, agyTUICardFetches(ctx, via, hidden)...)
 	// each fetch keeps what it read (keepLast) itself: an account's
-	// reading, shared with LoginUsage, is kept once
+	// reading, shared with LoginUsage, is kept once. Every fetch starts
+	// at once, in its own place in out; an account's read waits there
+	// for a slot of its vendor's (takeUsageSlot)
 	out := make([]SubscriptionQuota, len(fetches))
 	var wg sync.WaitGroup
 	for i, f := range fetches {
@@ -874,17 +903,10 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 	return out
 }
 
+// accountJSON reads an account's JSON at url into dst, tried again when
+// the way to the vendor fails under it (accountGet).
 func accountJSON(ctx context.Context, url, token string, headers map[string]string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	res, err := Keyed(http.DefaultClient).Do(req)
+	res, err := accountGet(ctx, url, token, headers)
 	if err != nil {
 		return err
 	}

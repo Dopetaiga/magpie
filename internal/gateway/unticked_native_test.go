@@ -65,7 +65,7 @@ func TestUntickedNativeConversations(t *testing.T) {
 		t.Fatalf("calls %d, usage %+v, upstream %+v", len(calls), rows, up.asked())
 	}
 	for _, c := range calls {
-		if c.Status != 403 || c.Provider != "a" || c.Model != "m5" || c.RequestBody != "" || c.Usage.Input != 0 || c.Usage.Output != 0 {
+		if !c.refused || c.Status != 403 || c.Provider != "a" || c.Model != "m5" || c.RequestBody != "" || c.Usage.Input != 0 || c.Usage.Output != 0 {
 			t.Fatalf("local refusal: %+v", c)
 		}
 	}
@@ -140,7 +140,7 @@ func TestUntickedCodexTurns(t *testing.T) {
 			}
 			rows, calls := usage.Load(time.Time{}), s.Recent()
 			if c.routed {
-				if len(calls) != 1 || calls[0].Error != "model unticked" || len(rows) != 1 ||
+				if len(calls) != 1 || !calls[0].refused || calls[0].Error != "model unticked" || len(rows) != 1 ||
 					!rows[0].Rejected || rows[0].Status != 403 || rows[0].UpBytes != 0 ||
 					rows[0].Input != 0 || rows[0].Output != 0 || rows[0].OwnCost != nil {
 					t.Fatalf("routed: calls %+v, usage %+v", calls, rows)
