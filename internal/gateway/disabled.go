@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"strings"
@@ -73,14 +74,18 @@ func untickedOff(id string) (string, bool) {
 
 // nativeUnticked asks only about the provider the request is going to.
 // Even the full id can be a model another provider lists when pid is
-// missing. Use the full id for the key's disclosure check too.
-func nativeUnticked(r *http.Request, pid, model string) (string, bool) {
+// missing. Check visibility on that full id too. On a Codex resume the
+// key may know only the name it sent, not the model the thread kept.
+func nativeUnticked(r *http.Request, pid, model, resumedFrom string) (string, bool) {
 	id := pid + "/" + model
 	p, m, ok := provider.Unticked(id)
 	if !ok || p.ID != pid {
 		return "", false
 	}
-	return toldOff(r, id, untickedError(id, p, m)), true
+	if !nameTold(r, id) {
+		return unknownModel(r, cmp.Or(resumedFrom, id), ""), true
+	}
+	return untickedError(id, p, m), true
 }
 
 // idOff is the refusal for a model id as asked, resolved or not: a group's

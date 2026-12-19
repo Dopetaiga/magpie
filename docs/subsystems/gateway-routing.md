@@ -5407,7 +5407,7 @@ a fifth that Claude Code asked for (JackyFill on X).
   embeddings and realtime.
 - [The native route](#the-native-route) and Codex's direct ChatGPT
   requests use `nativeUnticked` (#9249). The provider is known, so both
-  the check and `toldOff` use its full `provider/model` id. A model of
+  the pick and visibility checks use its full `provider/model` id. A model of
   the same name on another provider keeps that provider's picks.
 - [`codexBackend`](../../internal/gateway/codex_backend.go) checks the
   codex provider's picks before sending a bare model as asked to ChatGPT
@@ -5419,15 +5419,17 @@ a fifth that Claude Code asked for (JackyFill on X).
   `serve`. When Codex resumes a subagent on its lead's model,
   [`codexResumeTo`](../../internal/gateway/codex_resume.go) restores the
   spawn model. That model must still be ticked, even if its first
-  request was refused. A user-set move takes precedence only when it
-  takes effect. These picks do not apply to requests relayed with
+  request was refused. If the key cannot see the restored model, the
+  unknown-model reply quotes the name Codex sent on this request, even
+  on a compact. A user-set move takes precedence only when it takes
+  effect. These picks do not apply to requests relayed with
   Codex's own OpenAI API key. The model list
   still uses `CodexNativePicked` and `codexNativeOff` and keeps hidden jobs.
 - Tests: `TestUntickedModelNotServed`, `TestUntickedLeavesTheRest`,
   `TestUntickedServedOnceTicked`, `TestUntickedResolves`,
   `TestUntickedTierStandInServed`, `TestUntickedNativeConversations`,
   `TestUntickedCodexTurns`, `TestUntickedCodexCompact`,
-  `TestUntickedCodexResume`, and #3911's
+  `TestUntickedCodexResume`, `TestUntickedNativeResumeMessage`, and #3911's
   `TestUncheckedModelNamedDirectlyStillServed` (a model with no box).
 
 ## Model ids without the provider

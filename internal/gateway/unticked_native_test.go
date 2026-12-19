@@ -218,6 +218,29 @@ func TestUntickedCodexCompactKey(t *testing.T) {
 	}
 }
 
+// Codex can name the lead on a compact while the thread remembers a
+// different model. Only a key that may see that model gets its details.
+func TestUntickedNativeResumeMessage(t *testing.T) {
+	fresh(t)
+	p := provider.Provider{ID: "a", Name: "Private vendor", Key: "ka", Chat: "https://a.invalid/v1", Models: []string{"lead"}}
+	if err := catalog.SaveLive(p.ID, p.Chat, []catalog.Model{{ID: "lead"}, {ID: "worker"}}); err != nil {
+		t.Fatal(err)
+	}
+	saveVendor(t, p)
+	who := access.Identity{KeyID: "held", Models: []string{"a/lead"}}
+	r := (&http.Request{}).WithContext(access.WithIdentity(t.Context(), who))
+	msg, off := nativeUnticked(r, p.ID, "worker", "lead")
+	if !off || msg != unknownModel(r, "lead", "") || strings.Contains(msg, "worker") || strings.Contains(msg, p.Name) || strings.Contains(msg, "ticked") {
+		t.Errorf("key given the lead: off=%v, %q", off, msg)
+	}
+	who.Models = []string{"a/worker"}
+	r = r.WithContext(access.WithIdentity(t.Context(), who))
+	msg, off = nativeUnticked(r, p.ID, "worker", "lead")
+	if !off || msg != untickedError("a/worker", p, "worker") {
+		t.Errorf("key given the worker: off=%v, %q", off, msg)
+	}
+}
+
 func TestUntickedCodexCompactChecksWriterFirst(t *testing.T) {
 	up := codexWithPicks(t, "spare@example.com")
 	nativeOn(t, "codex")
