@@ -1223,12 +1223,26 @@ func TestSignedUserNameAndSecret(t *testing.T) {
 	o := Options{Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}}
 	const home = `{"type":"text","text":"/home/buildbot/src"}`
 	const tool = `{"type":"tool_use","id":"tool_1","name":"login","input":{"api_key":"buildbot"}}`
-	const request = `{"messages":[{"role":"assistant","content":[%s,%s,{"type":"thinking","thinking":"x%sY","signature":"Eqk1"}]}]}`
 	key := tag("SECRET", "buildbot")
-	dir := strings.Replace(home, "buildbot", standInOf("buildbot"), 1)
+	login := standInOf("buildbot")
+	dir := strings.Replace(home, "buildbot", login, 1)
 	call := strings.Replace(tool, "buildbot", key, 1)
-	checkSigned(t, o, fmt.Sprintf(request, home, tool, "buildbot"), fmt.Sprintf(request, dir, call, key))
-	checkSigned(t, o, fmt.Sprintf(request, tool, home, "buildbot"), fmt.Sprintf(request, call, dir, key))
+	const thinking = `{"type":"thinking","thinking":"x%sY","signature":"Eqk1"}`
+	t.Run("separate turn", func(t *testing.T) {
+		const request = `{"messages":[{"role":"assistant","content":[%s,%s]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":"ok"}]},` +
+			`{"role":"assistant","content":[` + thinking + `]}]}`
+		checkSigned(t, o, fmt.Sprintf(request, home, tool, "buildbot"), fmt.Sprintf(request, dir, call, key))
+		checkSigned(t, o, fmt.Sprintf(request, tool, home, "buildbot"), fmt.Sprintf(request, call, dir, key))
+	})
+	t.Run("same turn", func(t *testing.T) {
+		// The user supplies the login even when text beside signed
+		// thinking only repeats what the vendor saw.
+		const request = `{"messages":[{"role":"user","content":"/home/%s/work"},` +
+			`{"role":"assistant","content":[%s,%s,` + thinking + `]}]}`
+		checkSigned(t, o, fmt.Sprintf(request, "buildbot", home, tool, "buildbot"), fmt.Sprintf(request, login, dir, call, key))
+		checkSigned(t, o, fmt.Sprintf(request, "buildbot", tool, home, "buildbot"), fmt.Sprintf(request, login, call, dir, key))
+	})
 
 	// A user can name a secret rule USERNAME too.
 	custom := Options{Secrets: true, Rules: []Rule{{Kind: "username", Regex: `ref=(v7Qk)`}}}
