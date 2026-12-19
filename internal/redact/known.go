@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"hash"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -36,17 +37,76 @@ const minKnown = 8
 
 type knownValue struct{ v, p, kind string }
 
+// knower is the finder that found a known value, apart from the placeholder
+// it happened to get: a plugin's value is not the local model's (MinScore
+// and the model's secret checks don't apply to it), and a built-in kind
+// shared with a plugin keeps its own switches whichever finder's value it
+// is.
+type knower uint8
+
+const (
+	knownByUnknown knower = iota
+	knownByRule
+	knownByYours
+	knownByPlugin
+	knownByModel
+)
+
+func (k knower) byName() string {
+	switch k {
+	case knownByRule:
+		return ByRule
+	case knownByYours:
+		return ByYours
+	case knownByPlugin:
+		return ByPlugin
+	case knownByModel:
+		return ByModel
+	}
+	return ""
+}
+
+func knowerFromBy(by string) (knower, bool) {
+	switch by {
+	case ByRule:
+		return knownByRule, true
+	case ByYours:
+		return knownByYours, true
+	case ByPlugin:
+		return knownByPlugin, true
+	case ByModel:
+		return knownByModel, true
+	}
+	return knownByUnknown, false
+}
+
+// knownSource records one finder's span for a known value. Keeping the
+// kind apart from the placeholder's kind matters when two finders took the
+// same value under different labels: each switch still governs only what
+// it actually found.
+type knownSource struct {
+	kind  string
+	cat   string
+	by    knower
+	score float64
+}
+
 var (
 	// known are the values matched as known, by their first minKnown
 	// bytes; guarded by mu, as values is
 	known = map[string][]knownValue{}
-	// A secret rule named USERNAME makes the same stand-in as a real
-	// login. Keep its origin for signed text as long as values keeps the
-	// stand-in. Like values, this is in memory only and guarded by mu.
-	customNames = map[string]bool{}
+	// A custom USERNAME shares a stand-in with a login. A tool key
+	// can share one with a plugin's SECRET, without going through
+	// noteScores. Keep these origins only while the placeholder lives,
+	// guarded by mu. They do not participate in pickKnown.
+	directSecrets = map[string]bool{}
 	// Other secret and login placeholders for the same value, by the
 	// winner's placeholder. A custom rule can mark a login later.
 	otherSources = map[string][]string{}
+	// sources are the finders of each known value, by value; a value with
+	// no entry (remembered from a sent cache of an earlier build) is
+	// covered by coversKind as before. Guarded by mu.
+	sources = map[string][]knownSource{}
 	// knownBits has a bit for the first four bytes of each known value, so
 	// most places in a text are passed over without a map lookup
 	knownBits [1 << 14]uint64
@@ -98,9 +158,9 @@ func addKnown(p, v string) {
 // reindexKnown makes known again from values, after some were let go;
 // called with mu held.
 func reindexKnown() {
-	for p := range customNames {
+	for p := range directSecrets {
 		if _, ok := values[p]; !ok {
-			delete(customNames, p)
+			delete(directSecrets, p)
 		}
 	}
 	known = map[string][]knownValue{}
@@ -112,29 +172,31 @@ func reindexKnown() {
 	}
 }
 
-// noteCustomName is called with mu held, before publishing the value
-// to knownSpans. Finding it in a home folder doesn't erase its origin.
-func noteCustomName(p, v string) {
+// noteDirectSecret is called with mu held, before publishing the value
+// to knownSpans. Other finders of the same value don't erase its origin.
+func noteDirectSecret(p, v string) {
 	if len(v) >= minKnown && values[p] == v {
-		customNames[p] = true
+		directSecrets[p] = true
 	}
 }
 
 // Append the independent kinds for the suffix by itself or the
 // original name with the part that a masked word took from the start.
 // Only the custom USERNAME rule can teach a name as a secret.
-func knownName(prefix, v string, secrets []string) (bool, []string) {
-	if len(prefix)+len(v) < minKnown {
+func (o Options) knownName(text string, start int, s string, secrets []string) (bool, []string) {
+	if len(s) < minKnown {
 		return false, secrets
 	}
 	mu.RLock()
 	defer mu.RUnlock()
-	s := prefix + v
 	custom := false
 	collect := func(p, kind string) {
+		if values[p] != s {
+			return
+		}
 		if kind == "USERNAME" {
-			custom = custom || customNames[p] && values[p] == s
-		} else if secretKind(kind) && values[p] == s {
+			custom = custom || directSecrets[p]
+		} else if secretKind(kind) && (directSecrets[p] || o.secretSource(text, start, s, kind)) {
 			secrets = append(secrets, kind)
 		}
 	}
@@ -148,6 +210,30 @@ func knownName(prefix, v string, secrets []string) (bool, []string) {
 		}
 	}
 	return custom, secrets
+}
+
+// A pack's label is personal even when it names a secret kind. Check
+// every finder of this live placeholder, since a rule with the same
+// label remains independent of the pack. Called with mu held for reading.
+func (o Options) secretSource(text string, start int, value, kind string) bool {
+	found := false
+	for _, src := range sources[value] {
+		if src.kind != kind {
+			continue
+		}
+		found = true
+		switch src.by {
+		case knownByRule, knownByYours:
+			return true
+		case knownByModel:
+			if o.coversModelSource(text, start, knownValue{v: value}, src) {
+				return true
+			}
+		}
+	}
+	// Old placeholders may lack a finder. A pack's own label is
+	// never evidence of a secret.
+	return !found && !o.unsourcedPluginKind(kind)
 }
 
 // kindOf is the kind in a placeholder: SECRET of {{SECRET_abcdefgh}}, or
@@ -187,16 +273,255 @@ var kindCats = func() map[string][]string {
 	return m
 }()
 
+// secretKinds are the built-in rules' kinds that are secrets (no
+// category): a plugin that shares one of their labels can't turn them off.
+var secretKinds = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range rules {
+		if r.cat != "" {
+			continue
+		}
+		kinds := r.groups
+		if len(kinds) == 0 {
+			kinds = []string{r.kind}
+		}
+		for _, k := range kinds {
+			m[k] = true
+		}
+	}
+	return m
+}()
+
 // coversKind says o masks a known value of kind: a personal one when one
 // of the categories it is found under is on, any other when o masks
-// secrets.
+// secrets. A kind the built-in rules know stays on while its own category
+// is on, whatever a plugin does with the same label.
 func (o Options) coversKind(kind string) bool {
 	cats, ok := kindCats[kind]
-	if !ok {
-		return o.Secrets
-	}
 	for _, c := range cats {
 		if o.covers(c) {
+			return true
+		}
+	}
+	if secretKinds[kind] {
+		return o.Secrets
+	}
+	plugin := false
+	for _, pk := range o.PluginKinds {
+		if pk.Kind != kind {
+			continue
+		}
+		plugin = true
+		if !pk.Off && o.covers(pk.Cat) {
+			return true
+		}
+	}
+	return !ok && !plugin && o.Secrets
+}
+
+// coversRuleKind says o masks a known value a built-in or the user's rule
+// found as kind: its own categories when it is a personal kind, secrets
+// otherwise. A plugin that shares the label has no say in it.
+func (o Options) coversRuleKind(kind string) bool {
+	if cats, ok := kindCats[kind]; ok {
+		for _, c := range cats {
+			if o.covers(c) {
+				return true
+			}
+		}
+		return false
+	}
+	return o.Secrets
+}
+
+// coversPluginSource says the exact pack category that found a known
+// value is still on. A different pack with the same label has no say.
+func (o Options) coversPluginSource(src knownSource) bool {
+	if src.cat == "" {
+		// A cache written before categories were kept cannot name the pack
+		// that found this value. While personal data is on, keep hiding it
+		// instead of releasing it because a same-label pack is off.
+		return o.Personal
+	}
+	for _, pk := range o.PluginKinds {
+		if pk.Kind == src.kind && pk.Cat == src.cat && !pk.Off && o.covers(pk.Cat) {
+			return true
+		}
+	}
+	return false
+}
+
+// knownPick is the active finder a known value is replayed as. Block wins
+// over a normal mask, which wins over Warn, so one finder's Warn can never
+// let another active finder's value through.
+type knownPick struct {
+	v, kind, cat string
+	rank         int
+	by           knower
+	score        float64
+}
+
+func (o Options) knownRank(kind string) int {
+	switch o.Actions[kind] {
+	case Block:
+		return 2
+	case Warn:
+		return 0
+	default:
+		return 1
+	}
+}
+
+// knownPickBetter orders active sources deterministically: stronger
+// action first, then the kind addKnown chose as canonical while active,
+// then explicit finders over the model, then kind, category and score.
+func knownPickBetter(a, b knownPick, primary string) bool {
+	if a.rank != b.rank {
+		return a.rank > b.rank
+	}
+	ap, bp := a.kind == primary, b.kind == primary
+	if ap != bp {
+		return ap
+	}
+	if a.kind != b.kind {
+		return a.kind < b.kind
+	}
+	if a.by != b.by {
+		return knownSourceOrder(a.by) > knownSourceOrder(b.by)
+	}
+	if a.cat != b.cat {
+		return a.cat < b.cat
+	}
+	return a.score > b.score
+}
+
+// knownSourceOrder prefers an explicit finder over the local model's
+// guesses when both remember the same value under the same kind: a user's
+// rule, a rule pack, then magpie's own rule. The model's source is still
+// used when it alone remains active.
+func knownSourceOrder(by knower) int {
+	switch by {
+	case knownByYours:
+		return 4
+	case knownByPlugin:
+		return 3
+	case knownByRule:
+		return 2
+	case knownByModel:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// hasPluginKind says any pack, on or off, declares kind.
+func (o Options) hasPluginKind(kind string) bool {
+	for _, pk := range o.PluginKinds {
+		if pk.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// unsourcedPluginKind says kind is a rule pack's label rather than a
+// built-in rule's, and we no longer know which pack found its value.
+func (o Options) unsourcedPluginKind(kind string) bool {
+	if _, ok := kindCats[kind]; ok || secretKinds[kind] {
+		return false
+	}
+	return o.hasPluginKind(kind)
+}
+
+// coversUnsourcedKind is coversKind for a value remembered without a
+// source. A rule pack's old value stays hidden while personal data is on,
+// whichever same-label pack switch is off now.
+func (o Options) coversUnsourcedKind(kind string) bool {
+	if o.unsourcedPluginKind(kind) {
+		return o.Personal
+	}
+	return o.coversKind(kind)
+}
+
+// pickKnown chooses the source a known value is masked as. A built-in
+// rule's and a plugin's don't borrow each other's switches; a user
+// rule's follows Secrets; and only a value the model found follows the
+// model's score and secret checks.
+func (o Options) pickKnown(s string, i int, k knownValue, srcs []knownSource, sourced bool) (knownPick, bool) {
+	if !sourced {
+		if !o.coversUnsourcedKind(k.kind) {
+			return knownPick{}, false
+		}
+		by := knownByUnknown
+		if o.unsourcedPluginKind(k.kind) {
+			by = knownByPlugin
+		}
+		return knownPick{v: k.v, kind: k.kind, rank: o.knownRank(k.kind), by: by}, true
+	}
+	var best knownPick
+	ok := false
+	for _, src := range srcs {
+		active := false
+		switch src.by {
+		case knownByRule:
+			active = o.coversRuleKind(src.kind)
+		case knownByYours:
+			active = o.Secrets
+		case knownByPlugin:
+			active = o.coversPluginSource(src)
+		case knownByModel:
+			active = o.coversModelSource(s, i, k, src)
+		}
+		if !active {
+			continue
+		}
+		p := knownPick{v: k.v, kind: src.kind, cat: src.cat, rank: o.knownRank(src.kind), by: src.by, score: src.score}
+		if !ok || knownPickBetter(p, best, k.kind) {
+			best, ok = p, true
+		}
+	}
+	return best, ok
+}
+
+// coversModelSource is coversKnown for a value the local model found at
+// src.score, under the switch of what it called it.
+func (o Options) coversModelSource(s string, i int, k knownValue, src knownSource) bool {
+	if !o.covers(modelCat(src.kind)) {
+		return false
+	}
+	sc := src.score
+	if sc < o.MinScore {
+		return false
+	}
+	if sc < ruleFound && src.kind == "SECRET" && wordsOnly(k.v) && !assignedSecret(s, i) {
+		// words the model alone took for a secret, as modelFits
+		// lets go now: what a magpie before it had remembered
+		// (drizzle-orm, dniray on Discord, v0.1.1976)
+		return false
+	}
+	if sc < ruleFound && src.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
+		// a name in code the model alone took for a secret, as
+		// modelFits lets go: Fail2Ban, masked once (as a flag's
+		// value, or by a magpie before codeName took it) went as
+		// {{SECRET_…}} wherever the user wrote it after (Eiv92wa
+		// on X)
+		return false
+	}
+	return true
+}
+
+// pluginPersonalKind says kind names personal data from a rule pack,
+// including a custom label no built-in rule knows. A built-in secret's
+// label keeps its secret treatment even if a pack declares the same one.
+func (o Options) pluginPersonalKind(kind string) bool {
+	if _, ok := kindCats[kind]; ok {
+		return true
+	}
+	if secretKinds[kind] || kind == "TERM" {
+		return false
+	}
+	for _, pk := range o.PluginKinds {
+		if pk.Kind == kind {
 			return true
 		}
 	}
@@ -227,6 +552,23 @@ const ruleFound = 2
 // (ruleFound where anything else found it); guarded by mu.
 var scores = map[string]float64{}
 
+// addKnownSourceLocked records one finder's claim on v. mu is held.
+func addKnownSourceLocked(v string, src knownSource) {
+	more := sources[v]
+	for j := range more {
+		if more[j].by == src.by && more[j].kind == src.kind && more[j].cat == src.cat {
+			if src.score > more[j].score {
+				more[j].score = src.score
+			}
+			return
+		}
+	}
+	// v is a cut of the text it was found in: a clone is kept as the key
+	// (a map assignment rewrites the key too), so the whole text is not
+	// held for as long as the value is known (#9996)
+	sources[strings.Clone(v)] = append(more, src)
+}
+
 // noteScores keeps what found's values in s were found at.
 func noteScores(s string, found []span) {
 	if len(found) == 0 {
@@ -239,6 +581,17 @@ func noteScores(s string, found []span) {
 		// were before
 		scores = map[string]float64{}
 	}
+	if len(sources) > 2*maxValues {
+		live := make(map[string]struct{}, len(values))
+		for _, v := range values {
+			live[v] = struct{}{}
+		}
+		for v := range sources {
+			if _, ok := live[v]; !ok {
+				delete(sources, v)
+			}
+		}
+	}
 	for _, f := range found {
 		if f.by == ByKnown || f.end-f.start < minKnown {
 			continue
@@ -248,8 +601,31 @@ func noteScores(s string, found []span) {
 			sc = f.score
 		}
 		if old, ok := scores[v]; !ok || sc > old {
-			scores[v] = sc
+			// v is a cut of s, the text the value was found in: a clone
+			// is kept as the key, so the whole text is not held for as
+			// long as the score is (#9996)
+			scores[strings.Clone(v)] = sc
 		}
+		var by knower
+		switch f.by {
+		case ByRule, ByYours:
+			if f.by == ByRule {
+				by = knownByRule
+			} else {
+				by = knownByYours
+			}
+		case ByPlugin:
+			by = knownByPlugin
+		case ByModel:
+			by = knownByModel
+		default:
+			continue
+		}
+		score := f.score
+		if by == knownByModel && score <= 0 {
+			score = ruleFound
+		}
+		addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: by, score: score})
 	}
 }
 
@@ -276,42 +652,39 @@ func knownSpans(s string, o Options) []span {
 		if g := gram(s, i); knownBits[g/64]&(1<<(g%64)) == 0 {
 			continue
 		}
-		var best *knownValue
-		for j, k := range known[s[i:i+minKnown]] {
-			if !o.coversKind(k.kind) {
+		var best *knownPick
+		for _, k := range known[s[i:i+minKnown]] {
+			srcs, sourced := sources[k.v]
+			pick, ok := o.pickKnown(s, i, k, srcs, sourced)
+			if !ok {
 				continue
 			}
-			sc, scored := scores[k.v]
-			if scored && sc < o.MinScore {
-				continue // the model's alone, under the slider
+			if !sourced {
+				sc, scored := scores[k.v]
+				if scored && sc < o.MinScore {
+					continue // the model's alone, under the slider
+				}
+				if scored && sc < ruleFound && k.kind == "SECRET" && wordsOnly(k.v) && !assignedSecret(s, i) {
+					continue
+				}
+				if scored && sc < ruleFound && k.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
+					continue
+				}
 			}
-			if scored && sc < ruleFound && k.kind == "SECRET" && wordsOnly(k.v) && !assignedSecret(s, i) {
-				// words the model alone took for a secret, as modelFits
-				// lets go now: what a magpie before it had remembered
-				// (drizzle-orm, dniray on Discord, v0.1.1976)
+			if best != nil && len(k.v) <= len(best.v) || !strings.HasPrefix(s[i:], k.v) || !standsAlone(pick.kind, s, i, i+len(k.v)) {
 				continue
 			}
-			if scored && sc < ruleFound && k.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
-				// a name in code the model alone took for a secret, as
-				// modelFits lets go: Fail2Ban, masked once (as a flag's
-				// value, or by a magpie before codeName took it) went as
-				// {{SECRET_…}} wherever the user wrote it after (Eiv92wa
-				// on X)
-				continue
-			}
-			if best != nil && len(k.v) <= len(best.v) || !strings.HasPrefix(s[i:], k.v) || !standsAlone(k.kind, s, i, i+len(k.v)) {
-				continue
-			}
-			if packageAt(s, i, i+len(k.v)) {
+			if pick.cat == "" && pick.by != knownByPlugin && pick.by != knownByYours && packageAt(s, i, i+len(k.v)) {
 				// the module an import loads, a manifest's dependency:
 				// what masked it before had taken a package's name for a
 				// secret (dniray, v0.1.1965)
 				continue
 			}
-			best = &known[s[i:i+minKnown]][j]
+			next := pick
+			best = &next
 		}
 		if best != nil && i+len(best.v) > end {
-			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, 0, false})
+			out = append(out, span{i, i + len(best.v), best.kind, ByKnown, best.score, false, best.by, best.cat})
 			end = i + len(best.v)
 		}
 	}
@@ -349,19 +722,24 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 		return false, false
 	}
 	var buf [4]string
-	complete, live := knownName("", value, buf[:0])
+	complete, live := o.knownName(s, cut, value, buf[:0])
 	var clipped bool
 	if prefix != "" {
-		clipped, live = knownName(prefix, value, live)
+		clipped, live = o.knownName(s, found[0].start, prefix+value, live)
 	}
-	if o.signed == nil && !h.hasRule && (len(live) != 0 || complete || clipped) {
+	if o.signed == nil && !h.hasRule && (complete || clipped || slices.ContainsFunc(live, o.masksSecret)) {
 		return complete || clipped, complete
 	}
 	// As for sentKnown, editing the rule doesn't change a known value.
 	// The keyed text binds Route, Secrets, Personal and Kinds. Include both
 	// starts so a cropped value never vouches for another substitution.
 	if h.text == (sentKey{}) {
-		h.text = sentHash(sentNamesMasked, s, o)
+		// Recheck actions on replay. Use the original domain only where
+		// the sent cache also accepts entries from before rule packs.
+		scope := o
+		scope.Actions = nil
+		legacy := sentLegacyHeaderSafe(o) && o.Model == nil && o.ModelGeneration == "" && !o.NamesByModel && o.MinScore == 0
+		h.text = sentKeyFor(key(), s, sentNamesMasked, scope, legacy)
 	}
 	var b [16 + 3*8 + 1]byte
 	copy(b[:], h.text[:])
@@ -370,7 +748,13 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	binary.LittleEndian.PutUint64(b[32:], uint64(found[0].end))
 	originKey := func(origin byte) sentKey {
 		b[len(b)-1] = origin
-		k := sha256.Sum256(b[:])
+		// A fresh login belongs to its particular known lookup. A
+		// different action can choose another winner for that lookup.
+		data := b[:]
+		if origin == 'u' && len(o.Actions) != 0 {
+			data = appendSentHeader(data, sentNamesMasked, Options{Actions: o.Actions})
+		}
+		k := sha256.Sum256(data)
 		return sentKey(k[:16])
 	}
 	var independent bool
@@ -388,11 +772,13 @@ func (h *nameHistory) origin(s string, o Options, found []span, cut int, prefix,
 	} else if complete || clipped {
 		return true, complete
 	}
-	if independent {
-		// A known source set to Warn isn't an ambiguous old login.
-		return protect, false
+	if protect {
+		return true, false
 	}
-	if login && !nameRecorded(originKey('u'), h.fresh) {
+	// A masked login can win over a password set to Warn. Keep
+	// the fresh login even then: after restart only the winner
+	// survives, without the live password that explained it.
+	if login && !nameRecorded(originKey('u'), h.fresh) && !independent {
 		// The same known login can have concealed a tool key in an
 		// older memo. Keep its substitution without teaching a secret.
 		return h.hasRule || o.masksSecret("SECRET"), false
@@ -407,7 +793,7 @@ func knownKindAt(found []span) string {
 		if f.start != first.start || f.end != first.end {
 			break
 		}
-		if f.by == ByKnown {
+		if f.by == ByKnown && !f.plugin() {
 			return f.kind
 		}
 	}
@@ -438,9 +824,9 @@ func nameRecorded(k sentKey, record bool) bool {
 	return record
 }
 
-// A saved known match already gives its own kind. Keep only additional
-// independent kinds for this exact substitution, so each one's current
-// action applies after restart. These places never enter ordinary matching.
+// Keep live independent kinds even when one won the known match: after
+// an action change sentKnown uses a different key. These places never
+// enter ordinary matching.
 func (o Options) replaySecrets(k sentKey, start, end int, known string, live []string) (protect, independent bool) {
 	sentMemo.Lock()
 	defer sentMemo.Unlock()
@@ -459,7 +845,7 @@ func (o Options) replaySecrets(k sentKey, start, end int, known string, live []s
 	}
 	saved := len(kinds)
 	for _, kind := range live {
-		if kind != known && o.masksSecret(kind) && !slices.Contains(kinds, kind) {
+		if o.masksSecret(kind) && !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
 		}
 	}
@@ -497,6 +883,8 @@ func standsAlone(kind, s string, a, b int) bool {
 	switch kind {
 	case "PHONE", "BANK_CARD", "ID_CARD", "IBAN", "SSN", "PASSPORT", "SERIAL":
 		return !is(before, alnum) && !is(after, alnum)
+	case "USCC":
+		return !is(before, tokenCh) && !is(after, tokenCh)
 	case "IP", "MAC":
 		// not a piece of a longer address or a version: 1.2.3.45, 1.2.3.4.5
 		if is(before, alnum+".:") || is(after, alnum+":") {
@@ -581,6 +969,7 @@ type sentPlace struct {
 	start, end uint32
 	score      float64
 	kind, by   uint16
+	cat        uint16
 	bare       bool
 }
 
@@ -676,7 +1065,11 @@ func sentPlaces(sp []span) ([]sentPlace, bool) {
 		if !ok {
 			return nil, false
 		}
-		pl[i] = sentPlace{start: uint32(s.start), end: uint32(s.end), score: s.score, kind: kind, by: by, bare: s.bare}
+		cat, ok := sentName(s.cat)
+		if !ok {
+			return nil, false
+		}
+		pl[i] = sentPlace{start: uint32(s.start), end: uint32(s.end), score: s.score, kind: kind, by: by, cat: cat, bare: s.bare}
 	}
 	return pl, true
 }
@@ -689,7 +1082,7 @@ func sentSpansOf(pl []sentPlace) []span {
 	}
 	sp := make([]span, len(pl))
 	for i, p := range pl {
-		sp[i] = span{start: int(p.start), end: int(p.end), kind: sentNames.list[p.kind], by: sentNames.list[p.by], score: p.score, bare: p.bare}
+		sp[i] = span{start: int(p.start), end: int(p.end), kind: sentNames.list[p.kind], by: sentNames.list[p.by], score: p.score, bare: p.bare, cat: sentNames.list[p.cat]}
 	}
 	return sp
 }
@@ -704,7 +1097,10 @@ type pooledHMAC struct {
 
 var sentHMACPool sync.Pool
 
-func appendSentHeader(b []byte, what byte, o Options) []byte {
+// appendSentHeaderV2 is the header previous versions hashed. A text
+// remembered by them stays reachable while this build adds no rule packs
+// to what it masks.
+func appendSentHeaderV2(b []byte, what byte, o Options) []byte {
 	b = strconv.AppendInt(b, int64(what), 10)
 	b = append(b, 0)
 	b = strconv.AppendQuote(b, o.Route)
@@ -743,47 +1139,132 @@ func appendSentHeader(b []byte, what byte, o Options) []byte {
 	return append(b, 0)
 }
 
-func sentSpans(what byte, s string, o Options, find func() []span) []span {
-	if !o.Secrets && !o.Personal || what == sentKnown && len(s) < minKnown {
-		if what == sentKnown {
-			return nil
+func appendSentHeader(b []byte, what byte, o Options) []byte {
+	b = strconv.AppendInt(b, int64(what), 10)
+	b = append(b, 0)
+	b = strconv.AppendQuote(b, o.Route)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Secrets)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Personal)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.Model != nil)
+	b = append(b, 0)
+	b = strconv.AppendInt(b, int64(len(o.ExtraModels)), 10)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.NamesByModel)
+	b = append(b, 0)
+	b = strconv.AppendFloat(b, o.MinScore, 'g', -1, 64)
+	b = append(b, 0)
+	b = strconv.AppendQuote(b, o.ModelGeneration)
+	b = append(b, 0)
+	kinds := slices.Sorted(maps.Keys(o.Kinds))
+	b = strconv.AppendInt(b, int64(len(kinds)), 10)
+	b = append(b, 0)
+	for _, k := range kinds {
+		b = strconv.AppendQuote(b, k)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.Kinds[k])
+		b = append(b, 0)
+	}
+	pks := slices.Clone(o.PluginKinds)
+	slices.SortFunc(pks, func(a, b PluginKind) int {
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
 		}
-		return find()
-	}
-	if what == sentModel && (o.Model == nil || o.Route == "") {
-		// no model: nothing to remember. No route (a search's query, an
-		// embedding's input, nothing a vendor caches): what the model
-		// finds now, wherever it goes
-		return find()
-	}
-	sk := sentHash(what, s, o)
-	sentMemo.Lock()
-	loadSent()
-	pl, ok := sentMemo.cur.get(sk)
-	if !ok {
-		if pl, ok = sentMemo.old.get(sk); ok {
-			sentAdd(sk, pl) // still in use: kept past the next turnover
+		if c := strings.Compare(a.Cat, b.Cat); c != 0 {
+			return c
 		}
+		if a.Off == b.Off {
+			return 0
+		}
+		if a.Off {
+			return 1
+		}
+		return -1
+	})
+	b = strconv.AppendInt(b, int64(len(pks)), 10)
+	b = append(b, 0)
+	for _, pk := range pks {
+		b = strconv.AppendQuote(b, pk.Kind)
+		b = append(b, 0)
+		b = strconv.AppendQuote(b, pk.Cat)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, pk.Off)
+		b = append(b, 0)
 	}
-	var sp []span
-	if ok {
-		sp = sentSpansOf(pl)
+	actions := slices.Sorted(maps.Keys(o.Actions))
+	b = strconv.AppendInt(b, int64(len(actions)), 10)
+	b = append(b, 0)
+	for _, k := range actions {
+		b = strconv.AppendQuote(b, k)
+		b = append(b, 0)
+		b = strconv.AppendQuote(b, o.Actions[k])
+		b = append(b, 0)
 	}
-	sentMemo.Unlock()
-	if ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
-		return sp
+	catOn := slices.Sorted(maps.Keys(o.CatOn))
+	b = strconv.AppendInt(b, int64(len(catOn)), 10)
+	b = append(b, 0)
+	for _, c := range catOn {
+		b = strconv.AppendQuote(b, c)
+		b = append(b, 0)
+		b = strconv.AppendBool(b, o.CatOn[c])
+		b = append(b, 0)
 	}
-	sp = find()
-	sentMemo.Lock()
-	if pl, ok := sentPlaces(sp); ok && sentAdd(sk, pl) {
-		sentChanged(sk) // a text new to the file, written for the next start
-	}
-	sentMemo.Unlock()
-	return sp
+	return b
 }
 
-func sentHash(what byte, s string, o Options) sentKey {
-	curKey := key()
+// sentKnownStored keeps the finder that chose a known value's placeholder
+// in the on-disk cache's by field, so a restart does not lose which switch
+// governed it. Readers of sentKnown turn it back into ByKnown.
+func sentKnownStored(sp []span) []span {
+	out := make([]span, len(sp))
+	for i, s := range sp {
+		out[i] = s
+		if s.by == ByKnown && s.origin != knownByUnknown {
+			if by := s.origin.byName(); by != "" {
+				out[i].by = by
+			}
+		}
+	}
+	return out
+}
+
+// restoreSentKnown turns a cached known value's stored finder back into
+// its knownSource, so subsequent texts keep the same switch, including
+// after a restart or when plugins share a label.
+func restoreSentKnown(s string, o Options, sp []span) []span {
+	if len(sp) == 0 {
+		return sp
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	out := make([]span, len(sp))
+	for i, f := range sp {
+		out[i] = f
+		if f.start < 0 || f.end > len(s) || f.start > f.end {
+			continue
+		}
+		v := s[f.start:f.end]
+		if f.by == ByKnown {
+			if f.cat != "" || o.unsourcedPluginKind(f.kind) {
+				addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: knownByPlugin, score: f.score})
+				out[i].origin = knownByPlugin
+			}
+			continue
+		}
+		by, ok := knowerFromBy(f.by)
+		if !ok {
+			continue
+		}
+		addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: by, score: f.score})
+		out[i].by = ByKnown
+		out[i].origin = by
+	}
+	return out
+}
+
+func sentKeyFor(curKey []byte, s string, what byte, o Options, legacy bool) sentKey {
 	ph, _ := sentHMACPool.Get().(*pooledHMAC)
 	if ph == nil || !bytes.Equal(ph.key, curKey) {
 		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
@@ -791,7 +1272,11 @@ func sentHash(what byte, s string, o Options) sentKey {
 		ph.h.Reset()
 	}
 	var hdr [256]byte
-	ph.h.Write(appendSentHeader(hdr[:0], what, o))
+	if legacy {
+		ph.h.Write(appendSentHeaderV2(hdr[:0], what, o))
+	} else {
+		ph.h.Write(appendSentHeader(hdr[:0], what, o))
+	}
 	if len(s) > 0 {
 		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
 	}
@@ -799,6 +1284,89 @@ func sentHash(what byte, s string, o Options) sentKey {
 	ph.h.Sum(k[:0])
 	sentHMACPool.Put(ph)
 	return sentKey(k[:16])
+}
+
+// sentLegacyHeaderSafe says an entry stored under the previous header may
+// be reused. That header did not name rule packs: when none are configured,
+// the spans it remembers are still the spans this build chooses. Actions
+// only change how a chosen span is rendered, not where it is.
+func sentLegacyHeaderSafe(o Options) bool {
+	return len(o.PluginKinds) == 0 && len(o.ExtraModels) == 0 && len(o.CatOn) == 0
+}
+
+func sentSpans(what byte, s string, o Options, find func() []span) []span {
+	if !o.Secrets && !o.Personal || what == sentKnown && len(s) < minKnown {
+		if what == sentKnown {
+			return nil
+		}
+		return find()
+	}
+	if what == sentModel && ((o.Model == nil && len(o.ExtraModels) == 0) || o.Route == "") {
+		// no model: nothing to remember. No route (a search's query, an
+		// embedding's input, nothing a vendor caches): what the model
+		// finds now, wherever it goes
+		return find()
+	}
+	curKey := key()
+	sk := sentKeyFor(curKey, s, what, o, false)
+	sentMemo.Lock()
+	loadSent()
+	pl, ok := sentMemo.cur.get(sk)
+	legacy := false
+	if !ok {
+		if pl, ok = sentMemo.old.get(sk); ok {
+			sentAdd(sk, pl) // still in use: kept past the next turnover
+		}
+	}
+	if !ok && sentLegacyHeaderSafe(o) {
+		legacyKey := sentKeyFor(curKey, s, what, o, true)
+		if pl, ok = sentMemo.cur.get(legacyKey); !ok {
+			if pl, ok = sentMemo.old.get(legacyKey); ok {
+				sentAdd(legacyKey, pl) // still in use
+			}
+		}
+		if ok {
+			legacy = true
+		}
+	}
+	var sp []span
+	if ok {
+		sp = sentSpansOf(pl)
+	}
+	valid := ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end })
+	if valid && legacy && what != sentKnown {
+		if _, exists := sentMemo.cur.get(sk); !exists && sentAdd(sk, pl) {
+			sentChanged(sk)
+		}
+	}
+	sentMemo.Unlock()
+	if valid {
+		if what == sentKnown {
+			sp = restoreSentKnown(s, o, sp)
+			if legacy {
+				stored := sentKnownStored(sp)
+				sentMemo.Lock()
+				if _, exists := sentMemo.cur.get(sk); !exists {
+					if npl, ok := sentPlaces(stored); ok && sentAdd(sk, npl) {
+						sentChanged(sk)
+					}
+				}
+				sentMemo.Unlock()
+			}
+		}
+		return sp
+	}
+	sp = find()
+	stored := sp
+	if what == sentKnown {
+		stored = sentKnownStored(sp)
+	}
+	sentMemo.Lock()
+	if pl, ok := sentPlaces(stored); ok && sentAdd(sk, pl) {
+		sentChanged(sk) // a text new to the file, written for the next start
+	}
+	sentMemo.Unlock()
+	return sp
 }
 
 // sentAdd is called with sentMemo held. Two generations, as scrubMemo

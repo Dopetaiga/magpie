@@ -1642,9 +1642,10 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// requests the model masked nothing there the rules didn't.
 	defsO := o
 	defsO.Model = nil
+	defsO.ExtraModels = nil
 	// the strings the model's walk read, for the walk that masks them
 	var read []string
-	if o.Model != nil {
+	if o.Model != nil || len(o.ExtraModels) > 0 {
 		// the model is asked once, for all of the request's texts
 		var texts []string
 		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read}, func(flags uint8, key, s string) string {
@@ -1688,7 +1689,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 				}
 				return s
 			}
-			p := put("SECRET", s)
+			p := o.toolSecret(s)
 			o.signed.add(s, p, false, "")
 			total++
 			if o.Seen != nil {
@@ -1702,6 +1703,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 		so := o
 		so.args = flags&flagArgs != 0 || key == "arguments"
+		so.usccField = so.args && o.covers("uscc") && usccKey(key)
 		t, n := mask(s, so, put, asJSON(key, ""))
 		total += n
 		return t
@@ -1743,7 +1745,10 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		// number or an address the vendor wrote of its own can be one
 		// masked in another conversation (13800138000 is in many), and
 		// masked, its text would no longer match its signature
-		ko := Options{Secrets: o.Secrets, Route: o.Route}
+		// Only personal data is off here. Keep the finders' switches,
+		// scores and action ordering for the known secret lookup.
+		ko := Options{Secrets: o.Secrets, Route: o.Route, Actions: o.Actions, MinScore: o.MinScore,
+			PluginKinds: o.PluginKinds, CatOn: o.CatOn}
 		known := sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) })
 		t, n := apply(t, known, o.put(), o)
 		total += n

@@ -40,12 +40,12 @@ var Keys = []string{
 	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
 	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
-	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB",
+	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB", "skillCheckOff",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter",
+	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter", "retryCount", "retryCodes", "passCodes",
 	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
@@ -200,6 +200,17 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["keepHeldAfter"]; !sent {
 		in.KeepHeldAfter = cur.KeepHeldAfter
 	}
+	// nor how often a failed request is asked again, nor the codes that
+	// are or go straight to the agent (#10287)
+	if _, sent := fields["retryCount"]; !sent {
+		in.RetryCount = cur.RetryCount
+	}
+	if _, sent := fields["retryCodes"]; !sent {
+		in.RetryCodes = cur.RetryCodes
+	}
+	if _, sent := fields["passCodes"]; !sent {
+		in.PassCodes = cur.PassCodes
+	}
 	// nor whether updates download by themselves (#2296)
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
@@ -351,9 +362,6 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// nor whether the routing groups' Tokens rows are shown, set by the
 	// row's own Hide this line and its row in General's Advanced alone
 	in.NoGroupTokens = cur.NoGroupTokens
-	// nor whether Providers' list has an Add provider at its foot, set by
-	// its row in General's Advanced alone
-	in.ProvidersFootAdd = cur.ProvidersFootAdd
 	// nor whether Routing's names open their settings, set by its row in
 	// General's Advanced alone
 	in.NoNameLinks = cur.NoNameLinks
@@ -395,6 +403,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 			}
 		}
 		in.MemberModel = false
+	}
+	// nor whether plugins and skills are checked (gandli on X): a page
+	// from before the switch leaves the user's choice as it is
+	if _, sent := fields["skillCheckOff"]; !sent {
+		in.SkillCheckOff = cur.SkillCheckOff
 	}
 	// nor whether a value masked for the first time is told (Must2333)
 	if _, sent := fields["maskAlert"]; !sent {
@@ -507,6 +520,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ProviderGroups = cur.ProviderGroups       // the Providers page's own groups (providers/groups)
 	// and where its Ungrouped goes among them, folded or not (the same route)
 	in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
+	// and the Gateway page's keys' usage lines hidden, set there (gateway-key-usage)
+	in.GatewayKeysUsageHidden = cur.GatewayKeysUsageHidden
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden
 	// and the clients the Usage page's Agents list leaves out, set there
@@ -554,6 +569,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.GuideHidden = cur.GuideHidden
 	// and the tray panel's newest artifacts hidden, from the section itself
 	in.PanelArtHidden = cur.PanelArtHidden
+	// and what the user uses magpie for, picked in its own sheet (usefor)
+	in.UseFor, in.UseForChosen, in.UseForShown, in.UseForHintOff, in.UseForLeft = cur.UseFor, cur.UseForChosen, cur.UseForShown, cur.UseForHintOff, cur.UseForLeft
 
 	in.CodexTitles = cur.CodexTitles             // set on its own (codex-titles)
 	in.CodexDescriptions = cur.CodexDescriptions // set on its own (codex-descriptions)

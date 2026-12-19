@@ -96,6 +96,18 @@ clone a working tree or synchronize arbitrary files.
   `held`, which no reader reads, and comes back when what counted it goes
   (`TestReportedCallCountedOnceAcrossComputers`,
   `TestReportedCopiesKeptBeforeSettledOnce`).
+  A call another magpie passed on here (a Remote magpie provider) is the
+  agent's computer's: `usage.OwnDays` leaves this computer's row of it
+  (`Via` set) out of the days it puts, and once the passing computer's days
+  are kept here, the pages that list rows beside the other computers'
+  (`keepsRow`: Requests, the heatmap, the ledger) leave that row out too,
+  from that computer's first call kept here on, so each synced computer
+  counts the call once (`clearSet.passedOn` in
+  [`cleared.go`](../../internal/usage/cleared.go), rgb_cn on X,
+  `TestUsagePassedOnCountedOnce`). `Via` is the passing magpie's host name
+  up to its first dot, matched against the kept computer's name whole or
+  up to its first dot. The Overview, this computer's alone, still counts
+  the row, and so do a key's limit and the allowances.
 - [`agents.go`](../../internal/davsync/agents.go) puts this computer's
   agents, with where each keeps its instructions, MCP servers, skills and
   subagents (`library.Mine`), at `usage/<id>.magpie-agents`, gzipped and
@@ -142,7 +154,10 @@ network (`LAN`) and the addresses let in to it (`AllowIPs`), the private
 hosts magpie may download from (`FetchPrivate`), the Dock, gateway
 mode, keeping awake, lightweight windows, WSL lookups, account discovery, when
 allowances are read, recording gateway conversations, the Mac terminal a
-session resumes in (`SessionTerminal`), what the menu bar shows and a
+session resumes in (`SessionTerminal`), what the menu bar shows, which
+lines the routing groups' cards show (`NoSavings`, `NoSavingsCard`,
+`NoSavingsPanel`, `NoGroupSavings`, `NoGroupTokens` and `NoNameLinks`: a
+line hidden on one computer came back from another's copy) and a
 container's update webhook (`UpdateHook` and its token, which `Collect`
 leaves out of every bundle, its keys or not). Launch at
 login is the system's own setting (`internal/autostart`) and the listen
@@ -691,8 +706,10 @@ A backup file made by `magpie backup` or Settings → Sync → Export carries th
 usage history unless `--no-usage` (or the Export form's tick) leaves it out
 (JasonLeeForOnly on Discord: a server moved by backup and restore lost every
 call). [`WithUsage`](../../internal/backup/backup.go) puts in `Bundle.Usage`:
-usage.jsonl's whole lines, gzipped ([`LogBackup`](../../internal/usage/backup_log.go);
-a line still being written is left out), their count, and the gzipped quota
+the log's whole lines, its parts in `usage-archive/` and then usage.jsonl
+([the log on disk](gateway-sessions.md#the-log-on-disk)), gzipped
+([`LogBackup`](../../internal/usage/backup_log.go); a line still being
+written is left out, and a part that can't be read fails the backup), their count, and the gzipped quota
 history (`provider.QuotaHistoryData`). `Collect` never adds it, so a sync, a
 join and an automatic backup carry no usage: sync shares usage by day files
 (`usage.go`), and an automatic backup would hold the whole log every day.

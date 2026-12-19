@@ -102,6 +102,21 @@ var (
 	codexNoDelta = map[string]time.Time{}
 )
 
+// codexEcholess says whether host (a host[:port]) answers a delta without
+// naming its previous_response_id in response.created. OpenCode's gateway
+// (opencode.ai and its subdomains) takes the id and answers from the
+// conversation it names, but never echoes it: a plugin on the same
+// endpoint, key and socket asked "remember 4173", then "what number?",
+// then "+1", as deltas, and was answered 4173, then 4174 (dongkid on
+// #9501). Held to the echo, every delta to it was thrown away and its
+// conversation went whole (#9501, #10640). A stale id is still caught:
+// OpenCode answers it with an error frame (previous_response_not_found),
+// and an error frame on a kept socket sends the turn whole on a new one.
+// A package var so a test can name its own host.
+var codexEcholess = func(host string) bool {
+	return provider.OpenCodeURL("https://" + host)
+}
+
 // codexDeltaIgnored notes that k's host answered k's conversation's turn
 // sent after previous_response_id without saying it followed that
 // response, as a relay that drops the field would; that conversation's
@@ -286,6 +301,9 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 		send, after := msg, ""
 		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
 		rebuilt, _ := req.Context().Value(rebuiltSocketInputKey{}).(bool)
+		// a step magpie gave its placeholder reasoning: in the input
+		// magpie built, or by withReasoningText (#10684)
+		shape.placed = rebuilt || placedReasoning(req.Context())
 		if relay && codexDeltaLapsed(k.key) {
 			// it answered this conversation's delta not as one lately:
 			// whole on its socket
@@ -707,7 +725,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 				return res, nil
 			}
 		}
-		if after != "" && kind != "codex.rate_limits" && kind != "codex.response.metadata" &&
+		if after != "" && !codexEcholess(k.host) && kind != "codex.rate_limits" && kind != "codex.response.metadata" &&
 			(kind != "response.created" || topGet(frame, "response").Get("previous_response_id").String() != after) {
 			// a relay that answers the new input alone as a whole
 			// conversation: nothing has been handed on, and the turn goes
@@ -910,10 +928,12 @@ type codexSocketBody struct {
 	shapes []codexItemShape
 	// turnless: output without a turn_id's metadata (codexKept.turnless)
 	turnless []codexTurnless
-	pending  []byte
-	done     bool
-	err      error
-	closed   atomic.Bool
+	// said: what output's reasoning says (codexKept.said)
+	said    []codexSaid
+	pending []byte
+	done    bool
+	err     error
+	closed  atomic.Bool
 }
 
 // frame is the socket's next frame, nil for one the reply leaves out.
@@ -950,6 +970,7 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 				b.relayed = append(b.relayed, relayed)
 				b.shapes = append(b.shapes, codexShapeOf([]byte(it.Raw)))
 				b.turnless = append(b.turnless, codexTurnlessItem([]byte(it.Raw)))
+				b.said = append(b.said, codexSaidOf([]byte(it.Raw)))
 			} else {
 				b.shape = nil
 			}
@@ -961,7 +982,7 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 			// from this one
 			b.k.fields, b.k.input = b.shape.fields, b.shape.sums
 			b.k.output, b.k.sealed, b.k.relayed, b.k.shapes, b.k.replyID = b.output, b.sealed, b.relayed, b.shapes, id
-			b.k.turnless = b.turnless
+			b.k.turnless, b.k.said = b.turnless, b.said
 			codexKeepPut(b.k)
 		} else {
 			b.k.closeNormally()

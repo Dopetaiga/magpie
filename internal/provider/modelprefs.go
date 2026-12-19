@@ -570,9 +570,24 @@ func (p Provider) decideSetModels() []catalog.Model {
 	return out
 }
 
+// WithModelAPIs returns a copy of p whose per-model API overrides take
+// precedence over saved settings for in-memory probes (testing a model in the
+// editor after changing its API and before clicking Save). An empty protocol
+// clears a saved override back to Auto.
+func (p Provider) WithModelAPIs(apis map[string]Protocol) Provider {
+	if len(apis) == 0 {
+		return p
+	}
+	p.modelAPIs = maps.Clone(apis)
+	return p
+}
+
 // apiSet is the API the user set model to be asked on, false with
 // none.
 func (p Provider) apiSet(model string) (Protocol, bool) {
+	if proto, ok := p.modelAPIs[model]; ok {
+		return proto, proto != ""
+	}
 	proto := Protocol(heldSettings().ModelAPIs[p.ID+"/"+model])
 	return proto, proto != ""
 }
@@ -1188,9 +1203,13 @@ func countNames(es []Entry) map[string]NameCount {
 // shows ("" every agent's), for magpie's window to say what a group or a
 // model is called there: the Routing page said a group named as a model
 // was listed as its name alone, under Off, while the agents' lists said
-// "GPT 6.1 Sol · routing group" (an X user).
+// "GPT 6.1 Sol · routing group" (an X user). Kept with the catalog it
+// counts (keptOf), shared and only for reading: counted again for every
+// Providers poll, it was ~6% of what the page allocated.
 func NamesListed(agent string) map[string]NameCount {
-	return countNames(catalogKept(agent).shown)
+	return keptOf("names-listed\x00"+agent, func() map[string]NameCount {
+		return countNames(catalogKept(agent).shown)
+	})
 }
 
 // idLabels are Labels by the ids models are asked for by (SuffixID,

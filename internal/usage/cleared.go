@@ -2,6 +2,9 @@ package usage
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,7 +30,11 @@ type clearSet struct {
 	alias func(string) string
 	// all is the latest clear of everything, zero for none
 	all time.Time
-	key string
+	// passed is passedOn's computers: the ones whose days are kept here,
+	// by the names a magpie passing a call on gives them, within each
+	// name's observed period
+	passed passedWindows
+	key    string
 }
 
 var clearedAs atomic.Pointer[clearSet]
@@ -42,15 +49,20 @@ func readCleared() *clearSet {
 	if len(marks) > 0 {
 		names = provider.UsageNamesKey()
 	}
+	passed := readPassed()
+	// P is left out when empty, so a key without it is the one written
+	// before it was: a computer that keeps no other's days builds no
+	// cache again
 	b, _ := json.Marshal(struct {
 		M []settings.UsageClear
 		N string
-	}{marks, names})
+		P passedWindows `json:",omitempty"`
+	}{marks, names, passed})
 	key := string(b)
 	if cur := clearedAs.Load(); cur != nil && cur.key == key {
 		return cur
 	}
-	c := &clearSet{marks: marks, key: key}
+	c := &clearSet{marks: marks, passed: passed, key: key}
 	if len(marks) > 0 {
 		c.alias = provider.UsageAlias()
 	}
@@ -69,12 +81,25 @@ func clearedKey() string { return readCleared().key }
 // clearedNow is the clears the last readCleared read; nil before any.
 func clearedNow() *clearSet { return clearedAs.Load() }
 
-// hides is whether the user cleared r from the usage pages: a clear of
+// hides is whether r is left out of the rows the usage pages list beside
+// the other computers' (keepsRow): a call another computer counts in its
+// own days (passedOn), or one the user cleared (clears).
+func (c *clearSet) hides(r *Record) bool {
+	if c == nil {
+		return false
+	}
+	if r.Via != "" && c.passedOn(r) {
+		return true
+	}
+	return c.clears(r)
+}
+
+// clears is whether the user cleared r from the usage pages: a clear of
 // everything, or of its provider's model, made at or after its time. r's
 // provider is the one it is shown under (renameBy) and its model is taken
 // by its own id or by the usage alias it is counted under, as the
 // Overview's Models list names it.
-func (c *clearSet) hides(r *Record) bool {
+func (c *clearSet) clears(r *Record) bool {
 	if c == nil || len(c.marks) == 0 {
 		return false
 	}
@@ -108,4 +133,166 @@ func (c *clearSet) clearedSince(first time.Time) time.Time {
 		return first
 	}
 	return c.all
+}
+
+// Calls another magpie passed on here (a Remote magpie provider; rgb_cn on
+// X). The computer the agent is on records the call as its own, and when
+// it shares its usage it puts that row in its days; this computer's
+// gateway records the same call again, with Via naming that computer. Both
+// rows on one page counted the call twice: two synced computers showed one
+// day as 158 requests and 61M tokens here, 80 and 30M there. A call is
+// counted by the computer it was made on, as OwnDays already leaves such
+// rows out of this computer's days, so this computer's row of it is left
+// out of the rows the pages list beside the other computers' once that
+// computer's days are kept here, and every synced computer counts the call
+// once. The Overview, this computer's gateway and agents alone, has no
+// copy beside it and still counts it (clears, not hides). Nothing is
+// rewritten: the gateway's log keeps the row, a key's limit and the
+// allowances still count it, and a row from before the other computer's
+// first call kept here, which no day kept here has, is still counted.
+
+// passedOn is whether r is a call a computer whose days are kept here
+// passed on to this one, at or after that computer's first call kept here:
+// the agent's computer counts it, in the day it put on the server. Via is
+// that computer's host name up to its first dot (MacBook-Pro, not
+// MacBook-Pro.local), as the passing magpie names itself.
+func (c *clearSet) passedOn(r *Record) bool {
+	if len(c.passed) == 0 {
+		return false
+	}
+	for _, w := range c.passed[strings.ToLower(r.Via)] {
+		if !r.Time.Before(w.From) && (w.Until.IsZero() || r.Time.Before(w.Until)) {
+			return true
+		}
+	}
+	return false
+}
+
+// A reused name can identify multiple computers or disjoint periods.
+// Both bounds must enter the page cache key in readCleared.
+type passedWindow struct{ From, Until time.Time }
+type passedWindows map[string][]passedWindow
+
+func (from passedWindows) add(name string, w passedWindow) {
+	short, _, _ := strings.Cut(name, ".")
+	from[name] = append(from[name], w)
+	if short != "" && short != name {
+		from[short] = append(from[short], w)
+	}
+}
+
+// Cache only a summary of each day examined. Published maps are immutable.
+type passedDay struct {
+	size        int64
+	mod         time.Time
+	first, last time.Time
+	hasCalls    bool
+	name        string
+}
+
+type passedFrom map[string]passedDay
+
+var passedAs atomic.Pointer[passedFrom]
+
+// day reuses an unchanged file, including a day with Served but no Calls.
+func (next passedFrom) day(path string, prev *passedFrom) (passedDay, bool) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return passedDay{}, false
+	}
+	if prev != nil {
+		if d, ok := (*prev)[path]; ok && d.size == fi.Size() && d.mod.Equal(fi.ModTime()) {
+			next[path] = d
+			return d, true
+		}
+	}
+	day, ok := readShared(path)
+	if !ok {
+		return passedDay{}, false
+	}
+	d := passedDay{size: fi.Size(), mod: fi.ModTime(), name: strings.ToLower(strings.TrimSpace(day.Name))}
+	for _, c := range day.Calls {
+		if c.Time.IsZero() {
+			continue
+		}
+		if !d.hasCalls || c.Time.After(d.last) {
+			d.last = c.Time
+		}
+		if !d.hasCalls || c.Time.Before(d.first) {
+			d.first = c.Time
+			d.hasCalls = true
+		}
+	}
+	next[path] = d
+	return d, true
+}
+
+func readPassed() passedWindows {
+	cs, err := os.ReadDir(OthersDir())
+	if err != nil || len(cs) == 0 {
+		return nil
+	}
+	prev := passedAs.Load()
+	next := make(passedFrom)
+	self, _ := Computer()
+	var from passedWindows
+	for _, c := range cs {
+		id := c.Name()
+		if !c.IsDir() || !validID(id) || id == self {
+			continue
+		}
+		ds, _ := os.ReadDir(filepath.Join(OthersDir(), id))
+		var days []string
+		for _, d := range ds {
+			if day, ok := strings.CutSuffix(d.Name(), ".json"); ok {
+				days = append(days, day)
+			}
+		}
+		slices.Sort(days)
+		// The name sidecar labels the computer today. The day files
+		// themselves record which name it used in the past.
+		var name string
+		var span passedWindow
+		var last time.Time
+		for _, day := range days {
+			d, ok := next.day(sharedFile(id, day), prev)
+			if !ok {
+				continue
+			}
+			if d.name != name {
+				if !span.From.IsZero() {
+					// Until is exclusive. Include the last observed instant
+					// without inferring the sender's midnight from a timestamp.
+					span.Until = last.Add(time.Nanosecond)
+					if d.hasCalls && d.first.Before(span.Until) {
+						span.Until = d.first
+					}
+					from.add(name, span)
+				}
+				name = d.name
+				span = passedWindow{}
+				last = time.Time{}
+			}
+			// A blank name or Served-only day can close a previous
+			// name, but cannot start a window of forwarded calls.
+			if name == "" || !d.hasCalls {
+				continue
+			}
+			if from == nil {
+				from = make(passedWindows)
+			}
+			if span.From.IsZero() || d.first.Before(span.From) {
+				span.From = d.first
+			}
+			if d.last.After(last) {
+				last = d.last
+			}
+		}
+		if !span.From.IsZero() {
+			from.add(name, span)
+		}
+	}
+	// Never publish a stale scan over a concurrent KeepShared invalidation.
+	passedAs.CompareAndSwap(prev, &next)
+	return from
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gwmw"
@@ -36,6 +37,13 @@ type maskedRecord struct {
 	// Hidden: Show request content is off (hidesMaskedText), which is
 	// why no text or value of it is shown, not a restart
 	Hidden bool `json:"hidden,omitempty"`
+	// Restarted: made before this magpie started (maskrec.Before), at
+	// Started, so its text and values went with the magpie before. A
+	// record made since whose text or values memory lacks had them let go
+	// for newer requests, magpie still running (sppp on Discord: the page
+	// said it had restarted when it hadn't)
+	Restarted bool      `json:"restarted,omitempty"`
+	Started   time.Time `json:"started,omitzero"`
 	// Hits are the placeholders whose values the search found, for the
 	// row to say which of its values it was listed for
 	Hits []string `json:"hits,omitempty"`
@@ -70,6 +78,9 @@ func shownRecord(r maskrec.Record, t gwmw.Teller, hide bool) maskedRecord {
 		r.Snips = nil
 	}
 	out := maskedRecord{Record: r, Key: r.Key, Held: maskrec.Held(r.Key), Hidden: hide}
+	if !out.Held && maskrec.Before(r) {
+		out.Restarted, out.Started = true, maskrec.Started()
+	}
 	for _, v := range r.Values {
 		mv := maskedValue{Value: v}
 		if t != nil {
@@ -140,7 +151,7 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 	return hit
 }
 
-// maskingRoutes are Settings → Privacy's record of what masking swapped:
+// maskingRoutes are Settings → Privacy & Security's record of what masking swapped:
 //   - GET /api/masking/summary?days= is maskrec.Sum;
 //   - GET /api/masking/records?before=&limit=&kind=&by=&agent=&provider=&blocked=&q=
 //     a page of records, newest first (kind may list several, split by
@@ -173,7 +184,7 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 // tells what a request said: no value, no snip and no request as sent
 // (teller, hidesMaskedText), as after a restart.
 func maskingRoutes(mux *http.ServeMux) {
-	// Settings › Privacy's Import of every masking setting (masking.Set),
+	// Settings › Privacy & Security's Import of every masking setting (masking.Set),
 	// as another magpie's Copy wrote it: in place of this one's, the rest
 	// of the settings kept, all of it or none (eachg0 on X)
 	mux.HandleFunc("POST /api/masking/import", func(rw http.ResponseWriter, r *http.Request) {
@@ -190,7 +201,7 @@ func maskingRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(rw, settingsState())
 	})
-	// Settings › Privacy's Export › Save as a file (JenrySun on X): Masked
+	// Settings › Privacy & Security's Export › Save as a file (JenrySun on X): Masked
 	// words or Never mask as saved, a word a line, as Import… takes them
 	// back, written to Downloads beside any earlier one
 	mux.HandleFunc("POST /api/masking/words/export", func(rw http.ResponseWriter, r *http.Request) {
@@ -252,7 +263,17 @@ func maskingRoutes(mux *http.ServeMux) {
 		if len(in.Text) > previewMax {
 			in.Text = strings.ToValidUTF8(in.Text[:previewMax], "")
 		}
-		text, hits, off := masking.Preview(in.Text)
+		var hits []gwmw.Hit
+		var off bool
+		text, err := gwmw.Safely(func() string {
+			masked, found, disabled := masking.Preview(in.Text)
+			hits, off = found, disabled
+			return masked
+		})
+		if err != nil {
+			fail(rw, err)
+			return
+		}
 		type hit struct {
 			Kind        string `json:"kind"`
 			By          string `json:"by"`

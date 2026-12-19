@@ -31,6 +31,9 @@
   let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
   let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
+  // the plugin check (gandli on X): the library's skill check over a
+  // plugin's package as installed (plugins/library/skillcheck.js)
+  const chk = (f) => import("./plugins/library/skillcheck.js").then(() => f(window.skillCheck.packages), () => {});
   let shown = "";
 
   const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
@@ -128,7 +131,9 @@
     pg: [PAGE, "Page", "Adds a page of its own to the sidebar. It runs shut off from the rest of magpie and can read only what its row lists"],
     pn: [PAGE, "Panels", "Adds panels to magpie's own pages. They run shut off from the rest of magpie and can read only what its row lists"],
   };
-  const kindOf = (l) => ({ middleware: "mw", hooks: "mw", agent: "ag", tools: "tl", page: "pg", privacy: "pm" })[l.kind] || "pv";
+  // "" for a package npm found whose package.json couldn't be read: its
+  // kind nobody knows, so it is called none, never a provider
+  const kindOf = (l) => l.kindUnknown ? "" : ({ middleware: "mw", hooks: "mw", agent: "ag", tools: "tl", page: "pg", privacy: "pm" })[l.kind] || "pv";
   function kindChip(kind, name) {
     const [d, word, tip] = KINDS[kind];
     const c = el("span", "pm-chip kind " + kind);
@@ -170,7 +175,7 @@
     package: r.spec, name: r.name || r.repo.split("/")[1], kind: r.kind, github: r, icon: r.icon || undefined,
     summary: r.summary || r.description ? { ...(r.description && { en: r.description }), ...r.summary } : undefined,
     own: !!(r.name || r.summary),
-    npm: { version: r.version || "", publisher: r.owner, repository: r.url, license: r.license, weekly: 0 },
+    npm: { version: r.version || "", publisher: r.owner, repository: r.url, homepage: r.homepage, license: r.license, weekly: 0 },
   });
   // A failed ask is said, with why, list or not (till on Discord); a list
   // had before stands. again: Try again, which asks GitHub at once. A list
@@ -324,8 +329,10 @@
     askGit(true);
   };
   // the sidebar's dot, followed: Plugins opens on Installed, where the
-  // plugins with an update are named at the top
-  window.pluginTabTo = (id) => { tab = id; };
+  // plugins with an update are named at the top; all: Installed's kind
+  // and origin picks let go, so a row looked for is drawn
+  // (pluginpagemenu.js)
+  window.pluginTabTo = (id, all) => { tab = id; if (all) inst.kind = inst.src = ""; };
   // opened from another page (app.js show): on Installed when an update
   // waits, and the opening counted for its partners (provider.CountPage)
   window.pmOpen = (up) => { if (up) tab = "installed"; api("page", { page: "plugins" }).catch(() => {}); };
@@ -432,8 +439,14 @@
     draw();
     if (pkg === "*" && op === "update") watchUpdate();
     try {
-      await api("plugins/" + op, body);
+      // Install sends the warnings of the check the user saw (held below)
+      if (op === "add") body.seen = window.skillCheck?.packages.seen(body.spec);
+      const r = await api("plugins/" + op, body);
       busy.delete(pkg);
+      // the plugin check held a new one back, taken out again before
+      // anything loaded it: its sheet shows what it found, and Install
+      // there installs it past those
+      if (r?.held) return draw(), chk((c) => { c.held.set(body.spec, r.held.report); detail(listings?.find((x) => x.package === pkg) || { package: body.spec, name: label(body.spec) }); });
       for (const e of mine?.plugins || []) if (op === "update" || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
       await refresh();
       if (done) done();
@@ -687,7 +700,7 @@
     top.append(logo(l.icon || l.npm?.icon, false, kindOf(l)), who, go);
     const sum = sumIn(el("p", "pm-sum", summary(l)), l);
     const meta = el("div", "pm-meta");
-    meta.append(kindChip(kindOf(l), l.kind === "hooks" && "Request hook"));
+    if (kindOf(l)) meta.append(kindChip(kindOf(l), l.kind === "hooks" && "Request hook"));
     if (l.own) {
       const o = el("span", "pm-chip", t("Its own words"));
       o.title = t("Its name and summary are what the package says of itself in its package.json: nobody reviewed them");
@@ -1170,13 +1183,14 @@
       const rec = recSection(all);
       if (rec) out.push(rec);
       out.push(...market(all));
-      // a kind picked keeps the week's picks; pluginglide.js glides the bar up
-      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       out.push(manual(), footer());
       if (mine?.registry) {
         out.push(regBox = regBox || el("div", "pm-registry"));
         import("./registry.js").then(() => pmRegistry(regBox, mine, askNPM), statusTErr);
       }
+      // a kind picked keeps the week's picks; pluginglide.js glides the bar
+      // up, its room at the end, never between the cards and the install bar
+      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       const at = shelfInSight();
       replaceKeeping(body, out);
       keepShelf(at);
@@ -1201,7 +1215,7 @@
     const ls = all;
     const box = el("section", "pm-sec");
     const h = el("div", "pm-sechead");
-    h.append(el("h3", "", t("On npm")), el("span", "", t("OpenCode plugins and pi packages anyone published — read what one does before you install it")));
+    h.append(el("h3", "", t("On npm")), el("span", "", t("Plugins anyone published — read what one does before you install it")));
     box.append(h);
     if (!hits) box.append(el("p", "pm-note", t("Type two letters or more to search npm")));
     else if (hits.loading) box.append(skeleton(2));
@@ -1209,7 +1223,8 @@
     else {
       const list = hits.list.filter((x) => !known.has(x.package));
       if (!list.length) box.append(el("p", "pm-note", ls.length ? t("Nothing else on npm") : t("No plugin called “{q}”", { q: query.trim() })));
-      box.append(cardGrid(list.map((x) => ({ package: x.package, name: x.package, npm: x }))));
+      // its kind, as its version's own package.json says (plugins#2727)
+      box.append(cardGrid(list.map((x) => ({ package: x.package, name: x.package, kind: x.kind, kindUnknown: x.kindUnknown, npm: x }))));
     }
     out.push(box);
     replaceKeeping(body, out);
@@ -1394,11 +1409,27 @@
     const pkg = name(e.spec);
     return (listings || []).find((x) => x.package === pkg)?.name || e.ownName || (isGit(e.spec) && e.package) || label(e.spec);
   }
+  // the name Remove asks with: its row's, but a plugin nothing names is
+  // named by its page's title in the window's language, as its tab in the
+  // sidebar says it, before its package's name (chen on Discord: 「移除
+  // @magpie-community/page-fingerprint…」 under a tab that said 模型指纹)
+  function askName(e) {
+    const pg = e.page?.titles || {};
+    return (listings || []).find((x) => x.package === name(e.spec))?.name || e.ownName || pg[locale] || pg[locale.split("-")[0]] || e.page?.title || shownName(e);
+  }
+
+  // Remove: a plugin's row asks, and so does its page's tab in the
+  // sidebar (pluginpagemenu.js, chen on Discord), in the same dialog,
+  // then removes it the same way
+  const removeIt = (e, n) => act(name(e.spec), "remove", { spec: e.spec }, () => status(t("{name} removed", { name: n }), "ok"));
+  const askRemove = async (e, n, why) => { if (await confirmRemoval(n, why)) removeIt(e, n); };
+  window.pmRemove = { askName, busy, ask: askRemove };
 
   function installedRow(e) {
     const pkg = name(e.spec);
     const l = (listings || []).find((x) => x.package === pkg);
     const r = el("div", "row pm-row" + (e.off ? " off" : ""));
+    r.dataset.spec = e.spec;
     const who = el("div", "who");
     const nm = el("div", "name");
     nm.append(el("span", "", shownName(e)));
@@ -1483,7 +1514,7 @@
       sub.textContent = t("{names} can run on it again, with the same accounts.", { names: cands.map((c) => c.name).join(t(", ")) });
       sub.classList.add("ask");
     } else if (ask) {
-      sub.textContent = t(ask === "remove" ? "{names} stops working until the plugin is installed again. Its accounts are kept." : "{names} stops working while the plugin is off. Its accounts are kept.", { names });
+      sub.textContent = t("{names} stops working while the plugin is off. Its accounts are kept.", { names });
       sub.classList.add("ask");
     } else if (e.off) sub.textContent = t("Off");
     else if (e.error) { sub.textContent = t("Didn't load: {error}", { error: e.error }); sub.classList.add("bad"); sub.title = e.error; }
@@ -1560,11 +1591,11 @@
     // the row
     const again = () => { if (movableOf(pkg).length) { asking = { pkg, op: "move" }; draw(); } };
     const off = () => act(pkg, "off", { spec: e.spec, off: !e.off }, e.off ? again : null);
-    const remove = () => act(pkg, "remove", { spec: e.spec }, () => status(t("{name} removed", { name: l?.name || pkg }), "ok"));
     if (ask) {
-      // asked in the row, not a dialog: the user sees which go back
-      const yes = el("button", "pm-act primary", t(ask === "move" ? "Move" : ask === "remove" ? "Remove" : "Switch off"));
-      yes.onclick = () => { asking = null; ask === "move" ? move(cands[0]) : ask === "remove" ? remove() : off(); };
+      // asked in the row, not a dialog: the user sees which go back.
+      // Removing asks in the dialog, below
+      const yes = el("button", "pm-act primary", t(ask === "move" ? "Move" : "Switch off"));
+      yes.onclick = () => { asking = null; ask === "move" ? move(cands[0]) : off(); };
       const no = el("button", "text", t(ask === "move" ? "Not now" : "Cancel"));
       no.onclick = () => { asking = null; draw(); };
       val.append(no, yes);
@@ -1591,17 +1622,15 @@
     const rm = el("button", "text quiet", b === "remove" ? t("Removing…") : t("Remove"));
     rm.title = moved.length ? t("{names} runs on this plugin: removed, it stops working until the plugin is installed again", { names }) : t("Removes the plugin and what it installed; its sign-ins are kept until you sign out");
     rm.disabled = busy.size > 0;
-    rm.onclick = async () => {
-      if (moved.length) {
-        asking = { pkg, op: "remove" };
-        draw();
-        return;
-      }
-      if (await confirmRemoval(l?.name || pkg, rm.title)) remove();
-    };
+    // in the dialog, as the sidebar's tab asks, Cancel focused: asked in
+    // the row, its Remove came up where this one was, and a double click
+    // removed the plugin (WebKit, chen on Discord)
+    rm.onclick = () => askRemove(e, askName(e), moved.length ? t("{names} stops working until the plugin is installed again. Its accounts are kept.", { names }) : rm.title);
     val.append(onoff, rm);
     r.append(val);
     r.onclick = (ev) => { if (!ev.target.closest("button, .pm-opts, .pm-chgs")) detail(l || (isGit(e.spec) ? { package: e.spec, name: shownName(e), icon: e.icon, npm: { version: e.version, repository: gitWeb(e.spec) } } : { package: pkg, name: shownName(e), icon: e.icon, npm: { version: e.latest } })); };
+    // the plugin check's tag when its package has warnings
+    chk((c) => c.rowTag(e.spec, mine, nm, r));
     return r;
   }
 
@@ -1989,6 +2018,10 @@
     const main = el("div", "pm-dbody");
     const sum = summary(l);
     if (sum) main.append(sumIn(el("p", "pm-dsum", sum), l));
+    // the plugin check: what an install held back on, else what its
+    // package as installed has
+    const sc = main.appendChild(el("div", "lib-scanbox"));
+    chk((c) => c.sheet(entryOf(l.package), l.package, sc));
     const facts = el("div", "pm-facts");
     const fact = (k, v) => { if (!v) return; const f = el("div", "pm-fact"); f.append(el("span", "k", k), typeof v === "string" ? el("span", "v", v) : v); facts.append(f); };
     // the version installed, else npm's (L_8ang on X: a folder plugin's
@@ -2017,23 +2050,17 @@
     // npm is where a package's page is; a folder on this computer has none
     if (!local) link("npm", "https://www.npmjs.com/package/" + l.package);
     link(l.github || l.package.startsWith("github:") ? "GitHub" : t("Source"), l.npm?.repository);
-    if (l.npm?.homepage && l.npm.homepage !== l.npm.repository && !l.npm.homepage.startsWith(l.npm.repository + "#")) link(t("Homepage"), l.npm.homepage);
+    // link leaves out none, so no homepage needs no test of its own
+    const hp = l.npm?.homepage;
+    if (hp !== l.npm?.repository && !hp?.startsWith(l.npm.repository + "#")) link(t("Homepage"), hp);
     const like = local ? null : window.pmCounts?.like(l.package, () => { const e = entryOf(l.package); return !!e && !e.off; });
     if (like) links.append(like);
     const share = pl?.shareButton(l.package);
     if (share) links.append(share);
     main.append(links);
-    if (l.github) {
-      const w = el("p", "pm-note warn");
-      // from npm when its author published it there from the repository
-      const from = isGit(l.package)
-        ? "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from the repository as it stands, and runs with your sign-in or your requests."
-        : "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from npm, as its author published it from the repository, and runs with your sign-in or your requests.";
-      w.append(glyph(SHIELD, 12, 1.5), el("span", "", t(from, { owner: l.github.owner, topic })));
-      main.append(w);
-    }
-    // pluginlink.js's, for a package the market doesn't list
-    main.append(l.note || "");
+    // pluginlink.js's: a package someone tagged on GitHub, one the
+    // market doesn't list
+    main.append(l.github && pl?.unofficial(l, isGit(l.package), topic) || "", l.note || "");
     if (l.replaces) main.append(el("p", "pm-note", t("magpie's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it.")));
     const readme = el("div", "pm-readme");
     const pageKey = l.package + "\n" + (document.documentElement.lang || "en");

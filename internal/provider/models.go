@@ -1233,6 +1233,9 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 			// this side is found again by the fetch after this one
 			sideBase = base
 		}
+		if proto == Chat {
+			p.llamaCppEfforts(ctx, u, ms)
+		}
 		sides = append(sides, side{sideBase, ms})
 		answered[sideBase] = true
 		got[u] = true
@@ -1847,7 +1850,9 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 			// Plan beside its pay as you go): the plan's models, unasked
 			l = fetched{models: ms, base: cmp.Or(q.Base(Chat), q.Base(Anthropic))}
 		} else {
-			l, err = q.fetchOne(ctx)
+			// through the key's own proxy (AccountProxies), not the
+			// first key's that ctx came with
+			l, err = q.fetchOne(q.Via(ctx))
 		}
 		if err != nil {
 			lastErr = err
@@ -2351,6 +2356,28 @@ func (p Provider) NoAPI() func(model string) bool {
 	return func(model string) bool {
 		apis := p.apisAmong(speaks, model)
 		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) })
+	}
+}
+
+// NoAPIListed is NoAPI for a caller that has read ListedAPIs(model)
+// already and passes it in: the Providers page shows both for each model,
+// and NoAPI looked the model up in the list a second time.
+func (p Provider) NoAPIListed() func(model string, listed []Protocol) bool {
+	if p.Account != nil {
+		return func(string, []Protocol) bool { return false }
+	}
+	speaks := p.Speaks()
+	if len(speaks) == 0 {
+		return func(string, []Protocol) bool { return false }
+	}
+	return func(model string, listed []Protocol) bool {
+		// the one the user said it is asked on, as apisAmong
+		if proto, ok := p.apiSet(model); ok {
+			if proto, ok := p.modelAPIAmong(len(speaks), proto); ok {
+				return !slices.Contains(speaks, proto)
+			}
+		}
+		return len(listed) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(listed, s) })
 	}
 }
 
@@ -2864,6 +2891,33 @@ func effortsOf(m catalog.Model) []string {
 // else, for one newer than the catalog, its maker's line's
 // (catalog.KinEfforts).
 func borrowedEfforts(id string) []string {
+	memo := heldOf("borrowed efforts", newEffortsMemo)
+	memo.Lock()
+	e, ok := memo.of[id]
+	memo.Unlock()
+	if !ok {
+		e = borrowedEffortsNow(id)
+		memo.Lock()
+		memo.of[id] = e
+		memo.Unlock()
+	}
+	return slices.Clone(e)
+}
+
+// effortsMemo is borrowedEfforts' answer for each id while what it is
+// worked out from is held (heldOf: the catalog, the settings' same-as):
+// the relays a user adds list the same models, and the Providers page
+// asked each again for each relay (12 relays of 30 models: a twentieth
+// of /api/providers' CPU). Outside a request it is new for every ask.
+type effortsMemo struct {
+	sync.Mutex
+	of map[string][]string
+}
+
+func newEffortsMemo() *effortsMemo { return &effortsMemo{of: map[string][]string{}} }
+
+// borrowedEffortsNow is borrowedEfforts worked out.
+func borrowedEffortsNow(id string) []string {
 	if e, ok := catalog.ListedByBorrowed(makerCatalogs(), id); ok {
 		return e
 	}
@@ -2880,14 +2934,14 @@ func borrowedEfforts(id string) []string {
 	// claude-opus-5-5-high, grok-3-mini-fast; nianshou5 on Discord): the
 	// model's own levels, which the proxy fits a request's effort to
 	if base, ok := catalog.Unsuffixed(id); ok {
-		return borrowedEfforts(base)
+		return borrowedEffortsNow(base)
 	}
 	// a dated snapshot of a known model, as OpenAI's own list names them
 	// and a relay passing it on does (gpt-6.1-sol-2026-09-29): the model's
 	// levels. Codex offered it low, medium and high alone, no xhigh, max
 	// or Ultra (maomao_00001 on Discord)
 	if base := datedSuffix.ReplaceAllString(id, ""); base != id && base != "" {
-		return borrowedEfforts(base)
+		return borrowedEffortsNow(base)
 	}
 	return nil
 }
@@ -3202,7 +3256,8 @@ func (p Provider) servedByCursor() bool {
 // cursorFastPrice is Cursor's price for its fast id of a Grok model
 // (cursorFastPrices), on a Cursor account only: elsewhere a "-fast" Grok
 // id is a model of its own (xAI's grok-4-fast is $0.2 / $0.5), not this
-// mode, and Grok Build's grok-4.7-build-fast has no published price.
+// mode, and Grok Build's grok-4.7-build-fast is priced as Grok's
+// (grokFastPrice, MakerPrice).
 func (p Provider) cursorFastPrice(model string) (catalog.Price, bool) {
 	if !p.servedByCursor() {
 		return catalog.Price{}, false
@@ -3277,14 +3332,22 @@ func (p Provider) openDesignSamePrice(model string) (catalog.Price, bool) {
 }
 
 // GrokFastTimes is how many times its model's price xAI sells a Grok
-// model's fast variant at (grokFastPrice).
+// model's fast variant at (grokFastPrice, MakerPrice): xAI's "twice the
+// price" (above), and Grok Build 1.0.112's own model list, which describes
+// grok-4.7-build-fast as "Fast variant. 2x the price." (its
+// models_cache.json, read 2026-12-19). Grok Build doesn't price a call
+// itself: its usage.json's costUsdTicks is what xAI's reply says
+// (cost_in_usd_ticks).
 const GrokFastTimes = 2
 
 // GrokBuildFast is the Grok model id is Grok Build's fast variant of
-// (grok-4.7-build-fast is grok-4.7's), and whether it is one: for a Grok
-// CLI session, which names it bare, priced as grokFastPrice prices it.
+// (grok-4.7-build-fast is grok-4.7's, for any version, at a window and
+// under a vendor's path too), and whether it is one: for a Grok CLI
+// session, which names it bare, priced as grokFastPrice prices it. Only
+// -fast: no other -build suffix has a price xAI or Grok Build gives.
 func GrokBuildFast(id string) (string, bool) {
-	m := grokBuildFast.FindStringSubmatch(strings.ToLower(strings.TrimSpace(id)))
+	id = strings.ToLower(strings.TrimSpace(id))
+	m := grokBuildFast.FindStringSubmatch(id[strings.LastIndexByte(id, '/')+1:])
 	if m == nil {
 		return "", false
 	}
@@ -3413,6 +3476,18 @@ func MakerPrice(model string) (catalog.Price, bool) {
 	}
 	if f, ok := mythosFable(model); ok {
 		return MakerPrice(f)
+	}
+	// Grok Build's fast variant at twice its model's price, as its own
+	// model list says ("Fast variant. 2x the price.") and a Grok account's
+	// call on it is priced (grokFastPrice): a call read from Grok Build's
+	// session file came to Usage with tokens and no cost (lingran7031 on X).
+	// Every name it is priced by, so at an effort too.
+	for _, m := range names {
+		if base, ok := GrokBuildFast(m); ok {
+			if pr, ok := MakerPrice(base); ok {
+				return pr.Times(GrokFastTimes), true
+			}
+		}
 	}
 	return catalog.Price{}, false
 }
@@ -4039,10 +4114,13 @@ var modelWindow = lazyre.New(`^([^@]+)@[0-9]+[km]$`)
 // according to OpenAI's rate card (2026-09-30):
 // https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing
 // This is a list-price estimate, not evidence of a response's served model.
-// Other names without catalog prices stay unpriced here (grok-4.7-build,
-// grok-4.7-mini, grok-4.7-fast); a Cursor account's fast ids are priced at
-// Cursor's own fast rate (Provider.cursorFastPrice), and a Grok account's
-// grok-4.7-build-fast at twice grok-4.7's (Provider.grokFastPrice).
+// For a Grok id xAI serves a model under (grok-4.7-build, at a window or
+// an effort too), the model it is (grokBuildBase).
+// Other names without catalog prices stay unpriced here (grok-4.7-mini,
+// grok-4.7-fast); a Cursor account's fast ids are priced at
+// Cursor's own fast rate (Provider.cursorFastPrice), and
+// grok-4.7-build-fast at twice grok-4.7's (Provider.grokFastPrice on a
+// Grok account, MakerPrice anywhere else).
 // Antigravity's Orchestrator ids are priced as the Gemini model each one
 // is (antigravityRoles).
 func pricedNames(model string) []string { return pricedNamesTo(nil, model) }
@@ -4080,7 +4158,44 @@ func pricedNamesTo(dst []string, model string) []string {
 	if m, ok := antigravityRole(l); ok {
 		out = append(out, m)
 	}
+	// a Grok id's serving name, the model's own id after each name above
+	// that is one (grok-4.7-build, grok-4.7-build@500k → grok-4.7); the
+	// check first, as every model of every provider's list is priced on
+	// each poll
+	if strings.Contains(l, "-build") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if base, ok := grokBuildBase(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, base) {
+				out = append(out, base)
+			}
+		}
+	}
 	return out
+}
+
+// grokBuildBase is the Grok model the lower-cased id l is xAI's serving
+// name of, and whether it is one: grok-4.7-build is grok-4.7, with a path
+// too (x-ai/grok-4.7-build). xAI answers a request for grok-4.7 as
+// grok-4.7-build (#1455), and Grok Build names its calls by that name in
+// its session files (usage.json's modelUsage, read by the Sessions page
+// and Usage), so they had tokens and no cost (lingran7031 on X). xAI's
+// price list (https://docs.grok.com/docs/models, read 2026-12-18) has no
+// -build id, and Grok Build itself prices the calls at the model's: its
+// own usage.json gives grok-4.7-build calls a costUsdTicks of exactly
+// grok-4.7's $2 input, $0.5 cache read and $6 output per million, and
+// grok-4.5-build's grok-4.5's. Only a grok-<version> id: another
+// vendor's -build, or xAI's grok-build-0.1, a model priced of its own,
+// is not read this way; Grok Build's fast variant, grok-4.7-build-fast,
+// is priced as a fast one (GrokBuildFast).
+func grokBuildBase(l string) (string, bool) {
+	base, ok := strings.CutSuffix(l, "-build")
+	if !ok {
+		return "", false
+	}
+	last := base[strings.LastIndexByte(base, '/')+1:]
+	if len(last) <= len("grok-") || !strings.HasPrefix(last, "grok-") || last[len("grok-")] < '0' || last[len("grok-")] > '9' {
+		return "", false
+	}
+	return base, true
 }
 
 // geminiTrialBase is the Gemini model the lower-cased id l is the trial
@@ -4970,9 +5085,34 @@ func resolveInRef(entries []Entry, id string) (p *Provider, model string, own, o
 			return nil, "", false, false
 		}
 	}
+	if p, model, ok := resolveServed(entries, id); ok {
+		return p, model, false, true
+	}
+	// a Gemini API's list names its models as models/<id> (AI Studio's,
+	// and a relay's in its shape), which Google answers by the bare id
+	// too: an agent's bare gemini-3.5-flash is that model (xjdata on X).
+	// Only when no provider lists the bare id itself, and only by what
+	// entries and lists name: "models" is no provider's id.
+	if id != "" && !strings.Contains(id, "/") {
+		listed := geminiAPIPrefix + id
+		for i := range entries {
+			if e := &entries[i]; e.ID == listed {
+				return e.Provider, e.Model, false, true
+			}
+		}
+		if p, model, ok := resolveServed(entries, listed); ok {
+			return p, model, false, true
+		}
+	}
+	return nil, "", false, false
+}
+
+// resolveServed is the provider serving model id: the first entry of that
+// model, else the one provider whose list names it.
+func resolveServed(entries []Entry, id string) (*Provider, string, bool) {
 	for i := range entries {
 		if e := &entries[i]; e.Model == id {
-			return e.Provider, e.Model, false, true // the first that serves it
+			return e.Provider, e.Model, true // the first that serves it
 		}
 	}
 	// not exposed, but some provider lists it
@@ -4987,10 +5127,14 @@ func resolveInRef(entries []Entry, id string) (p *Provider, model string, own, o
 		}
 	}
 	if n == 1 {
-		return found, id, false, true
+		return found, id, true
 	}
-	return nil, "", false, false
+	return nil, "", false
 }
+
+// geminiAPIPrefix is what a Gemini API's model list puts before each
+// model's id (models/gemini-3.5-flash), which its requests take or leave.
+const geminiAPIPrefix = "models/"
 
 // ClaudeUnlisted is the Claude subscription for a bare claude-* id no
 // provider lists: Anthropic is asked whether the account has it, not
@@ -5103,6 +5247,18 @@ func (p Provider) WindowIn(m catalog.Model, s settings.Settings) int { return p.
 // when the user chose that (settings.ContextCapAll); any other is held to
 // the longest context the user set for every model (settings.ContextCap).
 func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
+	return p.windowListed(m, s, -1)
+}
+
+// WindowsIn is WindowIn under s and ListedWindow, the catalog asked once
+// for both: the Providers page shows the pair for each model.
+func (p Provider) WindowsIn(m catalog.Model, s settings.Settings) (window, listed int) {
+	listed = ListedWindow(m)
+	return p.windowListed(m, s, listed), listed
+}
+
+// windowListed is windowIn with ListedWindow(m) given, or -1 to ask.
+func (p Provider) windowListed(m catalog.Model, s settings.Settings, listed int) int {
 	if n := p.Contexts[m.ID]; n > 0 {
 		return s.CappedOwn(n)
 	}
@@ -5112,7 +5268,10 @@ func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
 		}
 		return s.CappedOwn(n)
 	}
-	return s.Capped(ListedWindow(m))
+	if listed < 0 {
+		listed = ListedWindow(m)
+	}
+	return s.Capped(listed)
 }
 
 // ContextOf is the context the user set for the provider's model: its own,
@@ -5146,10 +5305,29 @@ func (p Provider) replyLimit(m catalog.Model, s settings.Settings) int {
 	if n := outputOf(s, p.ID, m.ID); n > 0 {
 		output = n
 	}
-	// an agent asks for the reply limit it is told, and Command Code
-	// refuses one above its own
+	return p.heldReply(output)
+}
+
+// ReplyLimitsIn is ReplyLimitIn under s and under no settings (the
+// model's listed limit, before the user's Max output), the catalog asked
+// once for both: the Providers page shows the pair for each model.
+func (p Provider) ReplyLimitsIn(m catalog.Model, s settings.Settings) (set, listed int) {
+	output := m.Output
+	if output == 0 {
+		output = catalog.OutputOf(m.ID)
+	}
+	set = output
+	if n := outputOf(s, p.ID, m.ID); n > 0 {
+		set = n
+	}
+	return p.heldReply(set), p.heldReply(output)
+}
+
+// heldReply is a reply limit as the provider takes it: an agent asks for
+// the reply limit it is told, and Command Code refuses one above its own.
+func (p Provider) heldReply(output int) int {
 	if p.ID == CommandCodePlanID && output > CommandCodeMaxOutput {
-		output = CommandCodeMaxOutput
+		return CommandCodeMaxOutput
 	}
 	return output
 }

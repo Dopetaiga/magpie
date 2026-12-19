@@ -28,6 +28,8 @@ asked for two minutes or the app's page has gone away (`letGoStats`,
 kept for the life of the process, and the start's warm-up builds it, so an
 idle app held it too: ~90 MB of a 140 MB idle heap over 250k calls in 17k
 gateway sessions (`TestForgetGatewaySessionsLetsGo`, `TestIdleStatsLetGo`).
+The warm-up builds it only while the Sessions or Usage built-in is on, the
+pages that show it (`warmSteps`, `pageShown`, `TestWarmUpOnlyForPagesShown`).
 
 WorkBuddy and CodeBuddy Code name their conversation in `X-Conversation-ID`.
 The gateway reads it as a native session header, after the existing native
@@ -347,7 +349,11 @@ their shared days and the agents' session-file rows too, and a later clear
 of the same model or of everything takes an earlier one's place. Usage ›
 Sessions is not cleared. Verification: `TestClearedUsageLeavesThePages`,
 `TestClearUsageKeepsOneMarkAModel`, `TestUsageClearRoute`,
-`usage-clear.test.cjs`.
+`usage-clear.test.cjs`. `Filter.keepsRow` (`clearSet.hides`) also leaves
+out this computer's row of a call a synced computer passed on here, which
+that computer's shared day counts; the Overview (`clears`) does not, and
+`clearedKey` carries those computers' names and first kept calls (see
+[usage sharing](sync-backup.md), `TestUsagePassedOnCountedOnce`).
 
 A router model's calls are counted in the Models list by the model the
 router picked (shisheng00 on X: Fireworks Nexus's `auto` was one row
@@ -793,7 +799,7 @@ in the usage plugin's `page.js`: Count / Don't count, the same posts).
 An agent turned off in Settings before `kept` existed has no entry and
 is asked once (`TestSessionReadsUncheckedAgentAskedAgain`,
 `TestSessionReadsTurnedOffNotAskedAgain`).
-Settings › Privacy, *Agents' session history* (`renderSessionReads` in
+Settings › Privacy & Security, *Agents' session history* (`renderSessionReads` in
 the sessions plugin's `settings.js`), has *Agents found later* (`all`, sent with each listed agent
 at the value its row shows) and a row per agent.
 `magpie sessions read [on|off all|<agent>…]` shows and changes the same
@@ -833,7 +839,7 @@ answer turns it resets the sessions' caches and the stats
 (`forgetOwnSessions`), as `POST /api/settings/gateway-mode` does at once.
 `/api/sessions/reads` says `gateway: true` then: the Sessions page asks
 nothing, its empty state says the sessions shown are those of other
-computers' agents that use this gateway, and Settings › Privacy leaves
+computers' agents that use this gateway, and Settings › Privacy & Security leaves
 *Agents' session history* out. A session is listed only when its
 requests name one in a header (`sessionOf`: `X-Magpie-Session`, or the
 agent's own, `sessionHeaders`), under the agent its User-Agent names
@@ -1842,6 +1848,38 @@ group held to an account, and to a model with its own account list;
 through groups alone, with an account left out and a group bound to
 another key.
 
+### The log on disk
+
+`usage.jsonl` is never rewritten, but it no longer grows for as long as a
+gateway runs (abcd___1 on Discord: a systemd `magpie serve` at 476 MB).
+`KeepLogRotated` ([`log_rotate.go`](../../internal/usage/log_rotate.go)),
+two minutes after the gateway starts and every 10 minutes, moves it into
+`usage-archive/usage-NNNNNN.jsonl` once it is past 32 MiB (`logRotateAt`)
+and makes an empty one in its place, under the lock every append holds. A
+part unwritten for a minute (`logPackAfter`; a CLI that opened the log
+before the move writes its last call into the part) is gzipped beside
+itself: the copy is fsynced, read back, and only then renamed to
+`.jsonl.gz` and the plain part removed. Its gzip head's comment holds the
+part's place in the log, its SHA-256 and the running hash of the log at its
+end, so a check of the log's first bytes skips the parts instead of
+reading them. Each step is one rename: a stop between any two leaves a log
+that reads whole (a plain part beside its copy is read once; a missing
+`usage.jsonl` after a move is made again by the next reader).
+
+Every reader of the log reads the parts in order and then `usage.jsonl`, as
+the one file it was ([`log_file.go`](../../internal/usage/log_file.go),
+`statLogStream`): the same bytes at the same offsets, so the log index and
+log-v1.bin, the Extras' index, the reported calls' ids, a backup
+(`LogBackup`) and the plugins' last calls go on across a move without
+reading the log again. A part that can't be listed or read leaves the log
+unknown (the last good read stands; with none, `LogVersion` says it wasn't
+read whole), never shorter. A user's existing log is moved on the first
+tick after the upgrade (one rename) and gzipped on the next (~5 s for
+470 MB, in the background), ~10x smaller on disk.
+`TestLogRotationBoundsUsageJsonl`, `TestLogRotationKeepsExtrasAndReported`,
+`TestLogPartUnreadableIsUnknown`, `TestLogRotationStoppedHalfway`,
+`TestLateWriteToAPartIsKept`.
+
 ### Bandwidth
 
 Each gateway request's row keeps `UpBytes` (the bytes its tries put on the
@@ -2185,7 +2223,18 @@ copies of its answer (`sharedCalls`), and reads run one at a time.
 model and effort (`usage.CodexModelEffort`) is built from Codex's calls
 and the gateway's records alone, since only those name a Codex actor.
 It is built once at a time per period, and an ask while it builds gets
-the last answer for the same home. The answer is kept when usage.jsonl is
+the last answer for the same home. A period's first build reads every
+call: after an update that re-keys the call cache (a change to
+`rowSource`'s files) that was minutes of a first Sessions open on a long
+history, since the list, the one session and the overview waited for it
+(Norethcy on X). They don't any more (`codexEffortNow` in
+`internal/gui/sessions_codex.go`): with no answer kept for the period
+(`usage.CodexModelEffortHas`), the warm-up's last step builds All's, and
+past the warm-up the ask begins one build in the background, waits for
+it up to 2 s and answers without `model_effort` after that. The list's
+tag names whether it had the effort, so the page's next ask (the timer or
+a return) is given the list with it, not "the same". Verification:
+`TestSessionsAnswerBeforeCodexEffort`. The answer is kept when usage.jsonl is
 missing or grows during the build, and up to 8 periods are kept. The page
 asks for an overview it is already waiting for only once (`sessOverview`
 in `plugins/usage/page.js`). Before this, each ask during the gateway's
@@ -2205,6 +2254,22 @@ sandbox), and its show stood on its last figures, as yyhhyyyyyy's on X
 did at "8 / 8 files, 99 %". A first read that failed is read
 again by the timer or the reload, which before read only a page already
 drawn. Verification: `sessions-first-read-once.test.cjs`.
+
+A range picked while another is read takes at once (Norethcy on X: on a
+first open the range above Sessions, and the Overview's period, stayed
+greyed until All's reads were over, minutes after an update). The
+pickers are never disabled; each read of a range is given its kind's
+`AbortSignal` (`rangeSignal` in `plugins/usage/page.js`, one each for
+Sessions and the Overview), and a range picked stops the one before's
+reads, the stats and overview of Sessions and the Overview's
+`/api/usage`, so the browser's six calls to magpie aren't held by figures
+no one will see, and `readOnce` forgets a stopped read, so the next ask
+for it asks again. The session list itself isn't stopped: it is the same
+for every range. A stopped read says nothing. On the server the reader's
+going ends its `coldTurn` wait, and one gone by the time its turn comes
+reads nothing (`TestColdTurnGoneReaderReadsNothing`); before, with the
+turn and the going ready at once, half of them were read for no one.
+Verification: `sessions-range-mid-load.test.cjs`.
 
 The calls a Sessions read rides along for an idle Claude Code session
 (not changed within the hour) it reads from the start go to a pack

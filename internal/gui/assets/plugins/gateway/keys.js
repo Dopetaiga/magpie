@@ -10,6 +10,12 @@ let gatewayAccountNames = {};
 // (LeiWang_2000 on X), for the badges' words
 let gatewayAccountGroups = [];
 let gatewayKeysRead = 0;
+// gatewayUsageHidden: the header's Hide usage was clicked, so the keys'
+// usage lines (today, this month, in all) are left off and the list reads
+// clean (chen on Discord). Kept in settings.json (gateway-key-usage), so
+// it holds over restarts, updates and a Docker image pulled again, and in
+// every browser; the list's read says it.
+let gatewayUsageHidden = false;
 // gatewayKeysErr is why the list couldn't be read, said in its place until
 // a read works: a redraw of the page (the providers' poll) keeps it
 let gatewayKeysErr = "";
@@ -67,6 +73,7 @@ async function loadGatewayKeys() {
     gatewayKeys = out.keys || [];
     gatewayAccountNames = out.accountNames || gatewayAccountNames;
     gatewayAccountGroups = out.accountGroups || gatewayAccountGroups;
+    gatewayUsageHidden = !!out.usageHidden;
     gatewayKeysErr = "";
     renderGatewayKeys();
     if (view === "gateway" && providers) selectConnectKey(connectKeyID);
@@ -96,15 +103,18 @@ async function refreshGatewayKeys() {
   const keys = out.keys || [];
   const names = out.accountNames || gatewayAccountNames;
   const groups = out.accountGroups || gatewayAccountGroups;
+  const hidden = !!out.usageHidden;
   if (
     JSON.stringify(keys) === JSON.stringify(gatewayKeys) &&
     JSON.stringify(names) === JSON.stringify(gatewayAccountNames) &&
-    JSON.stringify(groups) === JSON.stringify(gatewayAccountGroups)
+    JSON.stringify(groups) === JSON.stringify(gatewayAccountGroups) &&
+    hidden === gatewayUsageHidden
   ) return;
   if (gatewayKeyDraft !== null || gatewayLimit !== null || $("#gatewayKeys .rename-in")) return;
   gatewayKeys = keys;
   gatewayAccountNames = names;
   gatewayAccountGroups = groups;
+  gatewayUsageHidden = hidden;
   renderGatewayKeys();
 }
 // the timer: only while the Gateway page is in sight, as a look with
@@ -228,6 +238,7 @@ function renderGatewayKeys() {
   box.replaceChildren();
   $("#addGatewayKey").onclick = () => { gatewayKeyDraft = ""; renderGatewayKeys(); };
   $("#accountGroups").onclick = () => gatewayAccountGroupsEditor();
+  gatewayUsageButton();
   // keys: a badge left unset folds away until the row is pointed at, as
   // on a provider's keys, so nothing invisible holds a place in the row
   const list = el("div", "accts gw-keys");
@@ -248,7 +259,7 @@ function renderGatewayKeys() {
     // the copy sits by the key it copies (the owner: stranded among the
     // badges it read as nobody's); Rotate and Remove wait in the row's menu
     row.append(tick, gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), ...(k.library && gatewayKeyCanAdmin(k) ? [gatewayLibraryTag(k)] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
-    const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : [...keyUsed(k).map((u) => gatewayLimitLine(k, u)), ...gatewaySpendLine(k)];
+    const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : [...keyUsed(k).map((u) => gatewayLimitLine(k, u)), ...(gatewayUsageHidden ? [] : gatewaySpendLine(k))];
     if (under.length) row.classList.add("with-limit"), row.append(...under);
     list.append(row);
   }
@@ -258,6 +269,24 @@ function renderGatewayKeys() {
   gatewayKeysArrange(list, rows);
   const page = gatewayKeyPage();
   if (page) box.append(page);
+}
+
+// gatewayUsageButton: Hide usage, or Show usage while hidden, beside
+// Account groups; there only while a key has a usage line to hide. Its
+// English is kept in data-en, so a change of language words it right.
+function gatewayUsageButton() {
+  const b = $("#gatewayKeysUsage");
+  b.dataset.en = gatewayUsageHidden ? "Show usage" : "Hide usage";
+  b.textContent = t(b.dataset.en);
+  b.hidden = !gatewayKeys?.some((k) => k.spend?.total?.calls);
+  b.onclick = async () => {
+    const was = gatewayUsageHidden;
+    gatewayUsageHidden = !was;
+    renderGatewayKeys();
+    try { gatewayUsageHidden = !!(await api("settings/gateway-key-usage", { hidden: !was })).usageHidden; }
+    catch (e) { gatewayUsageHidden = was; status(t(e.message), "err"); }
+    renderGatewayKeys();
+  };
 }
 
 // gatewayKeysArrange: the keys are listed in the order the user puts them
@@ -1269,7 +1298,7 @@ function gatewayRoutingBadge(k) {
   return b;
 }
 
-// A key's masking (y0ngb1n on X): as Settings › Privacy says, always on, or
+// A key's masking (y0ngb1n on X): as Settings › Privacy & Security says, always on, or
 // off for a device the user trusts. A request with no key (this
 // computer's own) follows the settings. A key that follows them says what
 // they do now (CNSA0422 on X: a bare "Masking" read as off, while the
@@ -1288,7 +1317,7 @@ function gatewayRedactBadge(k) {
   const s = prefs || state?.settings;
   const now = own || (s ? (s.redact || s.redactPersonal || s.redactWords?.length ? "on" : "off") : "");
   b.textContent = t(now === "on" ? "Masking on" : now === "off" ? "Masking off" : "Masking");
-  b.title = t(own === "on" ? "This key's requests are always masked" : own === "off" ? "This key's requests are never masked" : "This key's requests are masked as Settings › Privacy says");
+  b.title = t(own === "on" ? "This key's requests are always masked" : own === "off" ? "This key's requests are never masked" : "This key's requests are masked as Settings › Privacy & Security says");
   b.setAttribute("aria-label", t("Masking"));
   b.setAttribute("aria-haspopup", "menu");
   b.setAttribute("aria-expanded", "false");
@@ -1828,6 +1857,7 @@ const accountRestLines = (p, user) => {
 };
 
 // a key's rest, worded as the Routing page words a failure
-const KEY_FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", verify: "needs verification", refused: "refused (safety filter)", proxy: "proxy not reachable", slow: "slow to start", suspended: "suspended by the vendor", restricted: "restricted by the vendor" };
-// Rest.Rate: the vendor called it a rate limit
-const keyFail = (r) => r.why === "quota" && r.rate ? KEY_FAIL.rate : KEY_FAIL[r.why] || "failed";
+const KEY_FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", verify: "needs verification", refused: "refused (safety filter)", proxy: "proxy not reachable", slow: "slow to start", suspended: "suspended by the vendor", restricted: "restricted by the vendor", overloaded: "servers overloaded" };
+// Rest.Rate: the vendor called it a rate limit; Rest.By "overloaded":
+// the vendor's servers were too busy, not the account (DongMou85990 on X)
+const keyFail = (r) => r.why === "quota" && r.rate ? KEY_FAIL.rate : r.why === "other" && r.by === "overloaded" ? KEY_FAIL.overloaded : KEY_FAIL[r.why] || "failed";

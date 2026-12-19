@@ -132,7 +132,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie visible [<agent> <family|provider|group>,… | all | --only-picked | --show-new | --provider-picks]
                                   which models an agent is shown: families (magpie provider/group set <id> family=…),
                                   or only the models ticked for it, a new one off until it is ticked
-  magpie search [add <api> <key>|rm <api>]   Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Ollama, Doubao Search (Volcengine), Yuanbao Search (Tencent Cloud), TinyFish, Jina, Context.dev or SearXNG for web search when no provider can search
+  magpie search [add <api> <key>|rm <api>]   Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Ollama, Doubao Search (Volcengine), Yuanbao Search (Tencent Cloud), TinyFish, Jina, Context.dev, Keenable or SearXNG for web search when no provider can search
   magpie groups                   routing groups: several models agents pick as one, group/<id>
   magpie group add <name> models=<m1>,<m2> [routing=smart|order|rotate|usage|pace|weight|free|fast|cheap|drain|pace-drain|expiring|free-cheap|fit] [stays=auto|session|turn|off]
   magpie group <id> | set <id> k=v… | rm <id>   show, change or remove one (magpie group help for more)
@@ -361,6 +361,9 @@ func Main(v string) {
 // (#7146).
 func exit(code int) {
 	plugin.EndHosts()
+	provider.FlushQuotaHistory()                    // readings a command noted, not yet written
+	provider.FlushServed()                          // and the answers a gateway it ran noted
+	provider.FlushClientShapes()                    // and the headers its agents' requests went with
 	applog.Ended(fmt.Sprintf("exit code %d", code)) // the app's run, when this is one
 	endProcess(code)
 }
@@ -709,7 +712,7 @@ func run(args []string) error {
 	// ran Desktop from the user's Claude.app, which then wouldn't open
 	// beside it (baranwang on X)
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeMagpieCurrent)
-	// and every agent's own telemetry off while Settings › Privacy says so,
+	// and every agent's own telemetry off while Settings › Privacy & Security says so,
 	// an agent found since too
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepTelemetryAllOff)
 	// and the Claude Code magpie downloaded for a machine with none (a

@@ -387,7 +387,9 @@ function noteLink(text, url) {
 // confirmUpdate shows what changed before an update downloaded is put in
 // (Hu9956, #844: every update came unseen, its notes three clicks away in
 // Settings › About): every release's notes after this one up to it, newest
-// first, with Restart to update and Later. go restarts. The tray's panel,
+// first, with Restart to update and Later. go restarts; for one only
+// found, it downloads it and then restarts, so nothing is downloaded
+// before the ask (噜噜噜~ on Discord). The tray's panel,
 // with no room for a dialog, restarts as before.
 // The sheet opens once, with the whole list. It used to open on the
 // update's own notes and swap in the releases between seconds later, which
@@ -426,6 +428,12 @@ async function confirmUpdate(u, go, b) {
     return go();
   }
   if (wnAsking) return b?.classList.remove("busy");
+  // the panel has no room for it: the window comes up and asks
+  // (updateask.go); a page with no window restarts
+  if (mode === "panel") {
+    b?.classList.remove("busy");
+    return api("window/askupdate", {}).then((a) => a?.asked || go(), go);
+  }
   wnAsking = true;
   // the notes' answer asks the feed again first, and names a release out
   // since the one downloaded (#910), which the restart then waits for
@@ -477,5 +485,20 @@ async function confirmUpdate(u, go, b) {
   ok.focus(NO_SCROLL);
 }
 
+// wnOpen: Settings' way back to the notes, up to the waiting update;
+// last: the range picked (wnRange); a failed ask keeps the last shown
+let wnKept = null;
+async function wnOpen(b, last = "") {
+  if (b) { b.disabled = true; b.classList.add("busy"); }
+  const w = await api(updatePath("whatsnew?all=1" + (last && "&last=" + last))).catch(() => null);
+  if (b) { b.disabled = false; b.classList.remove("busy"); }
+  let list = w?.releases || [], failed = !w || !!w.error;
+  if (!failed) wnKept = list;
+  else if (!list.length && wnKept) list = wnKept;
+  if (!list.length && !w?.current) return status(t("Couldn't load the release notes"), "err");
+  showWhatsNew(list, false, { failed, current: w?.current, url: w?.url, last, retry: () => wnOpen(null, last) });
+}
+
 window.wnShow = showWhatsNew;
+window.wnOpen = wnOpen;
 window.wnConfirm = confirmUpdate;

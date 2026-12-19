@@ -3,12 +3,14 @@ package gateway
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -1190,7 +1192,8 @@ func withoutSearchCalls(body []byte) []byte {
 // message Codex sends next after a turn that ended on its tool results —
 // interrupted, or failed with no answer — is the user's next turn, as a
 // message after a Chat tool message or an Anthropic tool_result message
-// is, and turnIn tells it so.
+// is, and turnIn tells it so. Each user message joined onto the one
+// before it is marked where it begins (starts), for buildChat.
 //
 // Each run of messages it joins gets one slice of its parts' sum, and out
 // is made for the runs: grown an append at a time they were copied again
@@ -1236,8 +1239,11 @@ func mergeTurns(msgs []Message) []Message {
 		for k, m := range msgs[i:j] {
 			at := len(parts)
 			parts = append(parts, m.Parts...)
-			if k > 0 && m.Role == "user" && len(m.Parts) > 0 && !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(parts[:at], isResult) {
-				parts[at].opens = true
+			if k > 0 && m.Role == "user" && len(m.Parts) > 0 {
+				parts[at].starts = true
+				if !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(parts[:at], isResult) {
+					parts[at].opens = true
+				}
 			}
 		}
 		out = append(out, Message{Role: msgs[i].Role, Parts: parts})
@@ -1506,19 +1512,22 @@ func replaysReasoning(model, host string) bool {
 // all. DeepSeek refuses the whole request over any of them, and over an
 // empty reasoning_text, with "The `reasoning_text` in the thinking mode must
 // be passed back to the API" (#1104, #1592, #1822). A body with nothing to
-// give comes back byte for byte.
-func withReasoningText(body []byte) []byte {
+// give comes back byte for byte. placed says a step was given
+// noReasoningItem, which neither the client nor the upstream wrote: a turn
+// that carries on from the last is matched against that reply without
+// them (placedNoReasoning, #10684).
+func withReasoningText(body []byte) (_ []byte, placed bool) {
 	if !bodyHas(body, `"reasoning"`) && !bodyHas(body, `_call"`) &&
 		!bodyHas(body, `_output"`) {
-		return body
+		return body, false
 	}
 	var q map[string]json.RawMessage
 	if decodeJSONView(body, &q) != nil {
-		return body
+		return body, false
 	}
 	items, isList := inputList(q["input"])
 	if !isList {
-		return body
+		return body, false
 	}
 	changed := false
 	kinds := make([]stepKind, len(items))
@@ -1555,17 +1564,18 @@ func withReasoningText(body []byte) []byte {
 	}
 	none, _ := json.Marshal(noReasoningItem())
 	if led, ok := reasonFirst(items, kinds, json.RawMessage(none)); ok {
+		placed = len(led) > len(items)
 		items, changed = led, true
 	}
 	if !changed {
-		return body
+		return body, false
 	}
 	q["input"], _ = marshalJSON(items)
 	nb, err := marshalJSON(q)
 	if err != nil {
-		return body
+		return body, false
 	}
-	return nb
+	return nb, placed
 }
 
 // stepKind is what a Responses input item is to a step of the model's: its
@@ -1603,6 +1613,43 @@ func stepKindOf(typ, role string) stepKind {
 func noReasoningItem() map[string]any {
 	return map[string]any{"type": "reasoning", "summary": []any{},
 		"content": []map[string]any{{"type": "reasoning_text", "text": noReasoning}}}
+}
+
+// placedReasoningKey marks a Responses turn whose input withReasoningText
+// gave a step noReasoningItem to lead with. A turn magpie built itself
+// (rebuiltSocketInputKey) may hold them too, from buildResponses'
+// reasonFirst.
+type placedReasoningKey struct{}
+
+func withPlacedReasoning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, placedReasoningKey{}, true)
+}
+
+func placedReasoning(ctx context.Context) bool {
+	placed, _ := ctx.Value(placedReasoningKey{}).(bool)
+	return placed
+}
+
+// noReasoningSum is noReasoningItem's digest as codexSocketItem has it.
+var noReasoningSum = sync.OnceValue(func() itemSum {
+	b, _ := json.Marshal(noReasoningItem())
+	sum, _ := codexSocketItem(b)
+	return sum
+})
+
+// placedNoReasoning says raw is noReasoningItem as magpie puts it ahead of
+// a step that has no reasoning of its own: no id, no seal, no summary, its
+// one text noReasoning. Neither the client nor the upstream wrote it, so a
+// turn that carries on from a reply of a call alone is matched against
+// that reply without it (#10684, ati121: an opencode-go reply of one
+// function_call, replayed as it came, sent 350 KB whole because "reasoning
+// is" next in the input where the reply had the call).
+func placedNoReasoning(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`"reasoning"`)) || topGet(raw, "id").Exists() {
+		return false
+	}
+	sum, ok := codexSocketItem(raw)
+	return ok && sum == noReasoningSum()
 }
 
 // reasonFirst has each step of the model's (a run of its reasoning, what it
@@ -2357,9 +2404,10 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			d.thought = false
 			emit(Event{Kind: KThink, Text: "\n\n"})
 		}
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.reasoning.delta", "response.reasoning_summary.delta":
 		d.endCall(emit)
-		if ev.Delta != "" && ev.Type == "response.reasoning_summary_text.delta" {
+		if ev.Delta != "" && (ev.Type == "response.reasoning_summary_text.delta" || ev.Type == "response.reasoning_summary.delta") {
 			d.thought = true
 		}
 		emit(Event{Kind: KThink, Text: ev.Delta})
@@ -2554,6 +2602,14 @@ func saidError(failed map[string]any, said json.RawMessage) {
 	e := topGet(said, "error")
 	for _, k := range []string{"type", "code", "param"} {
 		if v := e.Get(k); v.Type == gjson.String && v.String() != "" {
+			// filterRefused maps invalid_prompt to content_filter when called
+			// without the message; keep invalid_prompt when the streamed message
+			// already carries the flagged-policy wording (#10412).
+			if k == "code" && v.String() == "content_filter" && failed[k] == "invalid_prompt" {
+				if msg, _ := failed["message"].(string); flaggedWords.MatchString(msg) {
+					continue
+				}
+			}
 			failed[k] = v.String()
 		}
 	}
@@ -2986,6 +3042,7 @@ func (e *responsesEncoder) event(ev Event) {
 			}
 		}
 	case KError:
+		e.dropIncompleteCustom()
 		e.closeItem()
 		e.release("")
 		failed := map[string]any{"code": cmp.Or(ev.Code, ev.VendorCode, responsesCodeFor(ev.Status, ev.Text)), "message": ev.Text}
@@ -2994,6 +3051,22 @@ func (e *responsesEncoder) event(ev Event) {
 		e.send("response.failed", map[string]any{"response": e.response("failed", map[string]any{"error": failed})})
 	}
 	e.col.add(ev)
+}
+
+// dropIncompleteCustom discards an open translated custom tool call whose
+// JSON argument wrapper is empty or incomplete, so a failed or truncated
+// stream emits response.failed / response.incomplete without marking a
+// broken wrapper as a completed custom tool call (#10476).
+func (e *responsesEncoder) dropIncompleteCustom() {
+	if e.open != ToolCall || !e.named[e.call.Name].Custom {
+		return
+	}
+	if args := strings.TrimSpace(e.text.String()); args != "" && json.Valid([]byte(args)) {
+		return
+	}
+	e.open, e.text, e.thinkUp = "", strings.Builder{}, ""
+	e.sig, e.bare = strings.Builder{}, false
+	e.input = customStream{}
 }
 
 // keepalive is response.in_progress again: Codex's idle timeout counts
@@ -3011,8 +3084,11 @@ func (e *responsesEncoder) finish() {
 	if !e.started {
 		e.start(Event{})
 	}
-	e.closeItem()
 	res := e.col.finish()
+	if res.Stop == "length" || res.Stop == "filter" {
+		e.dropIncompleteCustom()
+	}
+	e.closeItem()
 	status, typ := "completed", "response.completed"
 	extra := map[string]any{"usage": res.Usage.responses(), "incomplete_details": nil}
 	if res.Stop == "length" || res.Stop == "filter" {

@@ -287,6 +287,7 @@ var notYet = map[string]string{
 	"GET /api/agents-off":                        A,  // agents_off.go
 	"POST /api/agents-off":                       A,  // agents_off.go
 	"GET /api/agents/cli":                        A,  // api.go
+	"GET /api/agents/cli/running":                W,  // api.go: what an update the window started prints, asked while it runs
 	"GET /api/agents/install":                    A,  // api.go
 	"GET /api/agents/preview/{id}":               A,  // api.go
 	"GET /api/agents/remote":                     U,  // remote_agents.go: other computers' callers, read from the usage log `magpie usage` lists
@@ -369,6 +370,10 @@ var notYet = map[string]string{
 	"POST /api/settings/full-context":            S2, // api.go
 	"POST /api/settings/github-token":            S2, // api.go
 	"POST /api/settings/guide":                   W,  // api.go
+	"POST /api/settings/gateway-key-usage":       W,  // caller_keys.go: the Gateway page's keys' usage lines hidden or shown
+	"POST /api/usefor":                           W,  // usefor.go: the sidebar's pages, by what the user does with magpie
+	"POST /api/usefor/hint":                      W,  // usefor.go: the Agents page's offer put away
+	"POST /api/usefor/show":                      W,  // usefor.go: a page brought back to the sidebar
 	"POST /api/settings/join":                    S2, // join.go: the join password, set or turned off
 	"POST /api/settings/log/reveal":              W,  // api.go
 	"POST /api/settings/login":                   S2, // api.go
@@ -394,7 +399,6 @@ var notYet = map[string]string{
 	"POST /api/settings/reveal":                  W,  // api.go
 	"POST /api/settings/open-window":             S2, // api.go: whether a plain open of magpie shows its window, General's Advanced
 	"POST /api/settings/group-tokens":            S2, // api.go: every routing group's Tokens row, hidden by its right-click Hide this line
-	"POST /api/settings/providers-foot-add":      S2, // api.go: General's Advanced Add button under the provider list
 	"POST /api/settings/name-links":              S2, // api.go: whether Routing's names open their settings, General's Advanced
 	"POST /api/settings/savings":                 S2, // api.go: what the routing groups saved, its small cards alone, turned off by their ×, and the Routing groups page's panel alone, by its Hide
 	"POST /api/settings/search-all":              S2, // api.go
@@ -500,6 +504,9 @@ var notYet = map[string]string{
 	"POST /api/library/market/about":             L,  // library.go
 	"POST /api/library/check/market":             L,  // library.go: a market skill's check before it is added
 	"GET /api/library/check/servers":             L,  // library.go: the MCP server check's findings; no command yet
+	"GET /api/library/check/plugins":             L,  // library.go: the plugin check's findings (gandli on X); no command yet
+	"GET /api/library/check/subagents":           L,  // library.go: the prompt check's findings (gandli on X); no command yet
+	"GET /api/library/check/commands":            L,  // library.go: the prompt check's findings (gandli on X); no command yet
 	"POST /api/library/check/market-server":      L,  // library.go: a market MCP server's check before it is added
 	"POST /api/library/market/translate":         L,  // library.go: Discover's descriptions in the GUI's language
 	"POST /api/library/mcp-account":              L,  // library.go
@@ -574,6 +581,7 @@ var notYet = map[string]string{
 	"GET /api/plugins/market":                    P,  // plugins.go
 	"GET /api/plugins/npm":                       P,  // plugins.go
 	"GET /api/plugins/page":                      P,  // plugins.go
+	"GET /api/plugins/scan":                      P,  // plugins.go: the plugin check's findings (gandli on X); no command yet
 	"GET /api/plugins/progress":                  W,  // plugins.go: how far the page's Update all has gone
 	"GET /api/plugins/search":                    P,  // plugins.go
 	"GET /api/plugins/updates":                   P,  // plugins.go
@@ -666,8 +674,10 @@ var notYet = map[string]string{
 	"GET /api/usage/heatmap":                     U,  // usage.go
 	"GET /api/usage/mcp":                         U,  // usage.go: the Library MCP page's calls by server
 	"GET /api/usage/quotas/history/holds":        U,  // usage.go
+	"GET /api/usage/recap":                       U,  // usage.go: the Overview's year in review
 	"GET /api/usage/requests":                    U,  // usage.go
 	"GET /api/usage/requests/content":            U,  // usage.go
+	"GET /api/usage/spendcaps":                   U,  // usage.go: the tray panel's spend caps and budgets in one list; `magpie provider budget <id>` and `magpie provider spend-cap <id>` say each provider's
 	"GET /api/usage/traffic":                     U,  // usage.go: the live rate
 	"POST /api/usage/checkin-account":            U,  // usage.go: one account now; `magpie accounts checkin` does every account
 	"POST /api/usage/clear":                      U,  // usage.go

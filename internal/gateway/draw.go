@@ -761,6 +761,12 @@ func drawnUse(d drawing, out drawn) catalog.MediaUse {
 }
 
 func (s *Server) images(edit bool) http.HandlerFunc {
+	return s.imagesWithDefaultFormat(edit, "")
+}
+
+// Codex decodes b64_json even when it omits response_format. Apply its
+// default after parsing so large edits need no extra copy of the body.
+func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		inputBody, admitted := s.requestBody(w, r, provider.Chat)
 		if !admitted {
@@ -777,6 +783,9 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		if err != nil {
 			writeError(w, provider.Chat, 400, err.Error())
 			return
+		}
+		if d.Want == "" {
+			d.Want = format
 		}
 		if edit && len(d.Images) == 0 {
 			writeError(w, provider.Chat, 400, "an edit needs the image to edit")
@@ -907,7 +916,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			// a group's next member is asked as a chat's would be: while
 			// this one's vendor fails, is out of quota or doesn't serve the
 			// model; a refusal of the request itself is the request's
-			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryable(code, []byte(err.Error())) {
+			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryableOn(drew, code, []byte(err.Error())) {
 				break
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
@@ -1404,7 +1413,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		if err != nil && ctx.Err() == nil {
 			restDrawer(c, code, err.Error())
 		}
-		if err == nil || ctx.Err() != nil || i+1 == len(cs) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) {
+		if err == nil || ctx.Err() != nil || i+1 == len(cs) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
 			break
 		}
 	}

@@ -78,18 +78,22 @@ type Cost struct {
 
 // Model is a model a plugin's provider serves, as OpenCode lists it.
 type Model struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	NPM       string   `json:"npm"` // the AI SDK package it is spoken to with
-	URL       string   `json:"url"`
-	APIID     string   `json:"apiId"`
-	Context   int      `json:"context"`
-	Input     int      `json:"input"`
-	Output    int      `json:"output"`
-	Reasoning bool     `json:"reasoning"`
-	Image     bool     `json:"image"`
-	Released  string   `json:"released"`
-	Variants  []string `json:"variants"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	NPM     string `json:"npm"` // the AI SDK package it is spoken to with
+	URL     string `json:"url"`
+	APIID   string `json:"apiId"`
+	Context int    `json:"context"`
+	// MaxContext is the longest window the vendor offers above Context when
+	// asked for, as the plugin gives it (m.maxContext; MiniMax Code's
+	// DeepSeek-Flash is 400K by default and offers 1M at higher usage).
+	MaxContext int      `json:"maxContext,omitempty"`
+	Input      int      `json:"input"`
+	Output     int      `json:"output"`
+	Reasoning  bool     `json:"reasoning"`
+	Image      bool     `json:"image"`
+	Released   string   `json:"released"`
+	Variants   []string `json:"variants"`
 	// Free is set by the plugin on a model the plan serves at no cost to
 	// its allowance (WorkBuddy's "credits": "x0.00")
 	Free bool `json:"free"`
@@ -172,12 +176,18 @@ type Model struct {
 
 // Provider is a provider a plugin signs in to.
 type Provider struct {
-	ID      string   `json:"id"`   // OpenCode's: google, github-copilot
-	Spec    string   `json:"spec"` // the plugin
-	Name    string   `json:"name"`
-	NPM     string   `json:"npm"`
-	API     string   `json:"api"`
-	Website string   `json:"website,omitempty"`
+	ID      string `json:"id"`   // OpenCode's: google, github-copilot
+	Spec    string `json:"spec"` // the plugin
+	Name    string `json:"name"`
+	NPM     string `json:"npm"`
+	API     string `json:"api"`
+	Website string `json:"website,omitempty"`
+	// KeysURL is the page where the provider's API keys are made, as the
+	// plugin names it (the auth hook's keysUrl, else its config's): an
+	// http(s) URL with a host and no user name or password, as the host
+	// checked it (keysUrlOf). The GUI opens it only after the user has
+	// seen its host, never on the plugin's word for whose page it is.
+	KeysURL string   `json:"keysUrl,omitempty"`
 	Methods []Method `json:"methods"`
 	// Icon is the picture the plugin gives the provider, as it said it:
 	// an https URL or a data:image URI (internal/provider keeps it)
@@ -415,6 +425,9 @@ type Account struct {
 	Key       string `json:"key"`
 	Type      string `json:"type"`
 	AccountID string `json:"accountId"`
+	// Plan is the subscription plan kept in plugin-auth.json (metadata.plan
+	// or plan), when the plugin records one.
+	Plan string `json:"plan,omitempty"`
 	// Hint tells an account with no id from another: the end of its key.
 	Hint string `json:"hint,omitempty"`
 	// Models are the ids of the provider's models this account has, when
@@ -950,31 +963,39 @@ var ListingOff func() []string
 // only been added in magpie (🙌DPRK🙌 on Discord), and a listing asks
 // each account's models of the vendor, renewing its sign-in first. They
 // are listed on a sign-in to them (the host's auth event) and when the
-// user fetches their models (ProvidersAsking), never in a listing magpie
-// begins itself: at start, every hour, after a plugin's update.
+// user fetches their models (ProvidersAsking). A listing magpie begins
+// itself (at start, every hour, after a plugin's update) asks one only
+// for the list its plugin makes of what it keeps on this computer, when
+// the plugin says it makes one (provider.localModels): no renewal, no
+// fetch, and none at all of a plugin that doesn't say so. A plugin's
+// update brought new capabilities (agy-tui's PDF input) to none of them
+// until the user fetched the list (#10574).
 var ListingAskedOnly func() []string
 
 // listingArgs is what a providers call is given: the proxies each list is
-// asked through, and the providers not to ask, which keep the list they
-// told last (keepListed): those switched off (ListingOff), those that act
-// only when asked unless scope asks them, and with scope.some those of
-// the plugins it doesn't name (only) but for the providers it does
-// (with, ask).
+// asked through; the providers not to ask, which keep the list they told
+// last (keepListed): those switched off (ListingOff), and with scope.some
+// those of the plugins it doesn't name (only) but for the providers it
+// does (with, ask); and those that act only when asked, unless scope asks
+// them, to be asked only what their plugin keeps (local).
 func listingArgs(scope listScope) map[string]any {
 	args := map[string]any{"proxies": listingProxies()}
-	var off []string
+	var off, local []string
 	if ListingOff != nil {
 		off = ListingOff()
 	}
 	if ListingAskedOnly != nil {
 		for _, id := range ListingAskedOnly() {
 			if !scope.ask[id] && !slices.Contains(off, id) {
-				off = append(off, id)
+				local = append(local, id)
 			}
 		}
 	}
 	if len(off) > 0 {
 		args["off"] = off
+	}
+	if len(local) > 0 {
+		args["local"] = local
 	}
 	if scope.some {
 		only := slices.Sorted(maps.Keys(scope.specs))
@@ -1424,9 +1445,11 @@ type storedAuth struct {
 	Expires   json.RawMessage `json:"expires"`
 	AccountID string          `json:"accountId"`
 	Email     string          `json:"email"`
+	Plan      string          `json:"plan"`
 	Key       string          `json:"key"`
 	Metadata  struct {
 		Email string `json:"email"`
+		Plan  string `json:"plan"`
 	} `json:"metadata"`
 }
 
@@ -1500,7 +1523,8 @@ func accountsOf(auth map[string]storedAuth, provider string) []Account {
 			continue
 		}
 		who := firstNonEmpty(a.AccountID, a.Metadata.Email, a.Email)
-		acct := Account{Key: k, Type: a.Type, AccountID: who}
+		plan := strings.TrimSpace(firstNonEmpty(a.Metadata.Plan, a.Plan))
+		acct := Account{Key: k, Type: a.Type, AccountID: who, Plan: plan}
 		if a.Type == "api" && len(a.Key) >= 12 {
 			acct.Hint = a.Key[len(a.Key)-4:]
 		}

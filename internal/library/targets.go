@@ -700,8 +700,12 @@ func targetOf(a *agent.Agent) *Target {
 		// CLAUDE.md and CLAUDE.MD in its agent folder
 		// ($PRIME_AGENT_CODING_AGENT_DIR, else ~/.prime/agent)
 		// (CONTEXT_FILE_CANDIDATES in crates/pa-core/src/resources/mod.rs,
-		// prime-agent d592d5e7)
+		// prime-agent d592d5e7). Its skills are in skills/ there and in
+		// ~/.agents/skills, a link to a skill's folder followed
+		// (auto.rs in crates/pa-core/src/packages/resolve, skills/loader.rs,
+		// PrimeIntellect-ai/prime-agent a601aa6a)
 		t.Instructions = firstThere(a.Dir, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "stepcode":
 		// StepCode reads AGENTS.override.md in its agent folder
 		// ($STEP_CODING_AGENT_DIR, else agent/ in its config folder) when
@@ -715,6 +719,11 @@ func targetOf(a *agent.Agent) *Target {
 		}
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
+		// its skills are in skills/ there, ~/.stepcode/skills,
+		// ~/.agents/skills and ~/.claude/skills, a linked folder followed
+		// and one reached twice loaded once (docs/skills.md "Locations",
+		// stepfun-ai/Step-Code e1f1f19b)
+		t.Skills = filepath.Join(d, "skills")
 	case "jcode":
 		// jcode's own user-wide file is prompt-overlay.md in its folder
 		// ($JCODE_HOME, else ~/.jcode), added to every conversation's
@@ -723,6 +732,18 @@ func targetOf(a *agent.Agent) *Target {
 		// crates/jcode-base/src/prompt.rs, jcode_dir in crates/jcode-storage,
 		// 1jehuang/jcode 0d240f1d)
 		t.Instructions = filepath.Join(a.Dir, "prompt-overlay.md")
+		// its own skills are in skills/ there, a link to a skill's folder
+		// followed; it reads ~/.agents/skills too, but $JCODE_HOME/external's
+		// in its place once JCODE_HOME is set, so it isn't one of
+		// readsShared (load_global and load_from_dir in
+		// crates/jcode-base/src/skill.rs, 1jehuang/jcode df6a9ae9)
+		t.Skills = filepath.Join(a.Dir, "skills")
+		// its own skills are in skills/ there, a link to a skill's folder
+		// followed; it reads ~/.agents/skills too, but $JCODE_HOME/external's
+		// in its place once JCODE_HOME is set, so it isn't one of
+		// readsShared (load_global and load_from_dir in
+		// crates/jcode-base/src/skill.rs, 1jehuang/jcode df6a9ae9)
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "vibe":
 		// Mistral Vibe reads $VIBE_HOME/AGENTS.md (else ~/.vibe/AGENTS.md)
 		// into its system prompt as the user-level instructions, and loads
@@ -778,14 +799,39 @@ func targetOf(a *agent.Agent) *Target {
 		// MemoryUserDir in internal/contract/config/paths.go, esengine/
 		// DeepSeek-Reasonix d460758e)
 		t.Instructions = filepath.Join(reasonixState(a), "REASONIX.md")
+		// its skills are in skills/ in its home folder (a.Dir: REASONIX_HOME,
+		// else %APPDATA%\reasonix on Windows, ~/.reasonix elsewhere), not
+		// the state folder, a link followed; ~/.agents/skills only while
+		// REASONIX_HOME isn't set, so it isn't one of readsShared
+		// (internal/ext/skill/skill.go, esengine/DeepSeek-Reasonix cd20bb50)
+		t.Skills = filepath.Join(a.Dir, "skills")
+	case "paimon":
+		// Paimon reads skills from ~/.agents/skills and skills/ in its config
+		// folder (a.Dir: $PAIMON_CONFIG_HOME, else ~/.config/paimon), a
+		// linked folder followed (default_skill_dirs in paimon/skills.py,
+		// aisk/paimon 79f708f3)
+		t.Skills = filepath.Join(a.Dir, "skills")
+	case "astrbot":
+		// AstrBot's skills are in skills/ in its data folder (a.Dir:
+		// <root>/data), each one there switched on unless turned off, a
+		// linked folder followed (astrbot/core/skills/skill_manager.py,
+		// astrbot_path.py, AstrBotDevs/AstrBot 4.30.5)
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "zed":
 		// Zed reads its MCP servers from context_servers in the settings.json
 		// magpie sets its model in (~/.config/zed, $XDG_CONFIG_HOME/zed,
 		// %APPDATA%\Zed or $MAGPIE_ZED_CONFIG_DIR: agent.zed), and reloads
 		// the file as it changes (crates/settings_content/src/project.rs
 		// ProjectSettingsContent.context_servers, zed-industries/zed
-		// 2c99f547; lc on Discord)
+		// 2c99f547; lc on Discord). Its agent reads skills from
+		// ~/.agents/skills alone, the home folder's on every system
+		// (%USERPROFILE% on Windows), never one in its own folder, and
+		// follows a link to a skill's folder (global_skills_dir in
+		// crates/agent_skills/agent_skills.rs, docs/src/ai/skills.md
+		// "Where Skills Live", zed-industries/zed v1.33.0; xvusrmqj on X:
+		// Zed was in no skill's picker)
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtZed}
+		t.Skills = sharedSkillsDir()
 	case "oi":
 		// oi reads AGENTS.md in its config folder ($XDG_CONFIG_HOME/oi,
 		// else ~/.config/oi: agent.oi's Dir) before the workspace's
@@ -811,6 +857,28 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "steering", "AGENTS.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "settings", "mcp.json"), Format: fmtKiro}
 		t.Skills = filepath.Join(d, "skills")
+	case "ante":
+		// Ante reads the servers in mcp.json in its folder (a.Dir: ANTE_HOME,
+		// else ~/.ante) under mcpServers, shared by every profile, and never
+		// writes that file: ante mcp add writes settings.json, whose
+		// mcp_servers and a project's .mcp.json replace a server of the same
+		// name (docs.antigma.ai, extend/mcp). Its skills and AGENTS.md are
+		// left alone: it loads ~/.claude/skills and ~/.agents/skills, and an
+		// ~/.ante/AGENTS.md, even an empty one, would stop it falling back
+		// to ~/.claude/CLAUDE.md
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtAnte}
+	case "deeptutor":
+		// Open DeepTutor reads the deployment's MCP servers from
+		// data/user/settings/mcp.json in its runtime home (a.Dir), beside
+		// the model catalog magpie wires, and gives every one to the
+		// desktop's own account. It reads the file at the first turn after
+		// it starts and again only when its own settings page saves it,
+		// which writes the whole file through a temporary one renamed over
+		// it and keeps no lock (DeepTutor v1.7.7 services/mcp/config.py
+		// save_mcp_config, manager.py ensure_started): magpie writes
+		// through a temporary file too, and an open DeepTutor picks the
+		// servers up when it starts again. Its skills are left alone
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "data", "user", "settings", "mcp.json"), Format: fmtDeepTutor}
 	case "juggler":
 		// Juggler reads its MCP servers from mcp.json in its config folder
 		// (agent.jugglerDir: JUGGLER_CONFIG_DIR, else ~/.juggler on macOS
@@ -1227,6 +1295,7 @@ var ownFolder = map[string]bool{
 	"hermes": true, "omp": true, "opencode": true, "mimocode": true, "droid": true,
 	"grok": true, "kigi": true, "commandcode": true, "atomcode": true, "qoder": true, "qoder-cn": true,
 	"minimax-code": true, "fx": true, "dsh": true, "qwen": true, "openclaw": true,
+	"ante": true,
 }
 
 // wslOwnFolder is the target of a, an agent in a running WSL distro that
@@ -1636,8 +1705,9 @@ func takesCopies(id string) bool { return id == "trae-cn" || id == "juggler" }
 // 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18), Feynman's bundled
 // Pi 1.7.0 too (core/package-manager.js). oi reads it
 // before its own folder, a skill there by a name in both giving way
-// (src/skills.zig, egoist/oi 83bb6e91).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi"}
+// (src/skills.zig, egoist/oi 83bb6e91). Prime Agent, StepCode and Paimon
+// read it beside their own (see targetOf).
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi", "prime-agent", "stepcode", "paimon"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library

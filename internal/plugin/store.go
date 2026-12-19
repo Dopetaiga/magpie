@@ -83,6 +83,74 @@ type List struct {
 	// party's package never takes one from a community plugin (auths in
 	// host.js).
 	Prefer map[string]string `json:"prefer,omitempty"`
+	// Left is what the plugins the user removed had of theirs, set aside
+	// by package (Remove) and put back when that package is installed
+	// again (add), so a plugin removed by mistake costs nothing (chen on
+	// Discord). The leftKeep removed last are kept.
+	Left []Left `json:"left,omitempty"`
+}
+
+// Left is a removed plugin's entry, as the user had it: its options (a
+// page's own among them), on or off, its automatic updates, the provider
+// ids picked for it (Prefer) and its place in the list, which is the
+// sidebar's order of the plugins' pages before any drag. Package is its
+// PackageName, as providers.json's pluginLeft keeps its picks.
+type Left struct {
+	Package    string         `json:"package"`
+	Options    map[string]any `json:"options,omitempty"`
+	Off        bool           `json:"off,omitempty"`
+	AutoUpdate string         `json:"autoUpdate,omitempty"`
+	Prefer     []string       `json:"prefer,omitempty"`
+	At         int            `json:"at"`
+}
+
+// leftKeep is how many removed plugins' entries are kept: each holds a
+// plugin's options, up to MaxOptions.
+const leftKeep = 20
+
+// setLeft sets aside e, at i in l.Plugins, as Left: one set aside before
+// for its package gives way to it.
+func setLeft(l *List, e Entry, i int) {
+	key := PackageName(e.Spec)
+	var ids []string
+	for id, s := range l.Prefer {
+		if s == e.Spec {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	l.Left = slices.DeleteFunc(l.Left, func(x Left) bool { return x.Package == key })
+	l.Left = append(l.Left, Left{Package: key, Options: cloneMap(e.Options), Off: e.Off, AutoUpdate: e.AutoUpdate, Prefer: ids, At: i})
+	if n := len(l.Left) - leftKeep; n > 0 {
+		l.Left = slices.Delete(l.Left, 0, n)
+	}
+}
+
+// takeLeft puts back what was set aside of the package pkg into e, a new
+// entry of spec, and gives the place it had in l.Plugins (len, the end,
+// for none). A provider id picked for another plugin since stays that
+// plugin's. The record is used up: what the user sets after is theirs.
+func takeLeft(l *List, e *Entry, spec, pkg string) int {
+	j := slices.IndexFunc(l.Left, func(x Left) bool { return x.Package == pkg })
+	if j < 0 {
+		return len(l.Plugins)
+	}
+	x := l.Left[j]
+	l.Left = slices.Delete(l.Left, j, j+1)
+	if len(l.Left) == 0 {
+		l.Left = nil
+	}
+	e.Options, e.Off, e.AutoUpdate = x.Options, x.Off, x.AutoUpdate
+	for _, id := range x.Prefer {
+		if _, taken := l.Prefer[id]; taken {
+			continue
+		}
+		if l.Prefer == nil {
+			l.Prefer = map[string]string{}
+		}
+		l.Prefer[id] = spec
+	}
+	return min(max(x.At, 0), len(l.Plugins))
 }
 
 var listMu sync.Mutex
@@ -282,8 +350,79 @@ func LoadNow() (List, error) {
 	return cloneList(l), nil
 }
 
+// LoadChecked is LoadNow for a safety decision that must not mistake a
+// list it couldn't fully decode for no plugins: a JSON value of the wrong
+// type is ErrListUnreadable rather than an empty or partial list.
+func LoadChecked() (List, error) {
+	path := listPath()
+	if runtime.GOOS == "windows" {
+		listIOMu.RLock()
+	}
+	b, err := readListFile(path, lastgood.JSON)
+	if runtime.GOOS == "windows" {
+		listIOMu.RUnlock()
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return List{}, nil
+	}
+	if err != nil {
+		return List{}, fmt.Errorf("%w (%w); nothing on it was changed", ErrListUnreadable, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil || fields == nil {
+		return List{}, fmt.Errorf("%w (the list isn't a JSON object); nothing on it was changed", ErrListUnreadable)
+	}
+	rawPlugins, ok := fields["plugins"]
+	if !ok {
+		return List{}, fmt.Errorf("%w (it has no plugins field); nothing on it was changed", ErrListUnreadable)
+	}
+	trimmed := bytes.TrimSpace(rawPlugins)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return List{}, fmt.Errorf("%w (its plugins field isn't a list); nothing on it was changed", ErrListUnreadable)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return List{}, fmt.Errorf("%w (its plugins field isn't a list); nothing on it was changed", ErrListUnreadable)
+	}
+	for i, rawEntry := range entries {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
+			return List{}, fmt.Errorf("%w (plugin entry %d isn't an object); nothing on it was changed", ErrListUnreadable, i)
+		}
+		rawSpec, ok := entry["spec"]
+		var spec string
+		if !ok || json.Unmarshal(rawSpec, &spec) != nil || strings.TrimSpace(spec) == "" {
+			return List{}, fmt.Errorf("%w (plugin entry %d has no valid spec); nothing on it was changed", ErrListUnreadable, i)
+		}
+		if rawOff, ok := entry["off"]; ok && bytes.Equal(bytes.TrimSpace(rawOff), []byte("null")) {
+			return List{}, fmt.Errorf("%w (plugin entry %d has no valid off value); nothing on it was changed", ErrListUnreadable, i)
+		}
+	}
+	var l List
+	if err := json.Unmarshal(b, &l); err != nil {
+		return List{}, fmt.Errorf("%w (%w); nothing on it was changed", ErrListUnreadable, err)
+	}
+	leaveUsersOut(&l)
+	return cloneList(l), nil
+}
+
 func cloneList(l List) List {
-	return List{Plugins: clonePlugins(l.Plugins), Config: cloneMap(l.Config), Prefer: maps.Clone(l.Prefer)}
+	return List{Plugins: clonePlugins(l.Plugins), Config: cloneMap(l.Config), Prefer: maps.Clone(l.Prefer), Left: cloneLeft(l.Left)}
+}
+
+// cloneLeft copies the entries set aside, their options and picks with
+// them.
+func cloneLeft(ls []Left) []Left {
+	if ls == nil {
+		return nil
+	}
+	out := make([]Left, len(ls))
+	for i, x := range ls {
+		out[i] = x
+		out[i].Options = cloneMap(x.Options)
+		out[i].Prefer = slices.Clone(x.Prefer)
+	}
+	return out
 }
 
 // clonePlugins copies the entries, their options with them.
@@ -349,6 +488,9 @@ func save(l List) error {
 // A middleware-only write must compare them against the host's old view
 func saveUnseen(l List) error {
 	leaveUsersOut(&l) // never written with a token (#8194)
+	if l.Plugins == nil {
+		l.Plugins = []Entry{}
+	}
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
@@ -643,6 +785,25 @@ func AddExact(ctx context.Context, spec string) (Entry, error) {
 
 // add is Add, an npm package installed at the version given when there is
 // one (installAt), its spec kept as given.
+type holdKey struct{}
+
+// WithHold has an add of a plugin not installed before ask hold about the
+// folder it was fetched to, before it is listed or loaded: an error from
+// hold takes it out again (a folder of the user's own is left as it is)
+// and Add answers a *CheckHeld with that error.
+func WithHold(ctx context.Context, hold func(target string) error) context.Context {
+	return context.WithValue(ctx, holdKey{}, hold)
+}
+
+// CheckHeld is an add WithHold's hold stopped.
+type CheckHeld struct {
+	Spec string
+	Err  error
+}
+
+func (h *CheckHeld) Error() string { return h.Spec + " was not installed: " + h.Err.Error() }
+func (h *CheckHeld) Unwrap() error { return h.Err }
+
 func add(ctx context.Context, spec, version string) (Entry, error) {
 	spec = WithoutUser(strings.TrimSpace(spec))
 	if spec == "" {
@@ -707,6 +868,21 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 		}
 		return Entry{}, err
 	}
+	// the plugin check (WithHold): read now, after bun fetched it with its
+	// scripts off and before anything loads it. Only a plugin new here:
+	// another version of one installed is the user's already
+	if fresh := !slices.Contains(slices.Collect(maps.Values(was)), Name(spec)); fresh {
+		if hold, _ := ctx.Value(holdKey{}).(func(string) error); hold != nil {
+			if err := hold(Target(spec)); err != nil {
+				if !IsPath(spec) {
+					if bun, berr := Bun(ctx); berr == nil {
+						_ = removeDep(ctx, bun, Name(spec))
+					}
+				}
+				return Entry{}, &CheckHeld{Spec: spec, Err: err}
+			}
+		}
+	}
 	listFileMu.Lock()
 	listMu.Lock()
 	defer listMu.Unlock()
@@ -746,8 +922,11 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 		}
 		l.Plugins[i] = e
 	} else {
+		// installed again: what the user had of it when it was removed,
+		// in its old place; the date is this install's
+		at := takeLeft(&l, &e, spec, PackageName(spec))
 		e.AddedAt = time.Now().UTC()
-		l.Plugins = append(l.Plugins, e)
+		l.Plugins = slices.Insert(l.Plugins, at, e)
 	}
 	if err := save(l); err != nil {
 		return Entry{}, err
@@ -783,7 +962,7 @@ func notPlugin(target string) error {
 	if w, _ := Window(target); w != nil {
 		return nil
 	}
-	if p, _ := PrivacyModels(target); p != nil {
+	if declared, _ := PrivacyDeclared(target); declared {
 		return nil
 	}
 	var pkg struct {
@@ -796,7 +975,7 @@ func notPlugin(target string) error {
 	if err != nil || json.Unmarshal(b, &pkg) != nil {
 		return nil
 	}
-	if strings.TrimSpace(pkg.Main) != "" || len(pkg.Exports) > 0 && string(pkg.Exports) != "null" {
+	if hasHostEntry(pkg.Main, pkg.Exports) {
 		return nil
 	}
 	for _, f := range indexFiles {
@@ -918,6 +1097,7 @@ func Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("no plugin %q", name)
 	}
 	e := l.Plugins[i]
+	setLeft(&l, e, i)
 	l.Plugins = slices.Delete(l.Plugins, i, i+1)
 	maps.DeleteFunc(l.Prefer, func(_, s string) bool { return s == e.Spec })
 	err = save(l)

@@ -3,7 +3,7 @@ package provider
 // Search APIs answer a model's web search when no provider can (#419):
 // Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Ollama,
 // Volcengine's Doubao Search, Tencent Cloud's Yuanbao Search, TinyFish,
-// Jina, Context.dev, a SearXNG of the user's. They are kept in
+// Jina, Context.dev, Keenable, a SearXNG of the user's. They are kept in
 // providers.json beside the providers, their keys with theirs.
 
 import (
@@ -122,6 +122,11 @@ var SearchVendors = []SearchVendor{
 	// or none: a search with no key is rate limited and never billed
 	// (docs.context.dev/keyless)
 	{ID: "contextdev", Name: "Context.dev", Base: "https://api.context.dev", KeysURL: "https://www.context.dev/dashboard/api-keys", KeyOptional: true, Paths: []string{"/v1/web/search"}},
+	// Keenable's Search API (docs.keenable.ai/api-reference/search, xMopf7RF
+	// on X): POST /v1/search with a key from its console in X-API-Key (a
+	// free key has 100,000 requests a month), or none: /v1/search/public,
+	// limited by address and never billed
+	{ID: "keenable", Name: "Keenable", Base: "https://api.keenable.ai", KeysURL: "https://app.keenable.ai/console/api-keys", KeyOptional: true, Paths: []string{"/v1/search", "/v1/search/public"}},
 	{ID: "searxng", Name: "SearXNG", KeyOptional: true, Paths: []string{"/search"}},
 }
 
@@ -379,7 +384,7 @@ func (a SearchAPI) check() error {
 // SearchAPIs are the search APIs that can be asked, in the order they are
 // tried: ready, and not switched off.
 func SearchAPIs() []SearchAPI {
-	return slices.DeleteFunc(slices.Clone(load().Searches), func(a SearchAPI) bool { return !a.Ready() || a.Off })
+	return slices.DeleteFunc(slices.Clone(storedFile().Searches), func(a SearchAPI) bool { return !a.Ready() || a.Off })
 }
 
 // SearchAPIsSet counts the search APIs that can be asked; a
@@ -695,7 +700,7 @@ func ArrangeSearchKeys(vendor string, refs []string) error {
 
 // SearchKeyOf is the vendor's key that ref names, on or off.
 func SearchKeyOf(vendor, ref string) (string, error) {
-	for _, a := range load().Searches {
+	for _, a := range storedFile().Searches {
 		if a.Vendor != vendor {
 			continue
 		}

@@ -71,6 +71,12 @@ type Part struct {
 	// message after a turn's function_call_output items), so turnIn reads
 	// it as the message it was
 	opens bool
+	// starts is on the first part of each user message mergeTurns joined
+	// onto the message before it, so a Chat upstream's string keeps the
+	// messages apart (buildChat): Codex's environment, its user messages
+	// and a compaction's summary after them ran into one another there,
+	// "…SUMMARY-OF-WORKTHIRD-USER-MESSAGE"
+	starts bool
 
 	// tool_result
 	CallID     string
@@ -316,6 +322,12 @@ type Request struct {
 	// chatAudio is how a Chat Completions upstream reads input_audio
 	// (chatAudioOf), set with audioOn on Chat.
 	chatAudio chatAudioShape
+	// pdfOn is set on a Chat Completions request built for a plugin model
+	// known to take PDF input (takesPDF, chatPDFOn): an inline PDF the user
+	// gave goes to it as a Chat file part (chatPDFPart) rather than
+	// attachmentText. Non-plugin Chat upstreams stay on attachmentText since
+	// third-party Chat endpoints' file part support is uneven (#934).
+	pdfOn bool
 	// serverBlocks is set on a request built for DeepSeek's own Anthropic
 	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
 	// tools wrote in an earlier round (ServerBlock) go back to it as they
@@ -375,6 +387,11 @@ type Request struct {
 	// Claude Code (x-claude-code-agent-id) and Codex (collab_spawn) tell
 	// it, for a rule's subagent condition. Other agents don't say.
 	subagent bool
+	// sessioned: the agent named its session in a header (affinityID
+	// read one), so its rule keys are its own conversation's and not any
+	// that opens with the same words; a compaction's turn is carried
+	// over only then (carryCompacted)
+	sessioned bool
 
 	// systemParts: each block of the system prompt as the client sent it
 	// (Anthropic's system blocks, a system or developer message, Responses'
@@ -845,6 +862,13 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 
 func (u *Usage) add(v Usage) {
 	if v.restart {
+		// the same write said again without its split (Anthropic's
+		// message_delta names cache_creation_input_tokens alone) keeps
+		// the hour's part message_start said, or a 1h write is priced
+		// as a 5m one
+		if v.CacheWrite == u.CacheWrite && !v.cacheCreationReported {
+			v.CacheWrite1h = u.CacheWrite1h
+		}
 		u.Input, u.CacheRead, u.CacheWrite, u.CacheWrite1h = v.Input, v.CacheRead, v.CacheWrite, v.CacheWrite1h
 	}
 	if v.Input > 0 {

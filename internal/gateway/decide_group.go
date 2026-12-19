@@ -76,7 +76,7 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 // would fail the same at any. It returns why it failed, and its rest when
 // it rests.
 func (s *Server) decideFailed(c candidate, status int, header http.Header, body []byte) (string, *Rest) {
-	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryable(status, body) {
+	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryableOn(c.p, status, body) {
 		return failureOf(c, status, body), nil
 	}
 	rest := s.restAfter(c, status, header, body)
@@ -119,7 +119,7 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 	} else if audio {
 		ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return !(systemOneTarget{m.Provider, m.Model}).takesAudio() })
 		if len(ms) == 0 {
-			writeError(w, provider.Chat, http.StatusBadRequest, fmt.Sprintf("no decision model of the group %s can take audio: magpie's System One carries \"audio\" only to Google's gemini-decision-1 (and to another magpie). Add one to the group, or send the request without audio", g.Name))
+			writeError(w, provider.Chat, http.StatusBadRequest, fmt.Sprintf("no decision model of the group %s can take audio: magpie's System One carries \"audio\" only to Google's decision models (gemini-decision-2, gemini-decision-1) and to another magpie. Add one to the group, or send the request without audio", g.Name))
 			return
 		}
 	}
@@ -305,7 +305,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 			fail, rest = s.decideFailed(c, status, header, b)
 			// WorkBuddy's 400 11133 is its model's moment (wbModelState):
 			// the next one is asked, and nobody rests (decideFailed)
-			if !last && (retryable(status, b) || wbModelState(c.p, status, b)) {
+			if !last && (retryableOn(c.p, status, b) || wbModelState(c.p, status, b)) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
 				continue

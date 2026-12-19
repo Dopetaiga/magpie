@@ -843,6 +843,9 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 	var other bool
 	out, pl.order, pl.left, other = standInsOut(out, pl.order, pl.left, false)
 	asides, wAsides, pl.left, _ = standInsOut(asides, wAsides, pl.left, other)
+	// the account the user put first (Group.First) ahead of the order the
+	// routing chose; the rules below still move it behind
+	out, pl.order = jumpFirst(g.First, out, pl.order)
 	if peaks(g.Routing) {
 		out, pl.order = peakBehind(out, pl.order, peakClock(), 0)
 	}
@@ -856,6 +859,46 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 	placed(ms, out)
 	placed(ms, pl.unlisted)
 	return restLast(out, pl)
+}
+
+// jumpFirst is out, a group's candidates as its routing planned them,
+// with those on account first ("<provider>/<account id>", Group.First)
+// moved ahead of the rest, and order, what the trace says of each, kept
+// with them (xiaoyumuxi on Discord). Every routing's order is so
+// jumped: the user picked the account by hand, over what Smart, a turn
+// or a weight would choose. The others keep their order, and those of
+// account in theirs (a model of each member it serves). It runs before
+// the rules that move one behind (peakBehind, sinkPlanned, restLast)
+// and leaves the used up and set aside where they are, so an account
+// put first that is out of its allowance, rate limited or resting goes
+// behind as any other would, and a request it fails goes on to the
+// next as planned. account "" or of no candidate leaves out as it is.
+func jumpFirst(account string, out []candidate, order []Weighed) ([]candidate, []Weighed) {
+	if account == "" || len(order) < len(out) {
+		return out, order
+	}
+	// matched as the trace names it, which is what the Routing page
+	// sends back (its row's provider and accountId)
+	first := func(i int) bool {
+		w := order[i]
+		return w.AccountID != "" && strings.EqualFold(w.Provider+"/"+w.AccountID, account)
+	}
+	cs, ws := make([]candidate, 0, len(out)), make([]Weighed, 0, len(order))
+	for i, c := range out {
+		if first(i) {
+			cs, ws = append(cs, c), append(ws, order[i])
+		}
+	}
+	if len(cs) == 0 {
+		return out, order
+	}
+	for i, c := range out {
+		if !first(i) {
+			cs, ws = append(cs, c), append(ws, order[i])
+		}
+	}
+	// what the trace says past the candidates stays as it was
+	return cs, append(ws, order[len(out):]...)
 }
 
 // placed sets each of cs's place: where its member is in ms, the group's
@@ -1263,9 +1306,18 @@ func cappedError(model string, ws []Weighed, now time.Time) (string, time.Time) 
 // checkpointCappedError is cappedError for a request whose native
 // compaction only the account that sealed it can read (#1099), when that
 // one is held: the other accounts that serve model weren't tried for it,
-// not because they are held too (#2517).
+// not because they are held too (#2517). A ChatGPT account's may be read
+// by the subscription's other accounts too (poolReader, #7384): those
+// held are named with it.
 func checkpointCappedError(model string, cp checkpointWriter, ws []Weighed, now time.Time) (string, time.Time) {
 	held, soonest := heldReasons(ws, now)
+	if pooled(cp) {
+		which, them, window := "the one account", "it", "that window"
+		if len(held) > 1 {
+			which, them, window = "every account", "them", "a window"
+		}
+		return fmt.Sprintf("usage limit reached on %s this conversation can go to — %s. The conversation was compacted natively by %s, and only that account, or another account of the same subscription, can read the compaction it sealed, so magpie doesn't send it to another provider that serves %q, which would refuse it; the routing mode and how conversations stay don't change that. magpie uses %s again once %s renews; %s, or start a new conversation", which, strings.Join(held, "; "), provider.RestShown(cp.Who), model, them, window, heldAdvice(ws)), soonest
+	}
 	return fmt.Sprintf("usage limit reached on the one account this conversation can go to — %s. The conversation was compacted natively by %s, and only that key or account can read the compaction it sealed, so magpie doesn't send it to another account that serves %q, which would refuse it; the routing mode and how conversations stay don't change that. magpie uses it again once that window renews; %s, or start a new conversation", strings.Join(held, "; "), provider.RestShown(cp.Who), model, heldAdvice(ws)), soonest
 }
 
@@ -3144,7 +3196,9 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 		return 0, false
 	}
 	wait := retryPause << again
-	if d := retryAfter(header, time.Now()); d > 0 {
+	// a wait the body carries too (withCarriedWait): an overloaded
+	// ChatGPT seat that says "371s" isn't asked again in a second (#9332)
+	if d := retryAfter(withCarriedWait(header, body), time.Now()); d > 0 {
 		wait = d
 	}
 	switch {
@@ -3485,6 +3539,10 @@ type holdWriter struct {
 	failMsg    string
 	sharedPool bool // an OpenRouter upstream pool rejected this attempt
 
+	// the user's retry rules for p (retryRules), read once
+	rules     retryRules
+	rulesOnce sync.Once
+
 	// turnedAway: the account is asked with the system prompt Antigravity
 	// answers with a 429 whatever quota it has left — Claude Code's, its
 	// Agent SDK's — so the account isn't at fault and doesn't rest (#666)
@@ -3648,6 +3706,10 @@ type holdWriter struct {
 	// reply has said something, read whole (wantWhole) past its first
 	// content
 	emptyFails, spoke bool
+
+	// canned reads the held reply's text for a filter's canned line
+	// said as all of it (cannedRefusals, #10389)
+	canned cannedRead
 
 	// over, when another candidate stands behind the try, reads what
 	// passes before its answer begins for a refusal to hand to the next
@@ -4176,7 +4238,8 @@ func (h *holdWriter) scan() {
 			h.flow()
 			return
 		}
-		switch kind, status, msg := streamEvent(rest[:end]); kind {
+		kind, status, msg := streamEvent(rest[:end])
+		switch kind {
 		case eventLead:
 			continue
 		case eventBlank:
@@ -4211,6 +4274,25 @@ func (h *holdWriter) scan() {
 				// over: its usage and terminator may follow, which nobody
 				// gets
 				h.failure, h.failMsg = http.StatusBadGateway, emptyEnded
+				if h.stop != nil {
+					h.stop()
+				}
+				return
+			}
+		}
+		if !h.wantWhole {
+			// a word-list filter's canned line, said as the whole reply
+			// (cannedRefusals, #10389): held while the text so far
+			// begins one, and refused when the reply ends on it, as the
+			// filter's own finish code is — for an agent on any protocol,
+			// where #5075's handover after the line went out reaches
+			// only one reading Chat chunks
+			switch h.canned.read(rest[:end], kind == eventEmptyEnd) {
+			case cannedSoFar:
+				h.spoke = true
+				continue
+			case cannedWhole:
+				h.failure, h.failMsg, h.refused = refusedStatus, cannedNote(h.canned.said()), true
 				if h.stop != nil {
 					h.stop()
 				}
@@ -4674,12 +4756,36 @@ func (h *holdWriter) settleLegal() {
 	}
 }
 
-// failed reports a held error another provider could answer instead.
+// failed reports a held error another provider could answer instead:
+// not one at a status the user has go to the agent at once (PassCodes),
+// and one at a status they listed to retry (RetryCodes) that is no
+// refusal of the request or the account (userMayRetry, #10287).
 func (h *holdWriter) failed() bool {
-	if h.refused {
-		return !h.passing
+	if h.passing {
+		return false
 	}
-	return !h.passing && h.code() >= 400 && (retryable(h.code(), h.errBody()) || h.modelState || wbModelState(h.p, h.code(), h.errBody()))
+	if code := h.code(); code >= 400 && h.retryRules().passes(code) {
+		return false
+	}
+	if h.refused {
+		return true
+	}
+	return h.code() >= 400 && (retryableOn(h.p, h.code(), h.errBody()) || h.modelState || wbModelState(h.p, h.code(), h.errBody()) || h.listedOnly())
+}
+
+// listedOnly says a held error is asked again only at the user's word:
+// its status is one they listed to retry, magpie's own would hand it to
+// the agent, and it is no refusal a second ask can't change. Nobody
+// rests for it: it says nothing of the account.
+func (h *holdWriter) listedOnly() bool {
+	code, body := h.code(), h.errBody()
+	return code >= 400 && h.retryRules().listed(code) && !retryable(code, body) && userMayRetry(code, body)
+}
+
+// retryRules are h's provider's (rulesOf), read once a try.
+func (h *holdWriter) retryRules() retryRules {
+	h.rulesOnce.Do(func() { h.rules = rulesOf(h.p) })
+	return h.rules
 }
 
 // mayAskAgain tells whether a failure now is still held, for the request
@@ -5324,6 +5430,7 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		Error    json.RawMessage `json:"error"`
 		Message  json.RawMessage `json:"message"` // a Responses error's; an Anthropic start's is the message
 		Code     json.RawMessage `json:"code"`    // a Responses error event's own
+		Headers  json.RawMessage `json:"headers"` // an error event's, its wait among them (withCarriedWait)
 		Response struct {
 			Error             json.RawMessage `json:"error"`
 			Status            string          `json:"status"`
@@ -5362,7 +5469,7 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		typ = name
 	}
 	errOf := func(raw json.RawMessage) (int, int, string) {
-		msg := string(raw)
+		msg := string(withEventHeaders(raw, v.Headers))
 		var m string
 		if json.Unmarshal(v.Message, &m) == nil && m != "" {
 			msg += " " + m
@@ -5412,7 +5519,9 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		(typ == "response.output_item.added" || typ == "response.output_item.done") && v.Item.thought(),
 		(typ == "response.reasoning_summary_part.added" || typ == "response.reasoning_summary_part.done") && v.Part.thought(),
 		typ == "response.reasoning_summary_text.delta", typ == "response.reasoning_text.delta",
-		typ == "response.reasoning_summary_text.done", typ == "response.reasoning_text.done":
+		typ == "response.reasoning_summary_text.done", typ == "response.reasoning_text.done",
+		typ == "response.reasoning.delta", typ == "response.reasoning.done",
+		typ == "response.reasoning_summary.delta", typ == "response.reasoning_summary.done":
 		return eventThinking, 0, ""
 	// what only frames a reply, before anything is said in it — held with
 	// its start, so a refusal after it can still go to another
@@ -5425,8 +5534,8 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 		typ == "response.content_part.done" && !v.Part.said(),
 		typ == "response.reasoning_summary_part.added" && !v.Part.said(),
 		typ == "response.reasoning_summary_part.done" && !v.Part.said(),
-		(typ == "response.output_text.delta" || typ == "response.reasoning_summary_text.delta" || typ == "response.reasoning_text.delta") && string(v.Delta) == `""`,
-		(typ == "response.output_text.done" || typ == "response.reasoning_summary_text.done" || typ == "response.reasoning_text.done") && v.Text != nil && *v.Text == "":
+		(typ == "response.output_text.delta" || typ == "response.reasoning_summary_text.delta" || typ == "response.reasoning_text.delta" || typ == "response.reasoning.delta" || typ == "response.reasoning_summary.delta") && string(v.Delta) == `""`,
+		(typ == "response.output_text.done" || typ == "response.reasoning_summary_text.done" || typ == "response.reasoning_text.done" || typ == "response.reasoning.done" || typ == "response.reasoning_summary.done") && v.Text != nil && *v.Text == "":
 		return eventLead, 0, ""
 	// text that says nothing, before anything else was said: held as the
 	// frames are, for an error after it to fail the try (eventBlank)
@@ -6020,6 +6129,11 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 			return refusedNote(r), true, false
 		}
 	}
+	if line, ok := wholeCanned(b); ok {
+		// a word-list filter's canned line, the whole of the reply
+		// (cannedRefusals, #10389), as the stream's is read (scan)
+		return cannedNote(line), true, false
+	}
 	switch {
 	case endsEmptyAnthropic(v.StopReason):
 		empty = answersNone(v.Content)
@@ -6218,6 +6332,26 @@ func magpieSaid(msg string) bool {
 	return loopGuardMessage(msg) || strings.Contains(msg, emptyReply) || strings.Contains(msg, reloopedError)
 }
 
+// withEventHeaders is an error event's error with the headers the event
+// says beside it, {"type":"error","error":{…},"headers":{"retry-after":…}}
+// as Codex reads them (codex-rs sse/responses.rs, parse_error_event), for
+// the wait among them to be read from the failure's body
+// (withCarriedWait). raw as it is when it has headers of its own, isn't
+// an object, or the event says none.
+func withEventHeaders(raw, headers json.RawMessage) json.RawMessage {
+	h := bytes.TrimSpace(headers)
+	r := bytes.TrimSpace(raw)
+	if len(h) == 0 || h[0] != '{' || len(r) < 2 || r[0] != '{' || r[len(r)-1] != '}' || gjson.GetBytes(r, "headers").Exists() {
+		return raw
+	}
+	inner := bytes.TrimSpace(r[1 : len(r)-1])
+	out := append([]byte(`{"headers":`), h...)
+	if len(inner) > 0 {
+		out = append(append(out, ','), inner...)
+	}
+	return append(out, '}')
+}
+
 // streamStatus is the status an error in a stream stands for, as a vendor
 // would have answered it before streaming.
 func streamStatus(msg string) int {
@@ -6234,6 +6368,12 @@ func streamStatus(msg string) int {
 		// "context_length_exceeded", whose "exceeded" read as a rate
 		// limit, and the same request was sent again and again (#1944)
 		return 400
+	case originGuess.MatchString(msg):
+		// a CDN's page for the server behind it failing (Cloudflare's
+		// "This typically indicates the origin is overloaded or
+		// misconfigured", #10287): its bad gateway, not a vendor
+		// overloaded, nor its "invalid … response" a request at fault
+		return http.StatusBadGateway
 	case strings.Contains(l, "overloaded"):
 		return 529
 	case demanded(wordsOf([]byte(msg))):

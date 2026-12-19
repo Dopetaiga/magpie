@@ -321,6 +321,16 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, h)
 	}))
+	// the year in review (0x0717_ on X): ?year= (this one when none), of
+	// every call the page counts, read on this computer and sent nowhere
+	mux.HandleFunc("GET /api/usage/recap", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
+		year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+		rc, err := usageapi.RecapOf(r.Context(), year, usageapi.ZoneOf(r))
+		if usageUnread(rw, err) {
+			return
+		}
+		writeJSON(rw, rc)
+	}))
 	// what was said in one request, read from the agent's session file when the
 	// row is opened, between two times (the call's own, or a gateway request's
 	// span): magpie keeps no copy
@@ -444,6 +454,17 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 			rw.Header().Set("X-Magpie-Reading", "1")
 		}
 		writeJSON(rw, qs)
+	})
+	// The spend caps set on API keys and the providers' budgets, what
+	// magpie counted spent of each and when it renews, for the tray
+	// panel's Allowances tab and Settings' menu bar picks (Goodwu on
+	// Discord); only the ones set, and no vendor is asked.
+	mux.HandleFunc("GET /api/usage/spendcaps", func(rw http.ResponseWriter, r *http.Request) {
+		caps := spendCaps(time.Now(), nil)
+		if caps == nil {
+			caps = []spendCap{}
+		}
+		writeJSON(rw, caps)
 	})
 	// One card read again, from its refresh button (#840): ?provider= and,
 	// of a card with several accounts, &user=; the others are left as they

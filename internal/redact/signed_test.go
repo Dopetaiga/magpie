@@ -137,8 +137,14 @@ func TestSignedUserNameWithSecretsOff(t *testing.T) {
 	f := standInOf("developer")
 	checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, "developer", f))
 	o.Secrets = false
-	for _, plain := range []string{"plain developer", "/home/developer/src"} {
+	// The rule alone follows Secrets. Once a home rule also knows the
+	// value, the login follows its own switch.
+	for i, plain := range []string{"plain developer", "/home/developer/src", "next developer"} {
 		body := `{"messages":[{"role":"user","content":"` + plain + `"},{"role":"assistant","content":[{"type":"thinking","thinking":"developer self.developer developer_dir","signature":"Eqk1"}]}]}`
+		if i == 0 {
+			checkSignedHistory(t, o, body, body)
+			continue
+		}
 		checkSignedHistory(t, o, body, strings.Replace(body, "developer", f, 2))
 	}
 }
@@ -197,7 +203,7 @@ func TestSignedUserNameMissingOrigin(t *testing.T) {
 				checkSignedHistory(t, o, body, want)
 				restartRedact(t, dir)
 				checkSignedHistory(t, o, body, want)
-				if custom, _ := knownName("", value, nil); custom != secret {
+				if custom, _ := o.knownName(value, 0, value, nil); custom != secret {
 					t.Error("replay lost the origin of the complete value")
 				}
 				if secret && strings.HasPrefix(text, "/home/b") {
@@ -367,7 +373,7 @@ func TestSignedUserNameOriginEviction(t *testing.T) {
 	checkSignedHistory(t, o, body, strings.Replace(plain, "v7QkAb12", f, 1))
 	restartRedact(t, dir)
 	checkSignedHistory(t, o, body, strings.Replace(plain, "v7QkAb12", f, 1))
-	if custom, _ := knownName("", "v7QkAb12", nil); custom {
+	if custom, _ := o.knownName("v7QkAb12", 0, "v7QkAb12", nil); custom {
 		t.Fatal("learned a fragment as a secret")
 	}
 	expireSentNames()
@@ -389,6 +395,99 @@ const (
 	passwordLogin = `{"messages":[{"role":"user","content":"postgres://app:buildbot@db:5432/repo"}]}`
 	tokenLogin    = `{"messages":[{"role":"user","content":"ref=buildbot"}]}`
 )
+
+// A rule pack can use its own label or share one with a secret rule.
+// Turning it off must neither turn a login into a secret nor undo one.
+func TestSignedLoginPluginSource(t *testing.T) {
+	const cat, value = "plugin:test:badge", "buildbot"
+	for _, c := range []struct {
+		kind, seed string
+	}{
+		{"BADGE", ""}, {"PASSWORD", ""}, {"SECRET", ""},
+		{"BADGE", tokenLogin}, {"PASSWORD", passwordLogin}, {"SECRET", toolLogin},
+	} {
+		name := c.kind
+		if c.seed != "" {
+			name += "+secret"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := signedMemoDir(t)
+			o := Options{Personal: true, Secrets: true, Route: "demo",
+				Kinds:       map[string]bool{"home": true},
+				CatOn:       map[string]bool{cat: true},
+				PluginKinds: []PluginKind{{Kind: c.kind, Cat: cat}},
+				ExtraModels: []PluginModel{pluginFinds("badge", c.kind, cat, value, 1, nil)},
+			}
+			if got, _ := Mask("id "+value, o); got != "id "+tag(c.kind, value) {
+				t.Fatalf("plugin masked %q", got)
+			}
+			o.ExtraModels = nil
+			if sp := knownSpans(value, o); len(sp) != 1 || !sp[0].plugin() || sp[0].cat != cat {
+				t.Fatalf("plugin source: %+v", sp)
+			}
+			o.CatOn[cat] = false
+			if sp := knownSpans(value, o); len(sp) != 0 {
+				t.Fatalf("disabled plugin still active: %+v", sp)
+			}
+			if c.seed != "" {
+				if c.seed == tokenLogin {
+					o.Rules = []Rule{{Kind: "badge", Regex: `ref=(buildbot)`}}
+				}
+				checkSignedHistory(t, o, c.seed, strings.Replace(c.seed, value, tag(c.kind, value), 1))
+			}
+			check := func(body string, protect bool) {
+				t.Helper()
+				n := 1
+				if protect {
+					n = 2
+				}
+				checkSignedHistory(t, o, body, strings.Replace(body, value, standInOf(value), n))
+			}
+			check(homeLogin, c.seed != "")
+			docs := strings.Replace(homeLogin, "src", "docs", 1)
+			check(docs, c.seed != "")
+			o.PluginKinds[0].Off = true
+			o.CatOn[cat] = true
+			check(docs, c.seed != "")
+			o.Actions = map[string]string{c.kind: Warn}
+			// No earlier protected replay for this field. At Warn a
+			// masked login wins even if the password sorts first.
+			warned := strings.Replace(homeLogin, "src", "warned", 1)
+			check(warned, false)
+			check(docs, false)
+			restartRedact(t, dir)
+			check(warned, false)
+			check(docs, false)
+			o.Actions = nil
+			check(docs, c.seed != "")
+			o.PluginKinds[0].Off = false
+			o.CatOn[cat] = false
+			check(docs, c.seed != "")
+		})
+	}
+}
+
+// An independent secret found only by the model still follows its
+// score, even after the home rule supplies a stronger known source.
+func TestSignedLoginModelScore(t *testing.T) {
+	dir := signedMemoDir(t)
+	const value = "A7QkAb12"
+	o := Options{Route: "demo", Personal: true, Secrets: true, Kinds: map[string]bool{"home": true}}
+	noteScores(value, []span{{start: 0, end: len(value), by: ByModel, kind: "SECRET", score: .8}})
+	placeholder("SECRET", value)
+	body := strings.ReplaceAll(homeLogin, "buildbot", value)
+	o.MinScore = .7
+	if known := knownSpans(value, o); len(known) != 1 || known[0].origin != knownByModel {
+		t.Fatalf("model source: %+v", known)
+	}
+	checkSignedHistory(t, o, body, strings.ReplaceAll(body, value, standInOf(value)))
+	o.MinScore = .9
+	checkSignedHistory(t, o, body, strings.Replace(body, value, standInOf(value), 1))
+	restartRedact(t, dir)
+	checkSignedHistory(t, o, body, strings.Replace(body, value, standInOf(value), 1))
+	o.MinScore = .7
+	checkSignedHistory(t, o, body, strings.ReplaceAll(body, value, standInOf(value)))
+}
 
 // A home rule wins the ordinary match. The first request can still
 // see a known password or token at that place. The next one knows
@@ -421,6 +520,12 @@ func TestSignedLoginSecretKinds(t *testing.T) {
 				var hits []Hit
 				o.Seen = func(h Hit) { hits = append(hits, h) }
 				checkSignedHistory(t, o, body, strings.Replace(body, "buildbot", standInOf("buildbot"), n))
+				// The signed pass can now see a second known finder
+				// even when a login won the ordinary match.
+				if !protect && len(hits) == 2 && hits[1].By == ByKnown && hits[1].Action == Warn &&
+					(hits[1].Kind == "PASSWORD" || hits[1].Kind == "TOKEN") {
+					hits = hits[:1]
+				}
 				if len(hits) != 1 || hits[0].Kind != "USERNAME" || hits[0].By != ByRule {
 					t.Fatalf("home match changed: %+v", hits)
 				}
@@ -458,6 +563,12 @@ func TestSignedLoginSecretKinds(t *testing.T) {
 			o.Secrets = false
 			check("docs", false)
 			o.Secrets = true
+			// A new ordinary field has no origin. Use an alphanumeric
+			// continuation so the separate signed lookup cannot match
+			// a password or token remembered by the sent cache.
+			next := strings.NewReplacer("src", "new", "_suffix", "Suffix").Replace(homeLogin)
+			checkSignedHistory(t, o, next, strings.Replace(next, "buildbot", standInOf("buildbot"), 1))
+			restartRedact(t, dir)
 			check("new", false)
 			Forget()
 			check("docs", false)
@@ -492,7 +603,7 @@ func TestSignedLoginAddsSecretKinds(t *testing.T) {
 	for _, c := range []struct {
 		prime string
 		bytes int64
-	}{{toolLogin, 17}, {passwordLogin, 67}, {tokenLogin, 90}} {
+	}{{toolLogin, 17}, {passwordLogin, 69}, {tokenLogin, 93}} {
 		MaskJSON([]byte(c.prime), o)
 		before := size()
 		checkSignedHistory(t, o, body, both)
@@ -609,7 +720,7 @@ func TestSignedToolSecretLegacyLogin(t *testing.T) {
 	docs := strings.Replace(homeLogin, "src", "docs", 1)
 	login := standInOf("buildbot")
 	checkSignedHistory(t, o, docs, strings.ReplaceAll(docs, "buildbot", login))
-	if custom, secrets := knownName("", "buildbot", nil); custom || len(secrets) != 0 {
+	if custom, secrets := o.knownName("buildbot", 0, "buildbot", nil); custom || len(secrets) != 0 {
 		t.Fatal("learned a secret from an ambiguous login")
 	}
 	checkSignedHistory(t, o, homeLogin, strings.Replace(homeLogin, "buildbot", login, 1))
@@ -668,9 +779,11 @@ func TestSignedLoginBeforeReplay(t *testing.T) {
 					o.Allow = []string{"developer"}
 				}
 				checkSignedHistory(t, o, body, body)
-				// No substitution, so the known match is indistinguishable
-				// from an older one after removing the exception.
-				want = strings.ReplaceAll(body, "developer", p)
+				// Removing Allow reuses the ambiguous known match.
+				// Changing the action makes a fresh known lookup.
+				if first == "allowed" {
+					want = strings.ReplaceAll(body, "developer", p)
+				}
 			}
 			o.Actions, o.Allow = nil, nil
 			checkSignedHistory(t, o, body, want)
@@ -796,7 +909,12 @@ func TestSignedCustomNameBehindShapedPassword(t *testing.T) {
 				opts := o
 				opts.Seen = func(h Hit) { hits = append(hits, h) }
 				checkSignedHistory(t, opts, body, strings.Replace(body, value, login, n))
-				if known := knownSpans(value, o); len(known) != 1 || known[0].kind != "PASSWORD" {
+				// The active login outranks a password set to Warn.
+				origin := knownByRule
+				if protect {
+					origin = knownByYours
+				}
+				if known := knownSpans(value, o); len(known) != 1 || known[0].kind != "USERNAME" || known[0].origin != origin {
 					t.Fatalf("known winner changed: %+v", known)
 				}
 				// Only an unmasked occurrence reaches the signed
@@ -893,7 +1011,7 @@ func TestSignedUserNameKnownFromTool(t *testing.T) {
 		if len(hits) != 1 || hits[0].By != ByRule || hits[0].Kind != "USERNAME" || hits[0].Placeholder != login {
 			t.Errorf("home no longer won the tie: %+v", hits)
 		}
-		if custom, _ := knownName("", "buildbot", nil); custom {
+		if custom, _ := o.knownName("buildbot", 0, "buildbot", nil); custom {
 			t.Fatal("tool secret learned as a custom rule")
 		}
 	}
@@ -997,7 +1115,7 @@ func TestSignedUserNameAfterRestart(t *testing.T) {
 			if len(hits) != 1 || hits[0].By != ByKnown || hits[0].Kind != "USERNAME" {
 				t.Errorf("replayed hits %+v", hits)
 			}
-			if custom, _ := knownName("", value, nil); custom != (c.first == ref) {
+			if custom, _ := o.knownName(value, 0, value, nil); custom != (c.first == ref) {
 				t.Error("only a confirmed secret should be learned again")
 			}
 			if c.first != "" {
@@ -1037,7 +1155,7 @@ func TestSignedUserNameCollision(t *testing.T) {
 	p := tag("USERNAME", value)
 	checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, value, p))
 	checkSignedHistory(t, o, body, strings.ReplaceAll(body, value, p))
-	if custom, _ := knownName("", other, nil); custom {
+	if custom, _ := o.knownName(other, 0, other, nil); custom {
 		t.Fatal("collision marked another login as a secret")
 	}
 }
