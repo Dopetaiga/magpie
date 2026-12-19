@@ -2255,16 +2255,14 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 		}
 		login := f.kind == "USERNAME" && (f.by == ByRule || f.by == ByKnown)
 		var prefix string
-		var confirmed bool
+		var protect, confirmed bool
 		if login {
 			prefix = s[start:f.start]
 			if o.escaped && prefix != "" {
 				prefix = unescapedValue(prefix)
 			}
 			if history != nil {
-				var protect bool
 				protect, confirmed = history.origin(s, o, found[i:], f.start, prefix, value)
-				login = !protect
 			}
 		}
 		// Remember only a confirmed secret, never a guess about an old
@@ -2274,7 +2272,11 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 		} else {
 			h.Placeholder = put(f.kind, value)
 		}
-		o.signed.add(value, h.Placeholder, login, prefix)
+		if login {
+			o.signed.addName(value, h.Placeholder, prefix, protect)
+		} else {
+			o.signed.add(value, h.Placeholder)
+		}
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {

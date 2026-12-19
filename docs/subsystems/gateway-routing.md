@@ -764,6 +764,12 @@ the key's leaves the call as asked, with a log line (`compactRefused`).
      without adding a secret record. With Secrets off, a secret history can't override
      the login's bounds (`TestSignedLoginSecretKinds`).
 
+     When the request also masks a tool key, its placeholder still goes
+     inside a word on every send. The login's stand-in can protect that
+     secret there only if no independent replacement was made this time.
+     A prior login still supplies the name in a repeated home path
+     (`TestSignedUserNameAndSecret`).
+
      A rule pack supplies personal data even when its label names a secret.
      Switching the pack off leaves a built-in or user rule of the same
      name in force. Tool fields bypass the finders, so each tool key of at

@@ -1690,7 +1690,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 				return s
 			}
 			p := o.toolSecret(s)
-			o.signed.add(s, p, false, "")
+			o.signed.add(s, p)
 			total++
 			if o.Seen != nil {
 				h.Placeholder = p
@@ -1760,14 +1760,27 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 }
 
 // A name can also be a secret, even one the user called USERNAME.
-// Keep the first substitution, and the first unrestricted one for
-// places where the name doesn't fit.
+// Keep the first substitution and the first unrestricted one. A login
+// known as a secret can stand in for it only when this request supplied
+// no unrestricted replacement of its own.
 type signedValues map[string]struct {
 	name, other string
 	prefixes    []string // the part of a name already masked by an overlapping word or rule
+	fallback    bool
 }
 
-func (v signedValues) add(value, placeholder string, name bool, prefix string) {
+func (v signedValues) add(value, placeholder string) {
+	if v == nil || value == "" {
+		return
+	}
+	p := v[value]
+	if p.other == "" {
+		p.other = placeholder
+		v[value] = p
+	}
+}
+
+func (v signedValues) addName(value, placeholder, prefix string, protect bool) {
 	if v == nil || value == "" {
 		return
 	}
@@ -1775,13 +1788,10 @@ func (v signedValues) add(value, placeholder string, name bool, prefix string) {
 	if p.other != "" {
 		return
 	}
-	if name {
-		p.name = placeholder
-		if !slices.Contains(p.prefixes, prefix) {
-			p.prefixes = append(p.prefixes, prefix)
-		}
-	} else {
-		p.other = placeholder
+	p.name = placeholder
+	p.fallback = p.fallback || protect
+	if !slices.Contains(p.prefixes, prefix) {
+		p.prefixes = append(p.prefixes, prefix)
 	}
 	v[value] = p
 }
@@ -1895,6 +1905,9 @@ func replacerOf(seen signedValues) func(string) string {
 				end := i + size
 				p := seen[s[i:end]]
 				put := p.other
+				if put == "" && p.fallback {
+					put = p.name
+				}
 				for _, prefix := range p.prefixes {
 					// pastUsers left only a suffix to replace. Check the
 					// whole name where the earlier mask took its start.

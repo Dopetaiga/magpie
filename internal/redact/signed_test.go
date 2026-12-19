@@ -1181,9 +1181,10 @@ func TestSignedKnownFinder(t *testing.T) {
 
 func TestSignedValuesIgnoreEmptyMatch(t *testing.T) {
 	seen := make(signedValues)
-	seen.add("", "empty", false, "")
-	seen.add("w", "login", true, "")
-	seen.add("demo", "value", false, "")
+	seen.add("", "empty")
+	seen.addName("", "empty", "", true)
+	seen.addName("w", "login", "", false)
+	seen.add("demo", "value")
 	if got := replacerOf(seen)("well w demo"); got != "well login value" {
 		t.Fatalf("empty match changed replacements: %q", got)
 	}
@@ -1227,21 +1228,36 @@ func TestSignedUserNameAndSecret(t *testing.T) {
 	login := standInOf("buildbot")
 	dir := strings.Replace(home, "buildbot", login, 1)
 	call := strings.Replace(tool, "buildbot", key, 1)
+	// The second send knows the tool key already. The signed word
+	// must still use the key's placeholder and the paths the login's.
+	check := func(t *testing.T, body, want string) {
+		t.Helper()
+		Forget()
+		defer Forget()
+		for range 2 {
+			checkSignedHistory(t, o, body, want)
+		}
+	}
 	const thinking = `{"type":"thinking","thinking":"x%sY","signature":"Eqk1"}`
 	t.Run("separate turn", func(t *testing.T) {
 		const request = `{"messages":[{"role":"assistant","content":[%s,%s]},` +
 			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":"ok"}]},` +
 			`{"role":"assistant","content":[` + thinking + `]}]}`
-		checkSigned(t, o, fmt.Sprintf(request, home, tool, "buildbot"), fmt.Sprintf(request, dir, call, key))
-		checkSigned(t, o, fmt.Sprintf(request, tool, home, "buildbot"), fmt.Sprintf(request, call, dir, key))
+		check(t, fmt.Sprintf(request, home, tool, "buildbot"), fmt.Sprintf(request, dir, call, key))
+		check(t, fmt.Sprintf(request, tool, home, "buildbot"), fmt.Sprintf(request, call, dir, key))
 	})
 	t.Run("same turn", func(t *testing.T) {
 		// The user supplies the login even when text beside signed
 		// thinking only repeats what the vendor saw.
 		const request = `{"messages":[{"role":"user","content":"/home/%s/work"},` +
 			`{"role":"assistant","content":[%s,%s,` + thinking + `]}]}`
-		checkSigned(t, o, fmt.Sprintf(request, "buildbot", home, tool, "buildbot"), fmt.Sprintf(request, login, dir, call, key))
-		checkSigned(t, o, fmt.Sprintf(request, "buildbot", tool, home, "buildbot"), fmt.Sprintf(request, login, call, dir, key))
+		check(t, fmt.Sprintf(request, "buildbot", home, tool, "buildbot"), fmt.Sprintf(request, login, dir, call, key))
+		check(t, fmt.Sprintf(request, "buildbot", tool, home, "buildbot"), fmt.Sprintf(request, login, call, dir, key))
+	})
+	t.Run("signed path", func(t *testing.T) {
+		const request = `{"messages":[{"role":"user","content":"/home/%s/work"},` +
+			`{"role":"assistant","content":[%s,{"type":"thinking","thinking":"x%sY /home/%s/src","signature":"Eqk1"}]}]}`
+		check(t, fmt.Sprintf(request, "buildbot", tool, "buildbot", "buildbot"), fmt.Sprintf(request, login, call, key, login))
 	})
 
 	// A user can name a secret rule USERNAME too.
