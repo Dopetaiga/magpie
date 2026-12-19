@@ -767,8 +767,12 @@ the key's leaves the call as asked, with a log line (`compactRefused`).
      A user rule can name a secret `USERNAME` even with personal data off.
      When that rule supplies a known match masked in ordinary text, the
      value stays masked inside words in signed text, including after a
-     restart. A warning or an allowed value supplies no replacement
-     (`TestSignedKnownRuleWithoutPersonal`).
+     restart (`TestSignedKnownRuleWithoutPersonal`). Replaying just the
+     ordinary text restores the rule's origin on the stand-in if the
+     whole value was masked. When personal data is turned on later, a
+     home folder can then supply that stand-in for the secret. A warning,
+     an allowed value or a clipped match can't teach the rule's origin
+     to a new name (`TestSignedKnownRuleAfterRestart`).
 
      When the request also masks a tool key, its placeholder still goes
      inside a word on every send. The login's stand-in can protect that

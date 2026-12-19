@@ -2265,9 +2265,11 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 				protect, confirmed = history.origin(s, o, found[i:], f.start, prefix, value)
 			}
 		}
-		// Remember only a confirmed secret, never a guess about an old
-		// memo or a suffix that wasn't itself the known value.
-		if o.sent && f.kind == "USERNAME" && (confirmed || f.by == ByYours && start == f.start) {
+		// A known match can carry the user's rule across a restart.
+		// It vouches for the whole value. A clipped suffix needs
+		// confirmation of its own.
+		userRule := o.Secrets && f.yours()
+		if o.sent && f.kind == "USERNAME" && (confirmed || userRule && start == f.start) {
 			h.Placeholder = userStandIn(value, true)
 		} else {
 			h.Placeholder = put(f.kind, value)
@@ -2275,7 +2277,7 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 		if login {
 			// A known match from a user's rule follows Secrets even
 			// with personal data off. A tool key still takes priority.
-			o.signed.addName(value, h.Placeholder, prefix, protect || o.Secrets && f.yours())
+			o.signed.addName(value, h.Placeholder, prefix, protect || userRule)
 		} else {
 			o.signed.add(value, h.Placeholder)
 		}

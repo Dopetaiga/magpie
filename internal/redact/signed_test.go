@@ -161,6 +161,54 @@ func TestSignedKnownRuleWithoutPersonal(t *testing.T) {
 	}
 }
 
+// After a restart only the plain turn comes back. When personal data
+// is turned on later, the home rule wins over the known secret.
+func TestSignedKnownRuleAfterRestart(t *testing.T) {
+	const value = "bv7QkAb12"
+	const ref = `{"messages":[{"role":"user","content":"ref=bv7QkAb12"}]}`
+	const plain = `{"messages":[{"role":"user","content":"plain bv7QkAb12"}]}`
+	const request = `{"messages":[{"role":"user","content":"/home/%s/%s"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=%s_suffix","signature":"Eqk1"}]}]}`
+	for _, mode := range []string{"mask", Block, Warn, "allow", "clipped"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := signedMemoDir(t)
+			o := Options{Secrets: true, Route: "demo", Shape: true, Rules: []Rule{{Kind: "username", Regex: `ref=(bv7QkAb12)`}}}
+			f := standInOf(value)
+			checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, value, f))
+			want := strings.ReplaceAll(plain, value, f)
+			switch mode {
+			case Block, Warn:
+				o.Actions = map[string]string{"USERNAME": mode}
+			case "allow":
+				o.Allow = []string{value}
+			}
+			if mode == Warn || mode == "allow" {
+				want = plain
+			}
+			checkSignedHistory(t, o, plain, want)
+			restartRedact(t, dir)
+			name := value
+			if mode == "clipped" {
+				// Leave enough bytes for the suffix to be known in its own right.
+				o.Words = []string{"plain b"}
+				name = value[1:]
+				want = strings.Replace(plain, "plain "+value, tag("TERM", "plain b")+standInOf(name), 1)
+			}
+			checkSignedHistory(t, o, plain, want)
+
+			o.Actions, o.Allow, o.Words = nil, nil, nil
+			o.Personal, o.Kinds = true, map[string]bool{"home": true}
+			signed := name
+			if mode == "mask" || mode == Block {
+				signed = f
+			}
+			for _, leaf := range []string{"src", "docs"} {
+				checkSignedHistory(t, o, fmt.Sprintf(request, name, leaf, name),
+					fmt.Sprintf(request, standInOf(name), leaf, signed))
+			}
+		})
+	}
+}
+
 func TestSignedUserNameInPrompt(t *testing.T) {
 	o := Options{Personal: true, Kinds: map[string]bool{"userhost": true}}
 	const request = `{"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":[{"type":"thinking","thinking":"%s","signature":"Eqk1"}]}]}`
