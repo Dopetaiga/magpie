@@ -3462,6 +3462,16 @@ flat (`TestChatPageHeadClass`, `chat-page-heading.test.cjs`).
   it goes to the model's vendor (`TestChatPageSearchLine`); the search
   digest magpie writes for a model that can't search (`searchSystem`) is
   unchanged.
+- The page gets one zeroed `message_start` and the sum of the rounds in
+  one final `message_delta`. Each round starts with `message_start`'s
+  prompt, which may be an estimate. A `message_delta` with a numeric
+  `input_tokens` and a positive sum of input, cache writes and cache reads
+  replaces all three counts for that round. An omitted cache count becomes
+  zero. Other deltas leave the last prompt in place. Output adds across
+  the start and all deltas (`chatRound.addUsage` in
+  [chatpage_messages.go](../../internal/gateway/chatpage_messages.go),
+  `TestChatPageRoundUsage` and `TestChatPageUsageAcrossRounds` in
+  [chatpage_test.go](../../internal/gateway/chatpage_test.go)).
 - Drawing (heyiwei5 on X): while an image model draws (Settings ›
   Models › Images, `chatDraws`: none when image generation is off or no
   model draws), the model is offered a `generate_image` tool

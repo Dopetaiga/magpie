@@ -423,6 +423,113 @@ func TestChatPageSearchLine(t *testing.T) {
 	}
 }
 
+// chatPageAnswer streams one text block. Each delta gives its own usage,
+// or leaves usage out for an empty string.
+func chatPageAnswer(start string, deltas ...string) string {
+	lines := []string{
+		`data: {"type":"message_start","message":{"id":"msg_2","type":"message","role":"assistant","model":"m1","content":[],"usage":` + start + `}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+	}
+	for i, usage := range deltas {
+		delta := `{}`
+		if i == len(deltas)-1 {
+			delta = `{"stop_reason":"end_turn"}`
+		}
+		if usage != "" {
+			usage = `,"usage":` + usage
+		}
+		lines = append(lines, `data: {"type":"message_delta","delta":`+delta+usage+`}`)
+	}
+	return sse(append(lines, `data: {"type":"message_stop"}`)...)
+}
+
+func checkChatPageUsage(t *testing.T, blocks []string, in, read, write, out int) {
+	t.Helper()
+	body := `{"model":"deepseek-flash","tools":[{"type":"deepseek_read_url","name":"deepseek_read_url"}],"messages":[{"role":"user","content":"Read the page"}]}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "magpie-deepseek-chat")
+	New().Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("%d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	frames := readAnthropicSSE(t, rec.Body.String())
+	checkAnthropicStream(t, frames, blocks, "ok", "end_turn", nil)
+	for i, f := range frames {
+		if (f.event == "message_delta") != (i == len(frames)-2) || (f.event == "message_stop") != (i == len(frames)-1) {
+			t.Fatalf("want one final message_delta then message_stop: %s", rec.Body)
+		}
+	}
+	start, end := startAndEnd(t, rec.Body.String())
+	wantCounts(t, "message_start", start, 0, 0, 0, 0)
+	wantCounts(t, "message_delta", end, in, read, write, out)
+}
+
+// A round's last prompt replaces its estimate, including any cache
+// counts it now leaves out. Output still adds across events (#10666).
+func TestChatPageRoundUsage(t *testing.T) {
+	const split = `{"input_tokens":7,"cache_read_input_tokens":8,"cache_creation_input_tokens":9,"output_tokens":1}`
+	for _, c := range []struct {
+		name, start          string
+		deltas               []string
+		in, read, write, out int
+	}{
+		{"estimate", `{"input_tokens":90,"output_tokens":0}`, []string{`{"input_tokens":12,"cache_read_input_tokens":78,"output_tokens":6}`}, 12, 78, 0, 6},
+		{"all read", split, []string{`{"input_tokens":0,"cache_read_input_tokens":24}`}, 0, 24, 0, 1},
+		{"all written", split, []string{`{"input_tokens":0,"cache_creation_input_tokens":24}`}, 0, 0, 24, 1},
+		{"input alone", split, []string{`{"input_tokens":24}`}, 24, 0, 0, 1},
+		{"no usage", split, []string{""}, 7, 8, 9, 1},
+		{"output alone", split, []string{`{"output_tokens":6}`}, 7, 8, 9, 7},
+		{"cache without input", split, []string{`{"cache_read_input_tokens":24,"output_tokens":6}`}, 7, 8, 9, 7},
+		{"null input", split, []string{`{"input_tokens":null,"cache_read_input_tokens":24,"output_tokens":6}`}, 7, 8, 9, 7},
+		{"zero prompt", split, []string{`{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":6}`}, 7, 8, 9, 7},
+		{"correction then output", `{"input_tokens":90,"cache_creation_input_tokens":10,"output_tokens":1}`,
+			[]string{`{"input_tokens":12,"cache_read_input_tokens":78,"output_tokens":2}`, `{"output_tokens":6}`}, 12, 78, 0, 9},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup(t, provider.Anthropic, &fake{reply: chatPageAnswer(c.start, c.deltas...)})
+			checkChatPageUsage(t, []string{"text"}, c.in, c.read, c.write, c.out)
+		})
+	}
+}
+
+// Correcting and repeating the second round's prompt must leave the
+// first round's input and cache read in the page's total.
+func TestChatPageUsageAcrossRounds(t *testing.T) {
+	fresh(t)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "<html><body>Local page contents</body></html>")
+	}))
+	defer site.Close()
+	was := webFetchClient
+	webFetchClient = site.Client()
+	defer func() { webFetchClient = was }()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if bytes.Contains(b, []byte("Local page contents")) {
+			const final = `{"input_tokens":7,"cache_creation_input_tokens":8}`
+			io.WriteString(w, chatPageAnswer(`{"input_tokens":50}`,
+				`{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":4}`, final, final))
+			return
+		}
+		io.WriteString(w, sse(
+			`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m1","content":[],"usage":{"input_tokens":90}}}`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"read_url","input":{"url":"`+site.URL+`"}}}`,
+			`data: {"type":"content_block_stop","index":0}`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":12,"cache_read_input_tokens":78,"output_tokens":6}}`,
+			`data: {"type":"message_stop"}`))
+	}))
+	defer model.Close()
+	if err := provider.Save(provider.Provider{ID: "fake", Name: "Fake", Key: "k", Anthropic: model.URL, Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	checkChatPageUsage(t, []string{"server_tool_use", "web_fetch_tool_result", "text"}, 19, 78, 8, 10)
+}
+
 // A question the page asks is answered by a magpie model that can't
 // search: magpie searches for it (shown as DeepSeek's search, with the
 // pages found), reads a link it asks for (shown as DeepSeek's link

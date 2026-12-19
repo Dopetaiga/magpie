@@ -410,6 +410,9 @@ func (t *chatTurn) run() {
 		if t.failed {
 			return
 		}
+		for i, count := range res.usage {
+			t.usage[i] += count
+		}
 		stop = res.stop
 		if res.stop != "tool_use" || len(res.calls) == 0 || n+1 >= chatRounds {
 			break
@@ -455,6 +458,7 @@ type chatRound struct {
 	stop    string
 	content []map[string]any // the answer, to send back with the calls' results
 	calls   []chatPageCall
+	usage   [4]int // input, cache write, cache read, output
 }
 
 // chatBlock is a block of a round as it arrives.
@@ -488,7 +492,7 @@ func (t *chatTurn) round() chatRound {
 		switch name {
 		case "message_start":
 			msg, _ := ev["message"].(map[string]any)
-			t.addUsage(msg["usage"], true)
+			res.addUsage(msg["usage"], true)
 		case "content_block_start":
 			cb, _ := ev["content_block"].(map[string]any)
 			b := &chatBlock{start: cb, out: -1}
@@ -553,7 +557,7 @@ func (t *chatTurn) round() chatRound {
 			if s, _ := d["stop_reason"].(string); s != "" {
 				res.stop = s
 			}
-			t.addUsage(ev["usage"], false)
+			res.addUsage(ev["usage"], false)
 		case "error":
 			e, _ := ev["error"].(map[string]any)
 			errMsg, _ = e["message"].(string)
@@ -622,25 +626,19 @@ func (t *chatTurn) round() chatRound {
 	return res
 }
 
-func (t *chatTurn) addUsage(v any, start bool) {
+// A message_delta that counts the prompt replaces this round's
+// message_start estimate (deltaCountsPrompt), even for zero input when
+// the cache accounts for the prompt. Output adds across events.
+func (r *chatRound) addUsage(v any, start bool) {
 	u, _ := v.(map[string]any)
-	for i, k := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"} {
-		f, ok := u[k].(float64)
-		if !ok {
-			continue
-		}
-		if start || i < 3 && f == 0 {
-			// message_start's count; message_delta's input counts, when
-			// it gives them, are the same round's again
-			if start {
-				t.usage[i] += int(f)
-			}
-			continue
-		}
-		if i == 3 {
-			t.usage[i] += int(f)
-		}
+	input, named := u["input_tokens"].(float64)
+	write, _ := u["cache_creation_input_tokens"].(float64)
+	read, _ := u["cache_read_input_tokens"].(float64)
+	if start || named && input+write+read > 0 {
+		r.usage[0], r.usage[1], r.usage[2] = int(input), int(write), int(read)
 	}
+	output, _ := u["output_tokens"].(float64)
+	r.usage[3] += int(output)
 }
 
 // chatSearchResult is a web_search_tool_result as the page shows it.
