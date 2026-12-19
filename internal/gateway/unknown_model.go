@@ -124,7 +124,10 @@ func toldOff(r *http.Request, id, msg string) string {
 	if nameTold(r, id) {
 		return msg
 	}
-	return unknownModel(r, id, "")
+	// A resumed subagent's request named the lead, not the model its
+	// thread remembered. The key may know only the name it sent.
+	asked, _ := r.Context().Value(codexResumeKey{id}).(string)
+	return unknownModel(r, cmp.Or(asked, id), "")
 }
 
 // nameTold says r may be told how id, the model or routing group it

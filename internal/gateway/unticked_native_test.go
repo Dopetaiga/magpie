@@ -218,6 +218,71 @@ func TestUntickedCodexCompactKey(t *testing.T) {
 	}
 }
 
+// A key held to the lead sees the name Codex sent on resume. The turn
+// goes through serve even with one account, the compact stays direct.
+func TestUntickedCodexResumeKey(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		spares []string
+	}{
+		{"sign-in", nil},
+		{"spare", []string{"spare@example.com"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			up := codexWithPicks(t, c.spares...)
+			s := New()
+			const lead, spawn = "gpt-6-astra", "gpt-5.5"
+			if err := provider.SetModels("codex", []string{lead, spawn}); err != nil {
+				t.Fatal(err)
+			}
+			if rec := codexThreadAsks(s, lead, "root-1", ""); rec.Code != 200 {
+				t.Fatalf("lead: %d %s", rec.Code, rec.Body)
+			}
+			if rec := codexThreadAsks(s, spawn, "worker-1", "root-1"); rec.Code != 200 {
+				t.Fatalf("spawn: %d %s", rec.Code, rec.Body)
+			}
+			if err := provider.SetModels("codex", []string{lead}); err != nil {
+				t.Fatal(err)
+			}
+			keys, secrets := newCaller(t, "Lead", "Worker")
+			for i, model := range []string{lead, spawn} {
+				if _, err := access.Update("models-key", access.Change{Key: keys[i].ID, Models: []string{"codex/" + model}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := lanGuard(s.Handler())
+			body := `{"model":"` + lead + `","input":[` + workerAsk + `]}`
+			n := len(up.asked())
+			for _, url := range []string{codexTurnURL, codexCompactURL} {
+				resume := func(secret string) *httptest.ResponseRecorder {
+					return nativeDo(h, "POST", url, "127.0.0.1:50000", body,
+						"Authorization", "Bearer "+secret, "User-Agent", "codex_cli_rs/0.162.1 (Mac OS 26.2.0; arm64)",
+						"session_id", "root-1", "x-openai-subagent", "collab_spawn", "x-codex-parent-thread-id", "root-1",
+						"x-codex-turn-metadata", `{"session_id":"root-1","thread_id":"worker-1","parent_thread_id":"root-1"}`)
+				}
+				calls, rows := len(s.Recent()), len(usage.Load(time.Time{}))
+				for range 2 {
+					rec := resume(secrets[0])
+					got := rec.Body.String()
+					if rec.Code != 403 || !strings.HasPrefix(errorMessage(t, got), `magpie knows no model "gpt-6-astra"`) ||
+						strings.Contains(got, spawn) || strings.Contains(got, "ticked") {
+						t.Errorf("%s: key given the lead: %d %s", url, rec.Code, got)
+					}
+				}
+				checkUnticked(t, resume(secrets[1]), "codex/"+spawn)
+				want := 0
+				if url == codexTurnURL {
+					want = 3
+				}
+				sent, recorded, added := len(up.asked())-n, len(s.Recent())-calls, len(usage.Load(time.Time{}))-rows
+				if sent != 0 || recorded != want || added != want {
+					t.Fatalf("%s: upstream %d, calls %d, usage rows %d", url, sent, recorded, added)
+				}
+			}
+		})
+	}
+}
+
 // Codex can name the lead on a compact while the thread remembers a
 // different model. Only a key that may see that model gets its details.
 func TestUntickedNativeResumeMessage(t *testing.T) {
@@ -229,13 +294,24 @@ func TestUntickedNativeResumeMessage(t *testing.T) {
 	saveVendor(t, p)
 	who := access.Identity{KeyID: "held", Models: []string{"a/lead"}}
 	r := (&http.Request{}).WithContext(access.WithIdentity(t.Context(), who))
-	msg, off := nativeUnticked(r, p.ID, "worker", "lead")
+	// serve separates an effort from the restored id before the refusal.
+	const target = "a/worker:high"
+	id, _ := askedAt(target)
+	turn := withCodexResume(r, "lead", target)
+	if got := toldOff(turn, id, "private"); got != unknownModel(r, "lead", "") {
+		t.Errorf("restored with effort: %q", got)
+	}
+	if got := toldOff(turn, "a/other", "private"); got != unknownModel(r, "a/other", "") {
+		t.Errorf("unrelated target: %q", got)
+	}
+	r = withCodexResume(r, "lead", "a/worker")
+	msg, off := nativeUnticked(r, p.ID, "worker")
 	if !off || msg != unknownModel(r, "lead", "") || strings.Contains(msg, "worker") || strings.Contains(msg, p.Name) || strings.Contains(msg, "ticked") {
 		t.Errorf("key given the lead: off=%v, %q", off, msg)
 	}
 	who.Models = []string{"a/worker"}
-	r = r.WithContext(access.WithIdentity(t.Context(), who))
-	msg, off = nativeUnticked(r, p.ID, "worker", "lead")
+	r = r.WithContext(access.WithIdentity(r.Context(), who))
+	msg, off = nativeUnticked(r, p.ID, "worker")
 	if !off || msg != untickedError("a/worker", p, "worker") {
 		t.Errorf("key given the worker: off=%v, %q", off, msg)
 	}

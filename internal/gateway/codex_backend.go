@@ -136,9 +136,8 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		kind := requestCallKind(r.Header, meta)
 		// a subagent resume_agent brought back on its lead's model goes
 		// back on the one it was spawned with (codexResumeTo)
-		var resumedFrom string
 		if to := s.codexResumeTo(r, agentOf(r), kind, model, meta); to != "" {
-			resumedFrom = model // the only name this request gave us
+			r = withCodexResume(r, model, to)
 			body, model = withModel(body, to), to
 		}
 		asked := model // the restored model still needs to be ticked
@@ -311,7 +310,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if refuseUntickedCodex(w, r, asked, model, resumedFrom) {
+			if refuseUntickedCodex(w, r, asked, model) {
 				return
 			}
 			s.codexUpstreamOn(w, r, rest, body, on)
@@ -372,7 +371,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			writeError(w, provider.Responses, 400, AccountHeader+" names one of magpie's Codex accounts, and Codex isn't signed in to ChatGPT here with any on in magpie")
 			return
 		}
-		if refuseUntickedCodex(w, r, asked, model, resumedFrom) {
+		if refuseUntickedCodex(w, r, asked, model) {
 			return
 		}
 	}
@@ -394,14 +393,30 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 	s.codexUpstream(w, r, rest, body)
 }
 
+type codexResumeKey struct{ id string }
+
+// withCodexResume keeps the name Codex sent for a refusal of the restored
+// model alone. Both serve and nativeUnticked see its full id in toldOff.
+func withCodexResume(r *http.Request, asked, to string) *http.Request {
+	if !strings.Contains(to, "/") {
+		to = "codex/" + to
+	}
+	ctx := context.WithValue(r.Context(), codexResumeKey{to}, asked)
+	// serve takes an effort off the id before checking the model.
+	if id, effort := askedAt(to); effort != "" {
+		ctx = context.WithValue(ctx, codexResumeKey{id}, asked)
+	}
+	return r.WithContext(ctx)
+}
+
 // Only a direct request on the ChatGPT model asked for takes the
 // provider's picks here. A user-set move takes precedence, even when
 // it puts a resumed subagent back on the name Codex sent (#9249).
-func refuseUntickedCodex(w http.ResponseWriter, r *http.Request, asked, model, resumedFrom string) bool {
+func refuseUntickedCodex(w http.ResponseWriter, r *http.Request, asked, model string) bool {
 	if apiKey(r.Header) || asked != model || subagentPickOf(r).Moved() {
 		return false
 	}
-	msg, off := nativeUnticked(r, "codex", model, resumedFrom)
+	msg, off := nativeUnticked(r, "codex", model)
 	if off {
 		writeError(w, provider.Responses, http.StatusForbidden, msg)
 	}

@@ -432,7 +432,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 			return
 		}
 		if call.Model != "" && r.Method == http.MethodPost && nativeConversation(at.Path) {
-			if msg, off := nativeUnticked(r, p.ID, call.Model, ""); off {
+			if msg, off := nativeUnticked(r, p.ID, call.Model); off {
 				refuse(http.StatusForbidden, msg)
 				return
 			}
