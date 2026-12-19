@@ -2273,7 +2273,9 @@ func applyWithKnown(s string, found []span, put func(kind, v string) string, o O
 			h.Placeholder = put(f.kind, value)
 		}
 		if login {
-			o.signed.addName(value, h.Placeholder, prefix, protect)
+			// A known match from a user's rule follows Secrets even
+			// with personal data off. A tool key still takes priority.
+			o.signed.addName(value, h.Placeholder, prefix, protect || o.Secrets && f.yours())
 		} else {
 			o.signed.add(value, h.Placeholder)
 		}

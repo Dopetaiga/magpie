@@ -115,6 +115,52 @@ func TestSignedUserNameKnownFromSecretRule(t *testing.T) {
 	checkSignedHistory(t, o, use, strings.Replace(use, "developer", standInOf("developer"), 2))
 }
 
+// A user rule can call a secret USERNAME even with personal data off.
+// On the next turn only the known match in plain text supplies its value.
+func TestSignedKnownRuleWithoutPersonal(t *testing.T) {
+	const value = "v7QkAb12"
+	const ref = `{"messages":[{"role":"user","content":"ref=v7QkAb12"}]}`
+	for _, c := range []struct{ name, body string }{
+		{"anthropic", `{"messages":[{"role":"user","content":"plain v7QkAb12"},{"role":"assistant","content":[{"type":"thinking","thinking":"ref=v7QkAb12_suffix","signature":"v7QkAb12"}]}]}`},
+		{"gemini", `{"contents":[{"role":"user","parts":[{"text":"plain v7QkAb12"}]},{"role":"model","parts":[{"text":"ref=v7QkAb12_suffix","thought":true,"thoughtSignature":"v7QkAb12"}]}]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := signedMemoDir(t)
+			o := Options{Secrets: true, Route: c.name, Rules: []Rule{{Kind: "username", Regex: `ref=(v7QkAb12)`}}}
+			f := standInOf(value)
+			checkSignedHistory(t, o, ref, strings.ReplaceAll(ref, value, f))
+			want := strings.Replace(c.body, value, f, 2) // leave the signature untouched
+			check := func(action, expected string) {
+				t.Helper()
+				var hits []Hit
+				opts := o
+				if action != "" {
+					opts.Actions = map[string]string{"USERNAME": action}
+				}
+				opts.Seen = func(h Hit) { hits = append(hits, h) }
+				checkSignedHistory(t, opts, c.body, expected)
+				if len(hits) != 1 || hits[0].Kind != "USERNAME" || hits[0].By != ByKnown || hits[0].Action != action {
+					t.Fatalf("known rule hits: %+v", hits)
+				}
+			}
+			check("", want)
+			check("", want)
+			restartRedact(t, dir)
+			check("", want)
+			check(Warn, c.body)
+			check(Block, want)
+			off := o
+			off.Secrets = false
+			checkSignedHistory(t, off, c.body, c.body)
+			allowed := o
+			allowed.Route = "new"
+			allowed.Allow = []string{value}
+			checkSignedHistory(t, allowed, c.body, c.body)
+			check("", want)
+		})
+	}
+}
+
 func TestSignedUserNameInPrompt(t *testing.T) {
 	o := Options{Personal: true, Kinds: map[string]bool{"userhost": true}}
 	const request = `{"messages":[{"role":"user","content":"%s"},{"role":"assistant","content":[{"type":"thinking","thinking":"%s","signature":"Eqk1"}]}]}`
@@ -1258,6 +1304,18 @@ func TestSignedUserNameAndSecret(t *testing.T) {
 		const request = `{"messages":[{"role":"user","content":"/home/%s/work"},` +
 			`{"role":"assistant","content":[%s,{"type":"thinking","thinking":"x%sY /home/%s/src","signature":"Eqk1"}]}]}`
 		check(t, fmt.Sprintf(request, "buildbot", tool, "buildbot", "buildbot"), fmt.Sprintf(request, login, call, key, login))
+	})
+	t.Run("known rule", func(t *testing.T) {
+		Forget()
+		defer Forget()
+		opts := Options{Secrets: true, Rules: []Rule{{Kind: "username", Regex: `ref=(buildbot)`}}}
+		checkSignedHistory(t, opts, tokenLogin, strings.ReplaceAll(tokenLogin, "buildbot", login))
+		const request = `{"messages":[{"role":"user","content":"plain %s"},` +
+			`{"role":"assistant","content":[%s,` + thinking + `]}]}`
+		body := fmt.Sprintf(request, "buildbot", tool, "buildbot")
+		for range 2 {
+			checkSignedHistory(t, opts, body, fmt.Sprintf(request, login, call, key))
+		}
 	})
 
 	// A user can name a secret rule USERNAME too.

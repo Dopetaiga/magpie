@@ -764,6 +764,12 @@ the key's leaves the call as asked, with a log line (`compactRefused`).
      without adding a secret record. With Secrets off, a secret history can't override
      the login's bounds (`TestSignedLoginSecretKinds`).
 
+     A user rule can name a secret `USERNAME` even with personal data off.
+     When that rule supplies a known match masked in ordinary text, the
+     value stays masked inside words in signed text, including after a
+     restart. A warning or an allowed value supplies no replacement
+     (`TestSignedKnownRuleWithoutPersonal`).
+
      When the request also masks a tool key, its placeholder still goes
      inside a word on every send. The login's stand-in can protect that
      secret there only if no independent replacement was made this time.
