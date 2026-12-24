@@ -1173,12 +1173,13 @@ func asAdaptive(body []byte) []byte {
 // PackyCode reject it with 400 "enabled.budget_tokens: Field required",
 // #10995). Runs after thinkingAsTaken so adaptive-only Claudes become adaptive
 // without a budget, and clamps the budget below max_tokens when set.
-func withThinkingBudget(body []byte) []byte {
+func withThinkingBudget(p provider.Provider, path string, body []byte) []byte {
 	th := topGet(body, "thinking")
 	if th.Get("type").String() != "enabled" {
 		return body
 	}
-	if bt := th.Get("budget_tokens"); bt.Exists() && bt.Int() > 0 {
+	bt := th.Get("budget_tokens")
+	if bt.Int() > 0 || !bt.Exists() && qwenPlanStreamsWithEffort(p, path, body) {
 		return body
 	}
 	budget := budgetOf(effortOf(outputConfigEffort(body)))
@@ -1197,6 +1198,22 @@ func withThinkingBudget(body []byte) []byte {
 	}
 	thinking["budget_tokens"] = budget
 	return withFields(body, map[string]any{"thinking": thinking})
+}
+
+// Qwen Token Plan refuses a streamed Messages request with both effort
+// and a budget (#11367). Only the request's own effort counts here,
+// unlike outputConfigEffort which also reads earlier turns.
+func qwenPlanStreamsWithEffort(p provider.Provider, path string, body []byte) bool {
+	// A preset can go through a relay. If the user split its endpoints,
+	// only the Messages host tells us where this request goes.
+	if provider.HostOf(p.Base(provider.Anthropic)) != qwenPlanHost &&
+		(p.Preset != "qwen-token-plan" || p.UpstreamOrigin() == "") {
+		return false
+	}
+	if countsTokens(path) || p.AsksWhole() || topGet(body, "stream").Type != gjson.True {
+		return false
+	}
+	return strings.TrimSpace(topGet(body, "output_config").Get("effort").Str) != ""
 }
 
 // claudeLine finds a Claude model's family and version however a relay
