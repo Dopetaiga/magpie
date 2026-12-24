@@ -66,7 +66,7 @@ function artifactsPage() {
     inp.placeholder = placeholder || "";
     const cancel = el("button", "text", t("Cancel"));
     cancel.type = "button";
-    const ok = el("button", "primary", confirmText || t("Save"));
+    const ok = el("button", "text primary", confirmText || t("Save"));
     ok.type = "submit";
     box.append(el("h3", "", title), inp);
     if (hint) box.append(el("p", "art-dhint", hint));
@@ -98,7 +98,7 @@ function artifactsPage() {
     const dlg = el("dialog", "art-dialog");
     const box = el("div", "art-dbox");
     const body = el("div", "art-srows");
-    const close = el("button", "primary", t("Close"));
+    const close = el("button", "text primary", t("Close"));
     close.type = "button";
     const renderBody = () => {
       body.textContent = "";

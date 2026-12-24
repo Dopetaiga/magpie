@@ -126,6 +126,37 @@ async function openPage(browser, { lang, web, width, items, off = [], agents, ho
   return { context, page, errors, got };
 }
 
+// Flex stretch can give a bare submit button the same height as Cancel.
+// Compare its paint and padding with the theme's standard primary button.
+async function checkPrimaryAction(button, name) {
+  await button.page().mouse.move(0, 0);
+  const { actual, expected, cancel } = await button.evaluate(async (b) => {
+    await document.fonts.ready;
+    await Promise.all(b.parentElement.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {})));
+    const style = (el) => {
+      const s = getComputedStyle(el);
+      return { background: s.backgroundColor, color: s.color, padding: s.padding };
+    };
+    const reference = document.createElement("button");
+    reference.className = "text primary";
+    reference.hidden = true;
+    document.body.append(reference);
+    const expected = style(reference);
+    reference.remove();
+    const other = b.form?.querySelector("button[type=button]");
+    const box = b.getBoundingClientRect(), peer = other?.getBoundingClientRect();
+    return {
+      actual: style(b), expected,
+      cancel: other && { background: style(other).background, aligned: box.top === peer.top && box.height === peer.height },
+    };
+  });
+  assert.deepEqual(actual, expected, name);
+  assert.notEqual(actual.padding, "0px", name);
+  if (cancel) {
+    assert.notEqual(cancel.background, actual.background, name);
+    assert.ok(cancel.aligned, name);
+  }
+}
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`${engine}: a shared link is copied with the title in front, this computer's own without`, async (t) => {
@@ -156,6 +187,55 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   for (const lang of Object.keys(words)) {
     const w = words[lang];
+    test(`${engine} ${lang}: Artifacts dialogs highlight the primary action and only submit on request`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const { context, page, errors } = await openPage(browser, { lang, web: false, width: 960, items: [{ ...artifacts[0], dbDocs: 2 }] });
+      const writes = [];
+      await page.route((url) => /^\/api\/artifacts\/(import|share-site|clear)$/.test(url.pathname), (route) => {
+        const req = route.request(), endpoint = new URL(req.url()).pathname, body = req.postDataJSON();
+        writes.push([req.method(), endpoint, body]);
+        return route.fulfill({ json: endpoint.endsWith("/import") ? { artifact: artifacts[1] } : body });
+      });
+      const [importLink, server, storage] = await page.evaluate(() => [t("Import shared URL"), t("Share server"), t("Storage & data…")]);
+      const quick = (name) => page.locator("#artQuick").getByRole("button", { name, exact: true });
+      const dialog = page.locator("dialog.art-dialog");
+      const input = dialog.locator("input");
+      const submit = dialog.locator("button[type=submit]");
+      const cancel = dialog.locator(".art-dacts button[type=button]");
+      const shareSite = "https://share.example.test";
+      const prompts = [[importLink, LINK], [server, shareSite]];
+
+      for (const [name, url] of prompts) {
+        await quick(name).click();
+        await input.fill(url);
+        await checkPrimaryAction(submit, name);
+        await cancel.click();
+        await dialog.waitFor({ state: "detached" });
+        assert.deepEqual(writes, [], `cancelled ${name}`);
+      }
+      await page.locator("#view-artifacts .art-more").click();
+      await page.locator(".row-menu .rm-item", { hasText: storage }).click();
+      const close = dialog.locator(".art-dacts button");
+      await checkPrimaryAction(close, storage);
+      await close.click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(writes, [], "closing storage leaves the data alone");
+
+      for (const [name, url] of prompts) {
+        await quick(name).click();
+        await input.fill(` ${url} `);
+        await submit.click();
+        await dialog.waitFor({ state: "detached" });
+      }
+      assert.deepEqual(writes, [
+        ["POST", "/api/artifacts/import", { url: LINK }],
+        ["POST", "/api/artifacts/share-site", { url: shareSite }],
+      ]);
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
     test(`${engine} ${lang}: Artifacts lists, opens, copies, opens a version and deletes`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       t.after(() => browser.close());
