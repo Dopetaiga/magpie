@@ -91,6 +91,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=providers");
         await page.locator(".row.provider", { hasText: "Remote magpie" }).first().click();
         await page.locator('.editor .accts.keys .acc[data-account-id="bbbbbbbbbb"] .proto').waitFor({ state: "attached" });
+        // keyspend.js can add the spend cap pills after the protocol pickers.
+        // Wait for all three so none arrives between the two measurements.
+        const keyIds = ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"];
+        await page.waitForFunction((ids) => ids.every((id) =>
+          document.querySelector(`.editor .accts.keys .acc[data-account-id="${id}"] > .aspend`)), keyIds);
 
         const check = async (id, hovered) => {
           const row = page.locator(`.editor .accts.keys .acc[data-account-id="${id}"]`);
@@ -126,7 +131,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
         // the pointer moves nothing: every control where it was off the row
         const where = (m) => m.els.map((e) => `${e.cls.split(" ")[0]}@${Math.round(e.left - m.card.left)},${Math.round(e.top - m.card.top)},${Math.round(e.right - e.left)}`).join(" | ");
-        for (const id of ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]) {
+        for (const id of keyIds) {
           const off = await check(id, false);
           const on = await check(id, true);
           assert.equal(where(on), where(off), `${id}: the row is laid out otherwise under the pointer`);
