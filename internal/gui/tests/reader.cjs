@@ -111,7 +111,9 @@ async function wheeled(page, id, dy) {
     const r = v.getBoundingClientRect();
     const scrolls = (e) => e.scrollHeight > e.clientHeight && /auto|scroll/.test(getComputedStyle(e).overflowY);
     for (let fy = 0.5; fy < 1; fy += 0.1) for (const fx of [0.5, 0.15, 0.85, 0.02]) for (const s of [1, -1]) {
-      const x = r.left + r.width * fx, y = r.top + r.height * (s > 0 ? fy : 1 - fy);
+      // Hit-test the same whole pixel we wheel over. A fractional point
+      // just past a list's foot can still send the wheel to the list (#11378).
+      const x = Math.floor(r.left + r.width * fx), y = Math.floor(r.top + r.height * (s > 0 ? fy : 1 - fy));
       let e = document.elementFromPoint(x, y);
       if (!e || !v.contains(e)) continue;
       while (e !== v && !scrolls(e)) e = e.parentElement;
