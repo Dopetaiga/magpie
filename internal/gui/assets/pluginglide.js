@@ -144,27 +144,21 @@
 // held at the top of the view as the cards scroll (the owner, 12-20;
 // plugins.css .pm-hold): whether it is held now (its band shown), its
 // height (the room a control reached with Tab stops under) and the view's
-// padding, which its band reaches over and never past. plugins.js makes
-// the bar again on every draw; the one in the page is watched.
+// padding, which its band reaches over and never past. At the other end
+// Tab needs room for Discover's install box, taller when its label wraps.
 (() => {
   const page = document.getElementById("view-plugins");
   if (!page) return;
-  let bar = null, padTop = 0;
+  let bar, manual, padTop = 0;
   const room = new ResizeObserver(() => hold(true));
   const hold = (measure) => {
-    const now = page.querySelector(".pm-bar");
-    if (now !== bar) {
-      if (bar) room.unobserve(bar);
-      if (now) room.observe(now);
-      bar = now;
-      measure = true;
-    }
     if (measure) {
       page.classList.toggle("pm-hold", !!bar);
       const cs = getComputedStyle(page);
       padTop = parseFloat(cs.paddingTop) || 0;
-      for (const [k, v] of [["pt", cs.paddingTop], ["pl", cs.paddingLeft], ["pr", cs.paddingRight]]) page.style.setProperty("--pm-" + k, v);
+      for (const [k, v] of [["pt", cs.paddingTop], ["pl", cs.paddingLeft], ["pr", cs.paddingRight], ["pb", cs.paddingBottom]]) page.style.setProperty("--pm-" + k, v);
       if (bar) page.style.setProperty("--pm-held-h", bar.offsetHeight + "px");
+      page.style.setProperty("--pm-manual-h", (manual?.offsetHeight || 0) + "px");
     }
     // held: at the top it is held at (under the view's top padding), the
     // page scrolled
@@ -172,11 +166,20 @@
     bar?.classList.toggle("stuck", stuck);
     page.classList.toggle("pm-barheld", stuck);
   };
-  room.observe(page);
-  // a draw puts a new bar in, or takes it out (another tab, a search)
-  new MutationObserver(() => {
-    if (page.querySelector(".pm-bar") !== bar) hold();
-  }).observe(page, { childList: true, subtree: true });
+  // A draw can replace the box while keeping the same bar, or take both
+  // out (another tab, a search).
+  const watch = () => {
+    const strip = page.querySelector(".pm-bar"), box = page.querySelector(".pm-manual");
+    if (strip === bar && box === manual) return;
+    room.disconnect();
+    room.observe(page);
+    bar = strip;
+    manual = box;
+    if (bar) room.observe(bar);
+    if (manual) room.observe(manual);
+    hold(true);
+  };
+  new MutationObserver(watch).observe(page, { childList: true, subtree: true });
   page.addEventListener("scroll", () => hold(), { passive: true });
-  hold(true);
+  watch();
 })();

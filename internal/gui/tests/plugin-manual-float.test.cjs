@@ -95,6 +95,87 @@ async function scrollTo(page, f) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": Discover's filters pass behind Install and come into sight on Tab", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 885, height: 800 }, reducedMotion: "reduce" });
+    page.setDefaultNavigationTimeout(60000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", server("zh"));
+    const counts = Object.fromEntries(listings.map((l, i) => [l.package, { users: 100 - i, likes: 50 - i }]));
+    await page.route("**/api/plugins/counts*", (r) => r.fulfill({ json: { plugins: counts, liked: [] } }));
+    await page.goto("http://magpie.test/?view=plugins");
+    const view = page.locator("#view-plugins.pm-hold");
+    await view.locator(".pm-rank .pm-rrow").first().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const sort = view.locator(".pm-bar .pm-pop").last();
+    const box = view.locator(".pm-manual"), install = box.locator("button[type=submit]");
+
+    // Put Sort under the middle of Install, wherever this engine laid out
+    // the week's picks (#11081, #11487). A locator click would scroll it.
+    const s = await sort.boundingBox(), b = await install.boundingBox();
+    const resizeBy = (dy) => {
+      const { width, height } = page.viewportSize();
+      return page.setViewportSize({ width, height: Math.round(height + dy) });
+    };
+    await resizeBy(s.y + s.height / 2 - b.y - b.height / 2);
+    const { x, y } = await install.evaluate((button) => {
+      const r = button.getBoundingClientRect();
+      window.submits = 0;
+      button.form.addEventListener("submit", () => window.submits++);
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    assert.ok(await sort.evaluate((e, [x, y]) => document.elementsFromPoint(x, y).includes(e), [x, y]), "Sort crosses Install");
+    assert.equal(await view.evaluate((v) => v.scrollTop), 0);
+    await page.mouse.click(x, y);
+    assert.deepEqual(await page.evaluate(() => ({
+      submits: window.submits, sortOpen: !!document.querySelector(".pm-sortmenu"),
+      scroll: document.querySelector("#view-plugins").scrollTop,
+    })), { submits: 1, sortOpen: false, scroll: 0 });
+    for (const part of [".pm-mlabel", ".pm-minput", ".pm-browse"]) {
+      assert.ok(await box.locator(part).evaluate((e) => {
+        const r = e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }), part + " is above the filters");
+    }
+
+    // With the label on its own line, even the top of the box can hide
+    // the lower edge of a button the browser considers in sight.
+    await page.setViewportSize({ width: 320, height: 800 });
+    const narrow = await sort.boundingBox(), foot = await box.boundingBox();
+    const label = await box.locator(".pm-mlabel").boundingBox();
+    assert.ok(label.y + label.height <= (await install.boundingBox()).y, "the label wrapped");
+    await resizeBy(narrow.y + narrow.height - foot.y - 2);
+    const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+    await view.locator(".pm-bar .pm-pop").first().evaluate((e) => e.focus({ preventScroll: true }));
+    for (const key of [tab, "Shift+" + tab]) {
+      const covered = await sort.evaluate((e) => {
+        const r = e.getBoundingClientRect(), top = document.querySelector(".pm-manual").getBoundingClientRect().top;
+        return r.top < top && r.bottom > top;
+      });
+      assert.ok(covered, key + " starts with Sort partly covered");
+      await page.keyboard.press(key);
+      assert.ok(await sort.evaluate((e) => {
+        const r = e.getBoundingClientRect(), x = r.left + r.width / 2;
+        return e.matches(":focus-visible") && getComputedStyle(e).outlineStyle !== "none" &&
+          [r.top + 1, r.top + r.height / 2, r.bottom - 1].every((y) => e.contains(document.elementFromPoint(x, y)));
+      }), key + " reveals the focused Sort button");
+      await page.keyboard.press("Enter");
+      await page.locator(".pm-sortmenu").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator(".pm-sortmenu").waitFor({ state: "detached" });
+      if (key === tab) {
+        // Tab past Sort, then wheel back so Shift+Tab has to reveal it too.
+        await page.keyboard.press(tab);
+        await page.mouse.move(160, 200);
+        await page.mouse.wheel(0, -2000);
+        await page.waitForFunction(() => document.querySelector("#view-plugins").scrollTop === 0);
+      }
+    }
+    assert.deepEqual(errors, []);
+  });
+
   test(engine + ": Discover's install box stays in sight over many plugins", async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
     t.after(() => browser.close());

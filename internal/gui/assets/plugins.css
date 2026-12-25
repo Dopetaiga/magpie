@@ -326,14 +326,23 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
    reaches into the gaps round it and the view's padding below; at the end
    of the list it is back in its place, above the registry line. The strip
    is the box's ::before, which a sticky box paints over its own border, so
-   the dashed border is drawn by its ::after. The strip takes the pointer, so
-   a press on it never reaches a card hidden under it */
-.pm-manual { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; flex-wrap: wrap; --bleed-l: 12px; }
+   the dashed border is drawn by its ::after. It sits above the kind strip
+   too, so a press on Install never opens Sort as it passes underneath */
+.pm-manual { position: sticky; bottom: 0; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; flex-wrap: wrap; --bleed-l: 12px; }
 body.window .pm-manual { --bleed-l: 16px; }
-.pm-manual::before { content: ""; position: absolute; z-index: -1; top: -11px; bottom: -13px; left: calc(-1 * var(--bleed-l)); right: calc(var(--bar, 0px) - 12px); background: var(--ground); }
+.pm-manual::before { content: ""; position: absolute; z-index: -1; top: calc(-1 * var(--pm-bleed)); bottom: -13px; left: calc(-1 * var(--bleed-l)); right: calc(var(--bar, 0px) - 12px); background: var(--ground); }
 .pm-manual::after { content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit; border: 1px dashed var(--line); }
-/* a card reached with Tab stops above the box, not under it */
-#view-plugins { scroll-padding-bottom: 76px; }
+/* When the label wraps, give the filters' focus rings room above the box
+   and its strip (pluginglide.js). Extra padding on the view itself would
+   scroll it further on every keystroke in the install field. */
+#view-plugins {
+  --pm-bleed: 11px;
+  --pm-tab-room: 76px;
+  scroll-padding-bottom: var(--pm-tab-room);
+}
+#view-plugins .pm-bar button {
+  scroll-margin-bottom: max(0px, calc(var(--pm-pb, 0px) + var(--pm-manual-h, 0px) + var(--pm-bleed) + var(--ring-room) - var(--pm-tab-room)));
+}
 .pm-mlabel { min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
 .pm-registry { display: flex; align-items: center; gap: 8px; padding: 4px 12px 0; flex-wrap: wrap; font-size: 12px; min-width: 0; }
 .pm-reg-url { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
