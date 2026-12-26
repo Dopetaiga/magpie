@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -215,6 +217,67 @@ func TestHeldListRecoveryAcrossHomes(t *testing.T) {
 	}
 	if es := heldEntries(func() []Entry { return nil }); len(es) != 0 {
 		t.Fatalf("kept %q across environments", es[0].ID)
+	}
+}
+
+// The first reader can lose its call between taking the stamp and
+// looking in kept. It then reads another home's entries. Let it finish
+// before the new reader back home, in the very same kept window.
+func TestHeldEntriesChangeHomeAfterStamp(t *testing.T) {
+	const home = "MAGPIE_HOLD_TEST"
+	t.Setenv(home, "one")
+	release := holdForRecovery(t)
+	read, resume, done := make(chan string, 1), make(chan struct{}), make(chan struct{})
+	kept.Lock()
+	go func() {
+		defer close(done)
+		heldEntries(func() []Entry {
+			id := os.Getenv(home)
+			read <- id
+			<-resume
+			return []Entry{{ID: id}}
+		})
+	}()
+	finish := sync.OnceFunc(func() { close(resume); <-done })
+	defer finish()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		held.Lock()
+		stamped := !held.stampAt.IsZero()
+		held.Unlock()
+		if stamped {
+			break
+		}
+		if time.Now().After(deadline) {
+			kept.Unlock()
+			t.Fatal("the first reader never took its stamp")
+		}
+		runtime.Gosched()
+	}
+	release()
+	t.Setenv(home, "two")
+	release = Hold()
+	kept.Unlock()
+	id := <-read
+	release()
+	if id != "two" {
+		t.Fatalf("the first reader saw %q, want two", id)
+	}
+	t.Setenv(home, "one")
+	defer Hold()()
+	es := heldEntries(func() []Entry {
+		finish()
+		return []Entry{{ID: "one"}}
+	})
+	if got := es[0].ID; got != "one" {
+		t.Errorf("new reader built one but returned %q", got)
+	}
+	again := func() []Entry { return []Entry{{ID: "rebuilt"}} }
+	if got := heldOf("entries", again)[0].ID; got != "one" {
+		t.Errorf("held %q after returning home, want one", got)
+	}
+	heldFor = 0
+	if got := heldEntries(again)[0].ID; got != "one" {
+		t.Errorf("kept %q after returning home, want one", got)
 	}
 }
 

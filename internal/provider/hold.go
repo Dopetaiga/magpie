@@ -299,12 +299,18 @@ const heldRounds = 3
 // then one of them builds again (#5104). Outside a request every caller
 // builds, as before.
 func heldOf[T any](key string, build func() T) T {
+	return heldWithCall(key, func(*heldCall) T { return build() })
+}
+
+// heldWithCall gives build the call it joined, or nil when building
+// independently. Looking it up later can give another request's call.
+func heldWithCall[T any](key string, build func(*heldCall) T) T {
 	var c, timedOut *heldCall
 	held.Lock()
 	for round := 0; ; round++ {
 		if held.holds == 0 {
 			held.Unlock()
-			return build()
+			return build(nil)
 		}
 		heldFreshLocked(false)
 		if h, ok := held.built[key]; ok && time.Since(h.at) < heldFor {
@@ -322,11 +328,11 @@ func heldOf[T any](key string, build func() T) T {
 		}
 		held.Unlock()
 		if round == heldRounds || timedOut != nil { // never wait on a replacement after a timeout
-			return build()
+			return build(nil)
 		}
 		if !c.wait(heldWait) {
 			if key != "all" && key != "entries" {
-				return build()
+				return build(nil)
 			}
 			// Resolving a group waited on the same two builds over and
 			// over (#11596). Look again: a result may be ready, or a
@@ -372,7 +378,7 @@ func heldOf[T any](key string, build func() T) T {
 		held.Unlock()
 		c.building.end()
 	}()
-	v = build()
+	v = build(c)
 	built = true
 	return v
 }
@@ -456,8 +462,8 @@ func (c *heldCall) wait(d time.Duration) bool {
 
 func heldEntries(build func() []Entry) []Entry {
 	// clipped: a caller's append copies
-	return heldOf("entries", func() []Entry {
-		return keptOf("entries", func() []Entry {
+	return heldWithCall("entries", func(c *heldCall) []Entry {
+		return keptFit("entries", c, nil, func() []Entry {
 			entriesBuilt.Add(1)
 			return slices.Clip(build())
 		})
@@ -495,7 +501,7 @@ var kept struct {
 // keptOf is what build gives, kept across requests (kept) while one holds
 // the catalog, and built afresh outside one.
 func keptOf[T any](key string, build func() T) T {
-	return keptFit(key, func(any) bool { return true }, build)
+	return keptFit(key, nil, nil, build)
 }
 
 // Kept is keptOf for another package's list made from the catalog: kept
@@ -504,42 +510,61 @@ func keptOf[T any](key string, build func() T) T {
 // only for reading.
 func Kept[T any](key string, build func() T) T { return keptOf(key, build) }
 
-// keptFit is keptOf, taking what is kept only where fits says it is
-// still the one wanted.
-func keptFit[T any](key string, fits func(any) bool, build func() T) T {
+// For entries, check the call under both locks before changing kept,
+// even to start a new window. A change of home and back can leave the
+// stamp unchanged. Take kept first and release both before discovery.
+func lockKept(key string, c *heldCall, st *Stamp) bool {
+	kept.Lock()
+	if key != "entries" {
+		return true
+	}
+	held.Lock()
+	if c != nil && heldFlight[key] == c && held.holds > 0 &&
+		held.gen == st.gen && filememo.Gen() == st.fgen && held.env == st.env {
+		return true
+	}
+	unlockKept(key)
+	return false
+}
+
+func unlockKept(key string) {
+	if key == "entries" {
+		held.Unlock()
+	}
+	kept.Unlock()
+}
+
+// keptFit is keptOf, taking what is kept only where fits, if given,
+// says it is still the one wanted.
+func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T) T {
 	if !holdingNow() {
 		return build()
 	}
 	st := StampNow()
-	kept.Lock()
+	if !lockKept(key, c, &st) {
+		return build()
+	}
 	if kept.stamp != st || time.Since(kept.at) >= keptFor {
 		kept.stamp, kept.at, kept.of = st, time.Now(), nil
 	}
-	if v, ok := kept.of[key]; ok && fits(v) {
-		kept.Unlock()
+	if v, ok := kept.of[key]; ok && (fits == nil || fits(v)) {
+		unlockKept(key)
 		return v.(T)
 	}
 	at := kept.at
-	kept.Unlock()
-	var entries *heldCall
-	if key == "entries" {
-		held.Lock()
-		entries = heldFlight[key]
-		held.Unlock()
-	}
+	unlockKept(key)
 	// built from what is there after st was taken: never older than st,
 	// and a write meanwhile moves the stamp the next look takes
 	v := build()
-	if entries != nil && (entries.building.isOver() || !holdingNow()) {
-		return v // the call ended or changed homes during discovery
+	if !lockKept(key, c, &st) {
+		return v
 	}
-	kept.Lock()
 	if kept.stamp == st && (key != "entries" || kept.at == at) {
 		// A waiter can have finished the entries first (#11596). Keep
 		// that answer for the rest of its window, even under a new Hold.
 		if key == "entries" && kept.of[key] != nil {
 			ready := kept.of[key]
-			kept.Unlock()
+			unlockKept(key)
 			return ready.(T)
 		}
 		if kept.of == nil {
@@ -548,7 +573,7 @@ func keptFit[T any](key string, fits func(any) bool, build func() T) T {
 		kept.of[key] = v
 		armStaleSweep()
 	}
-	kept.Unlock()
+	unlockKept(key)
 	return v
 }
 
@@ -685,7 +710,7 @@ func heldFrom[T any](key string, entries []Entry, build func([]Entry) T) T {
 	}
 	gen := held.gen
 	held.Unlock()
-	f := keptFit(key, func(v any) bool {
+	f := keptFit(key, nil, func(v any) bool {
 		f, ok := v.(fromEntries[T])
 		return ok && f.at == at && f.n == len(entries)
 	}, func() fromEntries[T] { return fromEntries[T]{at, len(entries), build(entries)} })
