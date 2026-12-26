@@ -174,6 +174,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const page = await open("http://magpie.test/?view=usage", { width, height: 760 }, posts);
         const me = '.quota-credits[data-user="Me@example.com"]';
         await page.locator(me).waitFor();
+        // quotaall.js can draw the accounts' summary above the switch after the row appears.
+        await page.locator(`.subscription-card[data-provider="opendesign"]:has(${me}) > .quota-all`).waitFor();
         assert.equal(await page.locator(".quota-credits").count(), 1, "only Open Design's accounts in full have the say; Kimi Work's doesn't");
         assert.equal(await text(page.locator(me + " .ar-say")), w.off);
         const sw = page.locator(me + " .use-credits");
@@ -209,6 +211,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the tab, opened, reads the accounts again and draws its cards anew
         // when they come: what follows is about the cards drawn from that
         await panel.waitForFunction(() => !quotasLoading);
+        await panel.locator(`.pq-group[data-provider="opendesign"]:has(${psel}) > .quota-all`).waitFor();
         assert.equal(await panel.locator(".pq-credits").count(), 1, "only the Open Design account in sight has it");
         assert.equal(await text(panel.locator(psel + " .ar-say")), w.off);
         assert(await fits(panel, psel, ".pq-card"), `the say fits the panel's card at ${width}px`);
