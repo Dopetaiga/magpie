@@ -17,6 +17,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { scrollStill } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const qianfan = (many) => ({
@@ -67,11 +68,30 @@ const want = {
 // .holds comes and goes with the wheel (app.js), and is no scroll
 const scrolled = (page) => page.evaluate(() => [window.scrollY, ...[...document.querySelectorAll("*")].filter((e) => e.scrollTop > 0).map((e) => `${e.className.replace(/\s*\bholds\b/, "")}:${e.scrollTop}`)].join(" "));
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-async function reach(page, row) {
-  await page.mouse.move(200, 300);
-  for (let i = 0; i < 30 && !(await row.evaluate((e) => e.getBoundingClientRect().bottom < innerHeight - 160)); i++) await page.mouse.wheel(0, 200);
-  await page.waitForTimeout(200);
-  await row.hover();
+async function reach(page, row, target = row) {
+  const body = page.locator("#modal .ebody");
+  // Leave room to open the fold and drag its bookmarklet. Once open, a
+  // hover on the fold alone can leave the top of the key above the editor.
+  const position = () => row.evaluate((e) => {
+    const b = e.closest(".ebody"), view = b.getBoundingClientRect(), r = e.getBoundingClientRect();
+    const bottom = Math.min(view.bottom, innerHeight - 160);
+    const dy = Math.round((r.top + r.bottom) / 2 - (view.top + bottom) / 2);
+    return { inside: r.top >= view.top && r.bottom < bottom, scroll: b.scrollTop, dy };
+  });
+  await body.hover();
+  let at = await position();
+  for (let i = 0; i < 30 && !at.inside && at.dy; i++) {
+    // Aim for the middle on the last step. A wheel can return before
+    // even its first frame, so wait for movement before checking for rest.
+    await page.mouse.wheel(0, Math.max(-200, Math.min(200, at.dy)));
+    await page.waitForFunction((was) => document.querySelector("#modal .ebody").scrollTop !== was, at.scroll);
+    await scrollStill(body);
+    at = await position();
+  }
+  assert(at.inside, "could not bring the key's row into the editor");
+  await target.hover();
+  await scrollStill(body);
+  assert((await position()).inside, "the key's row left the editor on hover");
 }
 const posted = async (page, posts, n = 1) => { for (let i = 0; i < 60 && posts.length < n; i++) await page.waitForTimeout(50); };
 
@@ -142,7 +162,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await row.locator("input.key-value-in").count(), 1, "the key's box closed under a drag of the bookmarklet");
         // the steps can run past the window's foot (de at 420px): the wheel
         // brings them, as it would for whoever reads them
-        await reach(page, fold);
+        await reach(page, row, fold);
         const near = await scrolled(page);
         const paste = fold.getByLabel(w.paste, { exact: true });
         assert.equal(await paste.getAttribute("type"), "password");
