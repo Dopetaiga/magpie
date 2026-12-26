@@ -52,6 +52,63 @@ func listInFlight() *heldCall {
 	return heldFlight["all"]
 }
 
+// Make the next stamp look at the files again without expiring a list
+// that has only just finished building.
+func expireStamp() {
+	held.Lock()
+	held.stampAt = time.Now().Add(-heldFor)
+	held.Unlock()
+}
+
+// A second reader has read the old file after timing out on the first.
+// A third reads the entries while the catalog has stayed held throughout.
+// The second can finish on either side of the third noticing the write.
+func TestHeldListRecoveryAcrossOutsideWrite(t *testing.T) {
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}})
+			first, release := stallProviderList(t)
+			start := StampNow()
+			old := allProviders()
+			if _, err := findIn(old, "kc"); err != nil {
+				t.Fatal(err)
+			}
+			resume, done := heldBuilding(t, "all", old)
+			finish := sync.OnceFunc(func() { resume(); <-done })
+			defer finish()
+			if when == "before" {
+				finish()
+			}
+			if err := os.WriteFile(Path(), []byte(`{"providers":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			expireStamp()
+			built := entriesBuilt.Load()
+			es := heldEntries(func() []Entry {
+				finish()
+				return buildEntries()
+			})
+			if now := StampNow(); now.roots[0] == start.roots[0] || now.gen != start.gen || now.fgen != start.fgen {
+				t.Fatal("expected only an outside write to the providers' file")
+			}
+			check := func(where string, es []Entry) {
+				if slices.ContainsFunc(es, func(e Entry) bool { return e.ID == "kc/k3.1-pro" }) {
+					t.Errorf("%s returned the removed model", where)
+				}
+			}
+			check("first look after the write", es)
+			first()
+			check("second look", providerEntries())
+			release()
+			defer Hold()()
+			check("next request", providerEntries())
+			if n := entriesBuilt.Load() - built; n != 1 {
+				t.Errorf("built entries %d times after the write, want 1", n)
+			}
+		})
+	}
+}
+
 // In #11596 each look at the list, even to spell a group's name, could
 // wait five seconds on the same build, past the 30s routing deadline.
 func TestHeldListRecoveredForAutoGroup(t *testing.T) {
@@ -242,7 +299,7 @@ func TestHeldEntriesChangeHomeAfterStamp(t *testing.T) {
 	defer finish()
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		held.Lock()
-		stamped := !held.stampAt.IsZero()
+		stamped := !held.stampAt.IsZero() && heldFlight["entries"] != nil
 		held.Unlock()
 		if stamped {
 			break

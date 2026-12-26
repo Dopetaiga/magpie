@@ -32,12 +32,13 @@ var held struct {
 	fgen uint64
 	// roots is the providers' and the settings' files as last looked at
 	roots [2]rootStamp
-	// stamp and stampEnv are StampNow's files and environment as a
-	// request holding the catalog last looked at them, at stampAt
-	// (stampNowFiles)
-	stamp    [3]rootStamp
-	stampEnv uint64
-	stampAt  time.Time
+	// stamp and stampEnv are the last files and environment seen by
+	// Hold or StampNow. stampAt is when all three files were checked.
+	stamp       [3]rootStamp
+	stampEnv    uint64
+	stampAt     time.Time
+	look        uint64 // a new request or a completed look at the files
+	catalogSeen bool
 }
 
 // rootStamp is a file's time and size, or that it wasn't there.
@@ -67,14 +68,15 @@ func heldFreshLocked(look bool) {
 	if !look {
 		return
 	}
-	for i, path := range [2]string{Path(), settings.Path()} {
+	paths := [2]string{Path(), settings.Path()}
+	for i, path := range paths {
 		if st := stampOf(path); st != held.roots[i] {
 			held.roots[i] = st
 			held.built = nil
 			heldSeq.Add(1)
-			filememo.Look(path)
 		}
 	}
+	observeListFilesLocked(held.env, paths[:], held.roots[:])
 }
 
 var environSeed = maphash.MakeSeed()
@@ -112,23 +114,12 @@ var heldFor = time.Second
 func Hold() (release func()) {
 	held.Lock()
 	if held.holds == 0 {
-		oldEnv, roots := held.env, held.roots
 		// what was built under another environment (a HOME or config
 		// folder of its own: a test's) isn't this one's
 		if env := environSum(); env != held.env {
 			held.built, held.env = nil, env
 		}
 		heldFreshLocked(true)
-		// A list still being read can span two homes or an outside
-		// write, even if a later request finds the old inputs again.
-		if oldEnv != held.env || roots != held.roots {
-			for _, key := range []string{"all", "entries"} {
-				if c := heldFlight[key]; c != nil {
-					delete(heldFlight, key)
-					c.building.end()
-				}
-			}
-		}
 		// a request's first StampNow looks at the files again
 		held.stampAt = time.Time{}
 	}
@@ -152,6 +143,41 @@ func Hold() (release func()) {
 		}
 		held.Unlock()
 	})
+}
+
+// Hold looks at providers and settings. StampNow looks at both and the
+// catalog, even while the requests holding them keep overlapping. A
+// provider removed while All was busy must not turn up in entries kept
+// for the new file. Compare with the last look by either reader.
+func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
+	held.look++
+	changed := env != held.stampEnv
+	if changed {
+		held.catalogSeen = false
+		held.stampEnv = env
+	}
+	for i, st := range roots {
+		if st != held.stamp[i] && (i < len(held.roots) || held.catalogSeen) {
+			changed = true
+			filememo.Look(paths[i])
+		}
+		held.stamp[i] = st
+	}
+	if len(roots) == len(held.stamp) {
+		held.catalogSeen = true
+	}
+	if !changed {
+		return
+	}
+	// Wake waiters and take the call away from every builder, even
+	// if a later look finds the old inputs again.
+	for _, key := range []string{"all", "entries"} {
+		delete(held.built, key)
+		if c := heldFlight[key]; c != nil {
+			delete(heldFlight, key)
+			c.building.end()
+		}
+	}
 }
 
 // Changed drops what is held: a provider, an account, a plugin or a
@@ -186,42 +212,45 @@ type Stamp struct {
 }
 
 // StampNow is the Stamp as things are now.
-func StampNow() Stamp {
-	held.Lock()
-	gen := held.gen
-	held.Unlock()
-	roots, env := stampNowFiles()
-	return Stamp{gen: gen, fgen: filememo.Gen(), env: env, roots: roots}
-}
+func StampNow() Stamp { return stampNow(false) }
 
 // stampLooks counts StampNow's looks at its files, for a test.
 var stampLooks atomic.Int64
 
-// stampNowFiles is the files' part of StampNow: looked at once by a
-// request holding the catalog and its overlapping ones, for heldFor at
-// most, as what is held is. KeptListing takes a stamp for every
-// provider, and its three stats a provider were most of what a
-// Providers page poll spent (~600 of them a poll with 200 providers).
+// stampNow looks at the files once for a request holding the catalog
+// and its overlapping ones, for heldFor at most, as what is held is.
+// KeptListing takes a stamp for every provider, and its three stats a
+// provider were most of what a Providers page poll spent (~600 of
+// them a poll with 200 providers).
 // Another process's write is seen by the next request, as Hold's look
 // sees it. The environment's sum is taken with them: summing it copied
 // the whole environment each time, ~6 MB of what a minute of polls
-// allocated.
-func stampNowFiles() ([3]rootStamp, uint64) {
+// allocated. An entries builder has already looked before joining
+// its call. It uses that look even if heldFor has since run out.
+func stampNow(looked bool) Stamp {
 	held.Lock()
-	roots, env, fresh := held.stamp, held.stampEnv, held.holds > 0 && !held.stampAt.IsZero() && time.Since(held.stampAt) < heldFor
-	held.Unlock()
-	if fresh {
-		return roots, env
+	gen, look := held.gen, held.look
+	if !held.stampAt.IsZero() && (looked || held.holds > 0 && time.Since(held.stampAt) < heldFor) {
+		st := Stamp{gen: gen, fgen: filememo.Gen(), env: held.stampEnv, roots: held.stamp}
+		held.Unlock()
+		return st
 	}
+	held.Unlock()
 	stampLooks.Add(1)
-	env = environSum()
-	roots = [3]rootStamp{stampOf(Path()), stampOf(settings.Path()), stampOf(catalog.CachePath())}
+	env := environSum()
+	paths := [3]string{Path(), settings.Path(), catalog.CachePath()}
+	roots := [3]rootStamp{stampOf(paths[0]), stampOf(paths[1]), stampOf(paths[2])}
 	held.Lock()
-	if held.holds > 0 {
-		held.stamp, held.stampEnv, held.stampAt = roots, env, time.Now()
+	if held.holds > 0 && look == held.look {
+		observeListFilesLocked(env, paths[:], roots[:])
+		held.stampAt = time.Now()
+	} else if held.holds > 0 && !held.stampAt.IsZero() {
+		// Another look finished first. Don't put back what we saw
+		// before it, even if it has since changed back.
+		roots, env = held.stamp, held.stampEnv
 	}
 	held.Unlock()
-	return roots, env
+	return Stamp{gen: gen, fgen: filememo.Gen(), env: env, roots: roots}
 }
 
 // Held is what build gives, built once while a request holds it (Hold),
@@ -306,8 +335,9 @@ func heldOf[T any](key string, build func() T) T {
 // independently. Looking it up later can give another request's call.
 func heldWithCall[T any](key string, build func(*heldCall) T) T {
 	var c, timedOut *heldCall
+	looked := false
 	held.Lock()
-	for round := 0; ; round++ {
+	for round := 0; ; {
 		if held.holds == 0 {
 			held.Unlock()
 			return build(nil)
@@ -316,6 +346,15 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		if h, ok := held.built[key]; ok && time.Since(h.at) < heldFor {
 			held.Unlock()
 			return h.v.(T)
+		}
+		// Look before joining a call: a change can end that call and
+		// the one it depends on. A hit above still needs no file look.
+		if key == "entries" && !looked && (held.stampAt.IsZero() || time.Since(held.stampAt) >= heldFor) {
+			held.Unlock()
+			StampNow()
+			looked = true
+			held.Lock()
+			continue
 		}
 		c = heldFlight[key]
 		if c == nil {
@@ -341,6 +380,8 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		} else if c.fresh {
 			return c.v.(T)
 		}
+		looked = false
+		round++
 		held.Lock()
 	}
 	c.builders++
@@ -362,9 +403,9 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 			held.Unlock()
 			return
 		}
-		// With a slow builder still out, wake waiters to read the held
-		// value. The slow builder keeps c until it returns.
-		if c.builders == 0 && fresh {
+		// List waiters look again under the lock. A file change can
+		// drop even a completed list before the waiter wakes.
+		if key != "all" && key != "entries" && fresh {
 			c.v, c.fresh = v, true
 		}
 		if held.holds > 0 && fresh {
@@ -537,10 +578,12 @@ func unlockKept(key string) {
 // keptFit is keptOf, taking what is kept only where fits, if given,
 // says it is still the one wanted.
 func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T) T {
-	if !holdingNow() {
+	// An entries call already has its stamp. lockKept checks whether
+	// the call and its hold still stand before using it.
+	if c == nil && !holdingNow() {
 		return build()
 	}
-	st := StampNow()
+	st := stampNow(c != nil)
 	if !lockKept(key, c, &st) {
 		return build()
 	}
