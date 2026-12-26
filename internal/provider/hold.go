@@ -173,10 +173,14 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	// if a later look finds the old inputs again.
 	for _, key := range []string{"all", "entries"} {
 		delete(held.built, key)
-		if c := heldFlight[key]; c != nil {
-			delete(heldFlight, key)
-			c.building.end()
-		}
+		dropCallLocked(key, heldFlight[key])
+	}
+}
+
+func dropCallLocked(key string, c *heldCall) {
+	if c != nil && heldFlight[key] == c {
+		delete(heldFlight, key)
+		c.building.end()
 	}
 }
 
@@ -212,7 +216,10 @@ type Stamp struct {
 }
 
 // StampNow is the Stamp as things are now.
-func StampNow() Stamp { return stampNow(false) }
+func StampNow() Stamp {
+	st, _ := stampNow(false)
+	return st
+}
 
 // stampLooks counts StampNow's looks at its files, for a test.
 var stampLooks atomic.Int64
@@ -227,30 +234,44 @@ var stampLooks atomic.Int64
 // the whole environment each time, ~6 MB of what a minute of polls
 // allocated. An entries builder has already looked before joining
 // its call. It uses that look even if heldFor has since run out.
-func stampNow(looked bool) Stamp {
+// The bool says whether a request can share what it reads.
+func stampNow(looked bool) (Stamp, bool) {
 	held.Lock()
 	gen, look := held.gen, held.look
 	if !held.stampAt.IsZero() && (looked || held.holds > 0 && time.Since(held.stampAt) < heldFor) {
 		st := Stamp{gen: gen, fgen: filememo.Gen(), env: held.stampEnv, roots: held.stamp}
 		held.Unlock()
-		return st
+		return st, true
 	}
 	held.Unlock()
-	stampLooks.Add(1)
-	env := environSum()
-	paths := [3]string{Path(), settings.Path(), catalog.CachePath()}
-	roots := [3]rootStamp{stampOf(paths[0]), stampOf(paths[1]), stampOf(paths[2])}
-	held.Lock()
-	if held.holds > 0 && look == held.look {
-		observeListFilesLocked(env, paths[:], roots[:])
-		held.stampAt = time.Now()
-	} else if held.holds > 0 && !held.stampAt.IsZero() {
-		// Another look finished first. Don't put back what we saw
-		// before it, even if it has since changed back.
-		roots, env = held.stamp, held.stampEnv
+	return readStamp(gen, look)
+}
+
+// Two readers can see different files and finish in either order.
+// If they disagree, look once more. Using the first to finish could
+// keep the new file's entries under the old file's stamp (#11596).
+func readStamp(gen, look uint64) (Stamp, bool) {
+	for retry := false; ; retry = true {
+		stampLooks.Add(1)
+		env := environSum()
+		paths := [3]string{Path(), settings.Path(), catalog.CachePath()}
+		roots := [3]rootStamp{stampOf(paths[0]), stampOf(paths[1]), stampOf(paths[2])}
+		held.Lock()
+		share := held.holds > 0
+		if share && look == held.look {
+			observeListFilesLocked(env, paths[:], roots[:])
+			held.stampAt = time.Now()
+		} else if share && (held.stampAt.IsZero() || held.stampEnv != env || held.stamp != roots) {
+			if !retry {
+				look = held.look
+				held.Unlock()
+				continue
+			}
+			share = false // another conflict: build independently
+		}
+		held.Unlock()
+		return Stamp{gen: gen, fgen: filememo.Gen(), env: env, roots: roots}, share
 	}
-	held.Unlock()
-	return Stamp{gen: gen, fgen: filememo.Gen(), env: env, roots: roots}
 }
 
 // Held is what build gives, built once while a request holds it (Hold),
@@ -351,9 +372,13 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		// the one it depends on. A hit above still needs no file look.
 		if key == "entries" && !looked && (held.stampAt.IsZero() || time.Since(held.stampAt) >= heldFor) {
 			held.Unlock()
-			StampNow()
-			looked = true
+			_, share := stampNow(false)
 			held.Lock()
+			if !share || held.stampAt.IsZero() {
+				held.Unlock()
+				return build(nil) // conflicting looks or a new request
+			}
+			looked = true
 			continue
 		}
 		c = heldFlight[key]
@@ -580,10 +605,21 @@ func unlockKept(key string) {
 func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T) T {
 	// An entries call already has its stamp. lockKept checks whether
 	// the call and its hold still stand before using it.
-	if c == nil && !holdingNow() {
+	if c == nil && (key == "entries" || !holdingNow()) {
 		return build()
 	}
-	st := stampNow(c != nil)
+	st, share := stampNow(c != nil)
+	if !share {
+		// A new Hold between joining the call and getting here can
+		// require a new look. Don't publish an uncertain read in
+		// either cache, or end a call that has since taken its place.
+		if c != nil {
+			held.Lock()
+			dropCallLocked(key, c)
+			held.Unlock()
+		}
+		return build()
+	}
 	if !lockKept(key, c, &st) {
 		return build()
 	}

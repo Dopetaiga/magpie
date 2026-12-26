@@ -60,6 +60,27 @@ func expireStamp() {
 	held.Unlock()
 }
 
+// Two looks start together. The first finishes before the second
+// stats the providers' file, which has since been replaced.
+func TestHeldListOverlappingFileChecks(t *testing.T) {
+	unprefixedHome(t, Provider{ID: "kc", Models: []string{"k3.1-pro"}})
+	stallProviderList(t)
+	held.Lock()
+	gen, look := held.gen, held.look
+	held.Unlock()
+	before := StampNow()
+	if err := os.WriteFile(Path(), []byte(`{"providers":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, share := readStamp(gen, look)
+	if !share || after == before || after.roots[0] != stampOf(Path()) || StampNow() != after {
+		t.Error("the later reader took the earlier file's stamp")
+	}
+	if listInFlight() != nil {
+		t.Error("still waiting on the list from before the write")
+	}
+}
+
 // A second reader has read the old file after timing out on the first.
 // A third reads the entries while the catalog has stayed held throughout.
 // The second can finish on either side of the third noticing the write.
