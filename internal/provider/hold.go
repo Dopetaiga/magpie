@@ -112,12 +112,23 @@ var heldFor = time.Second
 func Hold() (release func()) {
 	held.Lock()
 	if held.holds == 0 {
+		oldEnv, roots := held.env, held.roots
 		// what was built under another environment (a HOME or config
 		// folder of its own: a test's) isn't this one's
 		if env := environSum(); env != held.env {
 			held.built, held.env = nil, env
 		}
 		heldFreshLocked(true)
+		// A list still being read can span two homes or an outside
+		// write, even if a later request finds the old inputs again.
+		if oldEnv != held.env || roots != held.roots {
+			for _, key := range []string{"all", "entries"} {
+				if c := heldFlight[key]; c != nil {
+					delete(heldFlight, key)
+					c.building.end()
+				}
+			}
+		}
 		// a request's first StampNow looks at the files again
 		held.stampAt = time.Time{}
 	}
@@ -248,11 +259,13 @@ func heldKey(prefix, id string) string {
 
 // heldCall is a build in flight, for the callers that miss it together.
 type heldCall struct {
-	// building ends with the build. heldFlight is the whole process's, so
-	// its waiters can be outside a test's synctest bubble the build is in,
-	// or in one it isn't: they wait through inFlight, not on a channel the
-	// builder made (#8086).
+	// building ends when the call has an answer or is dropped. Waiters
+	// and builders can be in different synctest bubbles, so they meet
+	// through inFlight, not on a channel the builder made (#8086).
 	building *inFlight
+	// The list and its entries can have several builders after a timeout.
+	// The first fresh answer ends the wait for everyone.
+	builders int
 	// v is what it built, and fresh says nothing was written meanwhile
 	// (Changed, a plugin's change, filememo.Forget, another environment):
 	// what a caller waiting on it would have built itself. Both are set
@@ -286,62 +299,81 @@ const heldRounds = 3
 // then one of them builds again (#5104). Outside a request every caller
 // builds, as before.
 func heldOf[T any](key string, build func() T) T {
+	var c, timedOut *heldCall
 	held.Lock()
-	if held.holds == 0 {
-		held.Unlock()
-		return build()
-	}
 	for round := 0; ; round++ {
+		if held.holds == 0 {
+			held.Unlock()
+			return build()
+		}
 		heldFreshLocked(false)
 		if h, ok := held.built[key]; ok && time.Since(h.at) < heldFor {
 			held.Unlock()
 			return h.v.(T)
 		}
-		c := heldFlight[key]
+		c = heldFlight[key]
 		if c == nil {
+			c = &heldCall{building: newInFlight()}
+			heldFlight[key] = c
+			break
+		}
+		if c == timedOut {
 			break
 		}
 		held.Unlock()
-		if round == heldRounds || !c.wait(heldWait) {
+		if round == heldRounds || timedOut != nil { // never wait on a replacement after a timeout
 			return build()
 		}
-		if c.fresh {
+		if !c.wait(heldWait) {
+			if key != "all" && key != "entries" {
+				return build()
+			}
+			// Resolving a group waited on the same two builds over and
+			// over (#11596). Look again: a result may be ready, or a
+			// write may have changed what we are about to read.
+			timedOut = c
+		} else if c.fresh {
 			return c.v.(T)
 		}
 		held.Lock()
-		if held.holds == 0 {
-			held.Unlock()
-			return build()
-		}
 	}
-	c := &heldCall{building: newInFlight()}
-	heldFlight[key] = c
+	c.builders++
 	gen, fgen, env := held.gen, filememo.Gen(), held.env
 	held.Unlock()
-	// the build ends for its waiters however it ends: one that panics
-	// leaves them to build on their own (fresh is false)
+	var v T
+	built := false
 	defer func() {
 		held.Lock()
-		if heldFlight[key] == c {
-			delete(heldFlight, key)
+		if heldFlight[key] != c {
+			held.Unlock()
+			return // the call already ended, even for its waiters
 		}
+		c.builders--
+		// A panic or a write (even one only filememo knows of) leaves
+		// another builder to answer, or the waiters to try again.
+		fresh := built && held.gen == gen && filememo.Gen() == fgen && held.env == env
+		if !fresh && c.builders > 0 {
+			held.Unlock()
+			return
+		}
+		// With a slow builder still out, wake waiters to read the held
+		// value. The slow builder keeps c until it returns.
+		if c.builders == 0 && fresh {
+			c.v, c.fresh = v, true
+		}
+		if held.holds > 0 && fresh {
+			if held.built == nil {
+				held.built = map[string]heldValue{}
+			}
+			held.built[key] = heldValue{v, time.Now()}
+			armStaleSweep()
+		}
+		delete(heldFlight, key)
 		held.Unlock()
 		c.building.end()
 	}()
-	v := build()
-	held.Lock()
-	// a filememo-only write (settings.Save) meanwhile is a write too: kept,
-	// what was read before it would be given for a second after it
-	c.v, c.fresh = v, held.gen == gen && filememo.Gen() == fgen && held.env == env
-	if held.holds > 0 && c.fresh {
-		if held.built == nil {
-			held.built = map[string]heldValue{}
-		}
-		held.built[key] = heldValue{v, time.Now()}
-		armStaleSweep()
-	}
-	delete(heldFlight, key)
-	held.Unlock()
+	v = build()
+	built = true
 	return v
 }
 
@@ -487,12 +519,29 @@ func keptFit[T any](key string, fits func(any) bool, build func() T) T {
 		kept.Unlock()
 		return v.(T)
 	}
+	at := kept.at
 	kept.Unlock()
+	var entries *heldCall
+	if key == "entries" {
+		held.Lock()
+		entries = heldFlight[key]
+		held.Unlock()
+	}
 	// built from what is there after st was taken: never older than st,
 	// and a write meanwhile moves the stamp the next look takes
 	v := build()
+	if entries != nil && (entries.building.isOver() || !holdingNow()) {
+		return v // the call ended or changed homes during discovery
+	}
 	kept.Lock()
-	if kept.stamp == st {
+	if kept.stamp == st && (key != "entries" || kept.at == at) {
+		// A waiter can have finished the entries first (#11596). Keep
+		// that answer for the rest of its window, even under a new Hold.
+		if key == "entries" && kept.of[key] != nil {
+			ready := kept.of[key]
+			kept.Unlock()
+			return ready.(T)
+		}
 		if kept.of == nil {
 			kept.of = map[string]any{}
 		}

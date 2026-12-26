@@ -1,0 +1,235 @@
+package provider
+
+import (
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yetone/magpie/internal/filememo"
+)
+
+// Force a timeout on a paused build without bounding the test by the
+// clock. The pauses end before the clock settings are restored.
+func holdForRecovery(t *testing.T) func() {
+	t.Helper()
+	wait, keep := heldWait, heldFor
+	heldWait, heldFor = 0, time.Hour
+	release := Hold()
+	dropHeld()
+	t.Cleanup(func() {
+		release()
+		dropHeld()
+		heldWait, heldFor = wait, keep
+	})
+	return release
+}
+
+func stallProviderList(t *testing.T) (finish, release func()) {
+	t.Helper()
+	release = holdForRecovery(t)
+	return pauseListBuild(t, "first"), release
+}
+
+func pauseListBuild(t *testing.T, id string) func() {
+	t.Helper()
+	resume, done := heldBuilding(t, "all", []Provider{{ID: id}})
+	finish := sync.OnceFunc(func() { resume(); <-done })
+	t.Cleanup(finish)
+	return finish
+}
+
+func readListOrBuild(id string) string {
+	return heldOf("all", func() []Provider { return []Provider{{ID: id}} })[0].ID
+}
+
+func listInFlight() *heldCall {
+	held.Lock()
+	defer held.Unlock()
+	return heldFlight["all"]
+}
+
+// In #11596 each look at the list, even to spell a group's name, could
+// wait five seconds on the same build, past the 30s routing deadline.
+func TestHeldListRecoveredForAutoGroup(t *testing.T) {
+	unprefixedHome(t,
+		Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}},
+		Provider{ID: "ocg", Models: []string{"kimi-k3.1-pro"}},
+		Provider{ID: "rl", Catalog: "relay", Models: []string{"k3.1-pro"}},
+	)
+	holdForRecovery(t)
+	started, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		heldEntries(func() []Entry {
+			heldOf("all", func() []Provider {
+				close(started)
+				<-resume
+				return []Provider{{ID: "first"}}
+			})
+			return []Entry{{ID: "first/model"}}
+		})
+	}()
+	<-started
+	finish := sync.OnceFunc(func() { close(resume); <-done })
+	defer finish()
+	before := AllBuilt.Load()
+	g := foundGroup(t, "auto-kimi-k3-1-pro")
+	if g.Ref() != "auto/kimi-k3.1-pro" || !slices.Equal(g.Members, []string{"kc/k3.1-pro", "ocg/kimi-k3.1-pro"}) {
+		t.Fatalf("got %s with members %v", g.Ref(), g.Members)
+	}
+	if p, m, ok := Resolve(g.Ref()); !ok || p.ID != "kc" || m != "k3.1-pro" {
+		t.Fatalf("%s resolved to %s/%s, ok=%v", g.Ref(), p.ID, m, ok)
+	}
+	if n := AllBuilt.Load() - before; n != 1 {
+		t.Errorf("built the provider list %d times while the first build was still busy, want 1", n)
+	}
+	// Even a hit in kept comes after another wait on the outer build.
+	if es := heldOf("entries", func() []Entry { return nil }); len(es) == 0 {
+		t.Error("the entries were not held while the first build was still busy")
+	}
+	finish()
+	if _, err := findIn(All(), "kc"); err != nil {
+		t.Fatal("the late first build displaced the recovered list")
+	}
+	heldFor = 0 // the next request takes its entries from kept
+	if es := providerEntries(); len(es) == 0 || es[0].ID != "kc/k3.1-pro" {
+		t.Fatal("the late first build displaced the kept entries")
+	}
+}
+
+func TestHeldListRecoveryLeavesOtherKeysAlone(t *testing.T) {
+	holdForRecovery(t)
+	resume, done := heldBuilding(t, "other", 1)
+	defer func() { resume(); <-done }()
+	for _, want := range []int{2, 3} {
+		if got := heldOf("other", func() int { return want }); got != want {
+			t.Fatalf("got %d for another key, want independent build %d", got, want)
+		}
+	}
+}
+
+// A write before the independent read counts for the first builder
+// alone. Hold the waiter at registration so the write precedes its timer.
+func TestHeldListRecoveryAfterWrite(t *testing.T) {
+	stallProviderList(t)
+	f := listInFlight().building
+	var builds atomic.Int64
+	result := func() <-chan []Provider {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		out := heldWaiting(t, "all", &builds, []Provider{{ID: "after"}})
+		Changed()
+		return out
+	}()
+	if got := (<-result)[0].ID; got != "after" || builds.Load() != 1 {
+		t.Fatalf("got %q after the write, built %d times", got, builds.Load())
+	}
+	if got := readListOrBuild("again"); got != "after" {
+		t.Fatalf("lost the list built after the write: %q", got)
+	}
+}
+
+func TestHeldListRecoveryInvalidated(t *testing.T) {
+	for name, write := range map[string]func(){"provider": Changed, "plugin": dropHeld, "file": filememo.Forget} {
+		t.Run(name, func(t *testing.T) {
+			stallProviderList(t)
+			heldOf("all", func() []Provider {
+				write()
+				return []Provider{{ID: "before"}}
+			})
+			if got := readListOrBuild("after"); got != "after" {
+				t.Fatalf("kept %q across a write during the build", got)
+			}
+			if got := readListOrBuild("again"); got != "after" {
+				t.Fatalf("the next build wasn't kept: %q", got)
+			}
+		})
+	}
+}
+
+// A second independent read can finish before both the first builder
+// and another waiter. Neither late answer can take the next build's place.
+func TestHeldListRecoveryOutOfOrder(t *testing.T) {
+	first, _ := stallProviderList(t)
+	old := listInFlight()
+	second := pauseListBuild(t, "second")
+	readListOrBuild("winner")
+	if got := readListOrBuild("again"); got != "winner" {
+		t.Fatalf("lost the first finished list: %q", got)
+	}
+	heldFor = 0
+	next := pauseListBuild(t, "next")
+	heldFor = time.Hour
+	current := listInFlight()
+	first()
+	if old.fresh && old.v.([]Provider)[0].ID == "first" {
+		t.Error("the old build gave its own list to waiters")
+	}
+	if current == nil || current == old || listInFlight() != current {
+		t.Fatal("the late build displaced the next one")
+	}
+	next()
+	second()
+	if got := readListOrBuild("again"); got != "next" {
+		t.Fatalf("got %q after the late recovery, want next", got)
+	}
+}
+
+func TestHeldListRecoveryReleased(t *testing.T) {
+	first, release := stallProviderList(t)
+	heldOf("all", func() []Provider {
+		release()
+		return []Provider{{ID: "released"}}
+	})
+	first()
+	if got := readListOrBuild("outside"); got != "outside" {
+		t.Fatalf("without Hold got %q", got)
+	}
+	defer Hold()()
+	if got := readListOrBuild("next"); got != "next" {
+		t.Fatalf("kept %q without Hold", got)
+	}
+}
+
+// Even if the environment is back where it started, discovery may have
+// read files under the intervening HOME.
+func TestHeldListRecoveryAcrossHomes(t *testing.T) {
+	t.Setenv("MAGPIE_HOLD_TEST", "one")
+	first, release := stallProviderList(t)
+	heldEntries(func() []Entry {
+		heldOf("all", func() []Provider {
+			release()
+			t.Setenv("MAGPIE_HOLD_TEST", "two")
+			Hold()()
+			t.Setenv("MAGPIE_HOLD_TEST", "one")
+			t.Cleanup(Hold())
+			return []Provider{{ID: "mixed"}}
+		})
+		return []Entry{{ID: "mixed/model"}}
+	})
+	first()
+	if got := readListOrBuild("new"); got != "new" {
+		t.Fatalf("kept %q across environments", got)
+	}
+	if es := heldEntries(func() []Entry { return nil }); len(es) != 0 {
+		t.Fatalf("kept %q across environments", es[0].ID)
+	}
+}
+
+func TestHeldListRecoveryPanic(t *testing.T) {
+	first, _ := stallProviderList(t)
+	func() {
+		defer func() {
+			if recover() != "discovery" {
+				t.Fatal("lost the builder's panic")
+			}
+		}()
+		heldOf("all", func() []Provider { panic("discovery") })
+	}()
+	first()
+	if got := readListOrBuild("again"); got != "first" {
+		t.Fatalf("a failed recovery displaced the first build: %q", got)
+	}
+}
