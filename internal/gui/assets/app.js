@@ -9183,18 +9183,21 @@ let modalRefocus = false;
 function modalDepth(a, d) {
   // (Model settings' sheet lies still over it)
   if (!a?.isConnected || !d.contains(a) || a === d || !a.offsetParent || a.closest(".msheet")) return null;
-  if (getComputedStyle(d).transform === "none") {
-    const moves = [];
+  // A translation moves both rectangles together. Keep their fractional
+  // difference through a swap: adding rounded offsets can scroll a pixel.
+  const dt = getComputedStyle(d).transform, dm = dt !== "none" && new DOMMatrix(dt);
+  if (dm) dm.m41 = dm.m42 = dm.m43 = 0;
+  if (!dm || dm.isIdentity) {
+    let move = 0;
     for (let x = a; x && x !== d; x = x.parentElement) {
       const c = getComputedStyle(x), t = c.transform;
       if (t === "none") continue;
       const m = new DOMMatrixReadOnly(t);
-      if (m.m11 === 1 && m.m22 === 1 && !m.m12 && !m.m21) moves.push(m.m42);
-      else if (!m.m12 && !m.m21) { a = x; moves.length = 0; moves.push(m.m42 + parseFloat(c.transformOrigin.split(" ")[1]) * (1 - m.m22)); }
-      else { a = x.parentElement; moves.length = 0; }
+      if (m.m12 || m.m21) { a = x.parentElement; move = 0; }
+      else if (m.m11 === 1 && m.m22 === 1) move += m.m42;
+      else { a = x; move = m.m42 + parseFloat(c.transformOrigin.split(" ")[1]) * (1 - m.m22); }
     }
-    if (a === d) return null;
-    return moves.reduce((y, m) => y - m, a.getBoundingClientRect().top - d.getBoundingClientRect().top - d.clientTop);
+    return a === d ? null : a.getBoundingClientRect().top - d.getBoundingClientRect().top - d.clientTop - move;
   }
   // the dialog itself coming in: whole pixels, by offsets
   let y = 0;
