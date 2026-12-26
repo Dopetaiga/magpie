@@ -155,6 +155,9 @@ function renderBusyLoad(s) {
     renderBusyLoad(s);
     $("#busyLoadRow .busy-load-at").focus(NO_SCROLL);
   }));
+  // Off's neighbour is the thumb. It survives the redraw and can move
+  // up a line, so hold the strip instead (#11556).
+  $("#busyLoadSegs [data-seg='0']").dataset.unrolls = "";
 }
 
 // renderContextCap: one longest context for every model (settings.ContextCap,
