@@ -1219,19 +1219,41 @@ func load() file {
 // magpie's 33 GB in 53 minutes. What it returns is shared: the caller
 // must not change it, nor a list or map in it.
 func storedFile() file {
-	f, err := filememo.Read("providers", Path(), parseProviders)
-	if err != nil {
-		// missing, or a file that doesn't decode: read's own way, its
-		// last good generation
-		return load()
-	}
+	f, _ := readStoredFile()
 	return f
 }
 
+func readStoredFile() (file, error) {
+	f, err := filememo.Read("providers", Path(), parseProviders)
+	if err != nil {
+		return providersAfterError(err)
+	}
+	return f, nil
+}
+
+// Let filememo see the failed parse so it won't keep the backup under
+// the primary file's stamp. Keep the bytes for lastgood's diagnosis.
+type badProviders struct {
+	error
+	data []byte
+}
+
 func parseProviders(b []byte) (file, error) {
+	b = bytes.TrimPrefix(b, utf8BOM)
 	var f file
-	err := json.Unmarshal(bytes.TrimPrefix(b, utf8BOM), &f)
-	return f, err
+	if err := json.Unmarshal(b, &f); err != nil {
+		return file{}, &badProviders{err, b}
+	}
+	return f, nil
+}
+
+// After a failed decode, opening providers.json again could give a
+// temporary replacement's groups to the list built from the backup (#11596).
+func providersAfterError(err error) (file, error) {
+	if bad, ok := err.(*badProviders); ok {
+		return providersFromBackup(bad.data, bad.error)
+	}
+	return read() // missing or couldn't be opened
 }
 
 // ErrUnreadable is a providers.json that is there but can't be read or
@@ -1270,15 +1292,21 @@ func read() (file, error) {
 	// older generation without what was saved since (#1821).
 	b = bytes.TrimPrefix(b, utf8BOM)
 	if err := json.Unmarshal(b, &f); err != nil {
-		// one left all zero by a crash (#1505) is its last good generation
-		bak, ferr := lastgood.Fallback(Path(), b, validProviders)
-		if ferr != nil {
-			return file{}, &unreadableError{Path(), err}
-		}
-		f = file{}
-		if err := json.Unmarshal(bak, &f); err != nil {
-			return file{}, &unreadableError{Path(), err}
-		}
+		return providersFromBackup(b, err)
+	}
+	f.SearchesSet = f.SearchesSet || len(f.Searches) > 0
+	return f, nil
+}
+
+// A file left all zero by a crash (#1505) is its last good generation.
+func providersFromBackup(b []byte, err error) (file, error) {
+	bak, ferr := lastgood.Fallback(Path(), b, validProviders)
+	if ferr != nil {
+		return file{}, &unreadableError{Path(), err}
+	}
+	var f file
+	if err := json.Unmarshal(bak, &f); err != nil {
+		return file{}, &unreadableError{Path(), err}
 	}
 	f.SearchesSet = f.SearchesSet || len(f.Searches) > 0
 	return f, nil
@@ -1297,10 +1325,7 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 func FileError() error {
 	// a file that parses, parsed once until it changes (storedFile): each
 	// Providers page parsed the whole of it again only to see it does
-	if _, err := filememo.Read("providers", Path(), parseProviders); err == nil {
-		return nil
-	}
-	_, err := read()
+	_, err := readStoredFile()
 	return err
 }
 
@@ -1605,7 +1630,7 @@ type ownFile struct {
 func ownStored() ownFile {
 	f, err := filememo.Read("providers-own", Path(), parseOwn)
 	if err != nil {
-		f := load()
+		f, _ := providersAfterError(err)
 		own, picks := ownOf(f)
 		return ownFile{own, picks, f.Order, keysTimed(own) || providersTimed(own, picks)}
 	}

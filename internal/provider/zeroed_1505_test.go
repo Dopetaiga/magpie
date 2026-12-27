@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -130,6 +131,36 @@ func TestZeroedProvidersReadFromBackup(t *testing.T) {
 	ps := load().Providers
 	if len(ps) != 1 || ps[0].ID != "original" {
 		t.Fatalf("providers = %+v, want the backup's", ps)
+	}
+}
+
+// After a failed decode, reopening providers.json can pick up a temporary
+// replacement for the list or its groups (#11596). Read the backup without
+// keeping it as a parse of the broken file.
+func TestStoredProvidersUseBackupWithoutReopening(t *testing.T) {
+	providerFileHome(t)
+	lastgood.Reset()
+	t.Cleanup(lastgood.Reset)
+	writeProviderFile(t, originalProviderFile[:40])
+	before := fileReads.Load()
+	for _, id := range []string{"first", "second"} {
+		f := file{Providers: []Provider{{ID: id, Chat: "https://example.invalid"}}, NoAutoGroups: id == "second"}
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lastgood.Bak(Path()), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if AutoGroupsOn() == f.NoAutoGroups {
+			t.Errorf("wrong automatic group setting for %s", id)
+		}
+		if ps := ownStored().own; len(ps) != 1 || ps[0].ID != id {
+			t.Errorf("expected the provider from the %s backup", id)
+		}
+	}
+	if n := fileReads.Load() - before; n != 0 {
+		t.Errorf("reopened providers.json %d times after a failed decode", n)
 	}
 }
 
