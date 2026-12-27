@@ -5549,9 +5549,23 @@ func heldOffEntries() []Entry {
 	})
 }
 
+// exposedAt is KeptExposed for a list already being built. A file
+// change after All can leave the same provider at the same address
+// with a different list. Never keep the old models for the new list.
+func (p *Provider) exposedAt(version uint64) []catalog.Model {
+	if p.ServesNone() || p.waitsForPicks() {
+		return nil
+	}
+	ms := keptAt(version, p.keptKey("available"), nil, nil, func() []catalog.Model {
+		return slices.Clip(p.Available())
+	})
+	return p.ExposedOf(ms)
+}
+
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
+	version := listVersion.Load()
 	s := heldSettings()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
@@ -5559,7 +5573,7 @@ func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry
 			continue
 		}
 		isDecision := p.decisionTest()
-		for _, m := range p.KeptExposed() {
+		for _, m := range p.exposedAt(version) {
 			if off(p.ID, m.ID) { // the user turned it off (#1867)
 				continue
 			}

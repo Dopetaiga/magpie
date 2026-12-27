@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"os"
 	"runtime"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -86,6 +88,31 @@ func hasKimiEntry(es []Entry) bool {
 	return slices.ContainsFunc(es, func(e Entry) bool { return e.ID == "kc/k3.1-pro" })
 }
 
+// Write as another process would, without notifying this one. Rename the
+// original back so that its size and modification time match exactly.
+func swapListFile(t *testing.T, f file) func() {
+	t.Helper()
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := Path()
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".saved", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A second check sees the empty file. Before it can report that,
 // another reader builds from it and the original file is put back.
 func TestHeldListRestoredBeforeRecheck(t *testing.T) {
@@ -97,13 +124,7 @@ func TestHeldListRestoredBeforeRecheck(t *testing.T) {
 			gen, look := held.gen, held.look
 			held.Unlock()
 			before := StampNow()
-			path := Path()
-			if err := os.Rename(path, path+".saved"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(`{"providers":[]}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			restore := swapListFile(t, file{Providers: []Provider{}})
 			empty := checkListFiles()
 			if _, err := findIn(All(), "kc"); err == nil {
 				t.Fatal("provider still present in empty file")
@@ -111,12 +132,7 @@ func TestHeldListRestoredBeforeRecheck(t *testing.T) {
 			if key == "entries" && hasKimiEntry(providerEntries()) {
 				t.Fatal("model still present in empty file")
 			}
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(path+".saved", path); err != nil {
-				t.Fatal(err)
-			}
+			restore()
 			if after, share := empty.stamp(gen, look); !share || after != before {
 				t.Fatal("the recheck missed the restored file")
 			}
@@ -128,6 +144,157 @@ func TestHeldListRestoredBeforeRecheck(t *testing.T) {
 			defer Hold()()
 			if !hasKimiEntry(providerEntries()) {
 				t.Error("kept the empty list for the restored file")
+			}
+		})
+	}
+}
+
+// The check of the original file loses to a check of the empty one.
+// A third reader starts after the disagreement but before the recheck.
+func TestHeldListBuiltDuringRecheck(t *testing.T) {
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			unprefixedHome(t, Provider{ID: "kc", Models: []string{"k3.1-pro"}})
+			release := holdForRecovery(t)
+			held.Lock()
+			look := held.look
+			held.Unlock()
+			original := checkListFiles()
+			restore := swapListFile(t, file{Providers: []Provider{}})
+			if hasKimiEntry(providerEntries()) {
+				t.Fatal("model still present in empty file")
+			}
+			held.Lock()
+			accepted := original.confirmLocked(look)
+			retry := held.look
+			held.Unlock()
+			if accepted {
+				t.Fatal("accepted the older check without looking again")
+			}
+			recheck := func() {
+				restore()
+				next := checkListFiles()
+				held.Lock()
+				next.confirmLocked(retry)
+				held.Unlock()
+				if StampNow().roots != original.roots {
+					t.Fatal("did not see the restored file")
+				}
+			}
+			heldOf("all", func() []Provider {
+				ps := allProviders()
+				if when == "after" {
+					recheck()
+				}
+				return ps
+			})
+			if when == "before" {
+				recheck()
+			}
+			if !hasKimiEntry(providerEntries()) {
+				t.Error("reused the list built during the recheck")
+			}
+			release()
+			heldFor = 0
+			defer Hold()()
+			if !hasKimiEntry(providerEntries()) {
+				t.Error("kept the list built during the recheck")
+			}
+		})
+	}
+}
+
+// The two files name the same provider, with the same key and address.
+// The reader of the intervening file can be part way through entriesOf
+// when the original is restored, or have finished the whole list.
+func TestHeldListRestoresAvailableModels(t *testing.T) {
+	for _, original := range []string{"on", "off"} {
+		for _, when := range []string{"during", "after"} {
+			t.Run(original+"/"+when, func(t *testing.T) {
+				off := original == "off"
+				unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global", ListOff: off})
+				release := holdForRecovery(t)
+				held.Lock()
+				gen, look := held.gen, held.look
+				held.Unlock()
+				start := StampNow()
+				f := load()
+				f.Providers[0].ListOff = !off
+				restore := swapListFile(t, f)
+				other := checkListFiles()
+				recheck := func() {
+					restore()
+					if st, ok := other.stamp(gen, look); !ok || st != start {
+						t.Fatal("the recheck missed the restored file")
+					}
+				}
+				if when == "during" {
+					version := listVersion.Load()
+					p, err := findIn(All(), "kc")
+					if err != nil {
+						t.Fatal(err)
+					}
+					recheck()
+					ms := p.exposedAt(version)
+					if slices.ContainsFunc(ms, func(m catalog.Model) bool { return m.ID == "k3.1-pro" }) != off {
+						t.Fatal("wrong models for the intervening provider")
+					}
+				} else {
+					if hasKimiEntry(providerEntries()) != off {
+						t.Fatal("wrong list for the intervening file")
+					}
+					recheck()
+				}
+				if hasKimiEntry(providerEntries()) == off {
+					t.Error("reused the intervening provider's available models")
+				}
+				release()
+				heldFor = 0
+				defer Hold()()
+				if hasKimiEntry(providerEntries()) == off {
+					t.Error("kept the wrong models after restoring the file")
+				}
+			})
+		}
+	}
+}
+
+func TestHeldListAfterAutoGroupSwitch(t *testing.T) {
+	for _, change := range []string{"enable", "disable"} {
+		t.Run(change, func(t *testing.T) {
+			unprefixedHome(t,
+				Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}},
+				Provider{ID: "ocg", Models: []string{"kimi-k3.1-pro"}},
+			)
+			on := change == "enable"
+			if on {
+				if err := SetAutoGroups(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			found := func() bool {
+				return slices.ContainsFunc(Groups(), func(g Group) bool { return g.ID == "auto-kimi-k3-1-pro" })
+			}
+			release := holdForRecovery(t)
+			start := StampNow()
+			if found() == on {
+				t.Fatal("wrong group state before the switch")
+			}
+			f := load()
+			f.NoAutoGroups = !on
+			swapListFile(t, f)
+			expireStamp()
+			if StampNow() == start {
+				t.Fatal("outside write not seen")
+			}
+			if found() != on {
+				t.Error("rebuilt groups from the old file")
+			}
+			release()
+			heldFor = 0
+			defer Hold()()
+			if found() != on {
+				t.Error("kept the old group setting for the new file")
 			}
 		})
 	}

@@ -39,7 +39,7 @@ var held struct {
 	stampAt     time.Time
 	look        uint64 // a new request or a completed look at the files
 	catalogSeen bool
-	dropEntries bool // the entries in kept predate a change seen here
+	recheck     bool // two checks disagreed, so no list can be shared yet
 }
 
 // rootStamp is a file's time and size, or that it wasn't there.
@@ -153,13 +153,12 @@ func Hold() (release func()) {
 func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	held.look++
 	changed := env != held.stampEnv
-	settingsChanged := changed || roots[1] != held.stamp[1]
 	if changed {
 		held.catalogSeen = false
 		held.stampEnv = env
 	}
 	for i, st := range roots {
-		if st != held.stamp[i] && (i < len(held.roots) || held.catalogSeen) {
+		if held.recheck || st != held.stamp[i] && (i < len(held.roots) || held.catalogSeen) {
 			changed = true
 			filememo.Look(paths[i])
 		}
@@ -167,24 +166,29 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	}
 	if len(roots) == len(held.stamp) {
 		held.catalogSeen = true
+		held.recheck = false
 	}
-	if !changed {
-		return
+	if changed {
+		dropListLocked()
 	}
-	// Entries take the disabled models and other settings from held.
-	// Those reads can be younger than the stamp that just ran out.
-	drop := func(key string) {
+}
+
+// The inputs held while building the provider list, its entries and
+// groups. Other held reads still answer their own waiters directly.
+var listInputs = []string{"all", "entries", "off entries", "file", "settings", "disabled"}
+
+// A file can be put back with the same stamp. Count changes separately
+// so neither a late reader nor what it built for the intervening file
+// can supply any part of the next catalog. Only held's lock moves it.
+var listVersion atomic.Uint64
+
+func dropListLocked() {
+	listVersion.Add(1)
+	heldSeq.Add(1) // heldSettingsRef
+	for _, key := range listInputs {
 		delete(held.built, key)
 		dropCallLocked(key, heldFlight[key])
 	}
-	if settingsChanged {
-		heldSeq.Add(1) // heldSettingsRef
-		drop("settings")
-		drop("disabled")
-	}
-	drop("all")
-	drop("entries")
-	held.dropEntries = true
 }
 
 func dropCallLocked(key string, c *heldCall) {
@@ -278,15 +282,7 @@ func (f listFiles) stamp(gen, look uint64) (Stamp, bool) {
 	for retry := false; ; retry = true {
 		held.Lock()
 		share := held.holds > 0
-		if share && look == held.look {
-			observeListFilesLocked(f.env, f.paths[:], f.roots[:])
-			held.stampAt = time.Now()
-		} else if share && (held.stampAt.IsZero() || held.stampEnv != f.env || held.stamp != f.roots) {
-			// A list could have been built from the file we saw,
-			// even if the original is back by the next check.
-			// Drop those reads without offering this stamp to callers.
-			observeListFilesLocked(f.env, f.paths[:], f.roots[:])
-			held.stampAt = time.Time{}
+		if share && !f.confirmLocked(look) {
 			if !retry {
 				look = held.look
 				held.Unlock()
@@ -298,6 +294,26 @@ func (f listFiles) stamp(gen, look uint64) (Stamp, bool) {
 		held.Unlock()
 		return Stamp{gen: gen, fgen: filememo.Gen(), env: f.env, roots: f.roots}, share
 	}
+}
+
+func (f listFiles) confirmLocked(look uint64) bool {
+	if look == held.look {
+		observeListFilesLocked(f.env, f.paths[:], f.roots[:])
+		held.stampAt = time.Now()
+		return true
+	}
+	if !held.stampAt.IsZero() && held.stampEnv == f.env && held.stamp == f.roots {
+		return true
+	}
+	// Neither observation tells which file is there now. Leave the
+	// confirmed stamp alone and retire its readers until we know.
+	if !held.recheck {
+		held.look++
+		held.recheck = true
+		held.stampAt = time.Time{}
+		dropListLocked()
+	}
+	return false
 }
 
 // Held is what build gives, built once while a request holds it (Hold),
@@ -396,7 +412,8 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		}
 		// Look before joining a call: a change can end that call and
 		// the one it depends on. A hit above still needs no file look.
-		if key == "entries" && !looked && (held.stampAt.IsZero() || time.Since(held.stampAt) >= heldFor) {
+		if !looked && (held.recheck && slices.Contains(listInputs, key) ||
+			key == "entries" && (held.stampAt.IsZero() || time.Since(held.stampAt) >= heldFor)) {
 			held.Unlock()
 			_, share := stampNow(false)
 			held.Lock()
@@ -456,7 +473,7 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		}
 		// A file change can drop even a completed read before
 		// the waiter wakes. Look again for every key it can drop.
-		if fresh && key != "all" && key != "entries" && key != "settings" && key != "disabled" {
+		if fresh && !slices.Contains(listInputs, key) {
 			c.v, c.fresh = v, true
 		}
 		if held.holds > 0 && fresh {
@@ -585,9 +602,10 @@ var keptFor = time.Minute
 // one at once each build it; none waits on another.
 var kept struct {
 	sync.Mutex
-	stamp Stamp
-	at    time.Time
-	of    map[string]any
+	stamp   Stamp
+	version uint64
+	at      time.Time
+	of      map[string]any
 }
 
 // keptOf is what build gives, kept across requests (kept) while one holds
@@ -605,20 +623,18 @@ func Kept[T any](key string, build func() T) T { return keptOf(key, build) }
 // For entries, check the call under both locks before changing kept,
 // even to start a new window. A change of home and back can leave the
 // stamp unchanged. Take kept first and release both before discovery.
-func lockKept(key string, c *heldCall, st *Stamp) bool {
+func lockKept(key string, c *heldCall, st *Stamp, version uint64) bool {
 	kept.Lock()
+	if version != listVersion.Load() {
+		kept.Unlock()
+		return false
+	}
 	if key != "entries" {
 		return true
 	}
 	held.Lock()
 	if c != nil && heldFlight[key] == c && held.holds > 0 &&
 		held.gen == st.gen && filememo.Gen() == st.fgen && held.env == st.env {
-		// Only here do we hold both locks. A file put back can give
-		// the same stamp to entries built while it was away.
-		if held.dropEntries {
-			delete(kept.of, "entries")
-			held.dropEntries = false
-		}
 		return true
 	}
 	unlockKept(key)
@@ -635,6 +651,12 @@ func unlockKept(key string) {
 // keptFit is keptOf, taking what is kept only where fits, if given,
 // says it is still the one wanted.
 func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T) T {
+	return keptAt(listVersion.Load(), key, c, fits, build)
+}
+
+// Take the version before reading the inputs, which can be earlier
+// than the lookup itself (a provider already read by All).
+func keptAt[T any](version uint64, key string, c *heldCall, fits func(any) bool, build func() T) T {
 	// An entries call already has its stamp. lockKept checks whether
 	// the call and its hold still stand before using it.
 	if c == nil && (key == "entries" || !holdingNow()) {
@@ -652,8 +674,11 @@ func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T
 		}
 		return build()
 	}
-	if !lockKept(key, c, &st) {
+	if !lockKept(key, c, &st, version) {
 		return build()
+	}
+	if kept.version != version {
+		kept.version, kept.of = version, nil
 	}
 	if kept.stamp != st || time.Since(kept.at) >= keptFor {
 		kept.stamp, kept.at, kept.of = st, time.Now(), nil
@@ -667,7 +692,7 @@ func keptFit[T any](key string, c *heldCall, fits func(any) bool, build func() T
 	// built from what is there after st was taken: never older than st,
 	// and a write meanwhile moves the stamp the next look takes
 	v := build()
-	if !lockKept(key, c, &st) {
+	if !lockKept(key, c, &st, version) {
 		return v
 	}
 	if kept.stamp == st && (key != "entries" || kept.at == at) {
@@ -791,9 +816,10 @@ var pluginsBuilt atomic.Int64
 // fromEntries is what was built from a catalog, and which catalog: its
 // first entry and its length.
 type fromEntries[T any] struct {
-	at *Entry
-	n  int
-	v  T
+	at      *Entry
+	n       int
+	version uint64
+	v       T
 }
 
 // heldFrom is heldOf for what is built from entries: held while a request
@@ -813,21 +839,22 @@ func heldFrom[T any](key string, entries []Entry, build func([]Entry) T) T {
 		return build(entries)
 	}
 	heldFreshLocked(false)
+	version := listVersion.Load()
 	if h, ok := held.built[key]; ok && time.Since(h.at) < heldFor {
-		if f := h.v.(fromEntries[T]); f.at == at && f.n == len(entries) {
+		if f := h.v.(fromEntries[T]); f.version == version && f.at == at && f.n == len(entries) {
 			held.Unlock()
 			return f.v
 		}
 	}
 	gen := held.gen
 	held.Unlock()
-	f := keptFit(key, nil, func(v any) bool {
+	f := keptAt(version, key, nil, func(v any) bool {
 		f, ok := v.(fromEntries[T])
 		return ok && f.at == at && f.n == len(entries)
-	}, func() fromEntries[T] { return fromEntries[T]{at, len(entries), build(entries)} })
+	}, func() fromEntries[T] { return fromEntries[T]{at, len(entries), version, build(entries)} })
 	v := f.v
 	held.Lock()
-	if held.holds > 0 && held.gen == gen {
+	if held.holds > 0 && held.gen == gen && listVersion.Load() == version {
 		if held.built == nil {
 			held.built = map[string]heldValue{}
 		}
