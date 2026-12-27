@@ -1144,7 +1144,7 @@ type Provider struct {
 
 	// The list All read this provider from. A caller can still be
 	// reading its models after the file has changed and changed back.
-	listVersion uint64
+	listVersion *providerList
 }
 
 type file struct {
@@ -1623,10 +1623,17 @@ var AllBuilt atomic.Int64
 // by when it was asked, not by when the request that asked began (#2965).
 var AllBuiltAt atomic.Int64
 
+// A list built outside Hold has no checked file version. Callers can
+// still have one of its providers when the first request starts.
+type providerList struct {
+	version uint64
+	held    bool
+}
+
 func allProviders() []Provider {
 	AllBuilt.Add(1)
 	AllBuiltAt.Store(time.Now().UnixNano())
-	version := listVersion.Load()
+	version := &providerList{listVersion.Load(), holdingNow()}
 	own := ownStored()
 	// the kept list is every build's: a list of this build's own, which
 	// the accounts are added to and ordered

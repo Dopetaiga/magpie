@@ -271,6 +271,42 @@ func TestHeldListRestoresAvailableModels(t *testing.T) {
 	}
 }
 
+// Find between requests can read a different file with the very same
+// stamp. Its models must not become the next request's (#11596).
+func TestHeldListFoundBeforeHold(t *testing.T) {
+	unprefixedHome(t, Provider{ID: "kc"})
+	at := time.Now()
+	write := func(off string) {
+		t.Helper()
+		b := `{"providers":[{"id":"kc","name":"kc","key":"k","chat":"http://127.0.0.1:1/v1","catalog":"kimi-code-plan-global","listOff":` + off + `}]}`
+		if err := os.WriteFile(Path(), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(Path(), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("true ")
+	Hold()() // the file has already been seen at this time and size
+	old, err := Find("kc")
+	if err != nil || !old.ListOff {
+		t.Fatal("missing provider with listing off")
+	}
+	write("false")
+	defer Hold()()
+	defer filememo.Hold()()
+	if len(old.keptAvailable()) != 0 || len(KeptListing(*old).Available) != 0 {
+		t.Fatal("the old provider lists models")
+	}
+	p, err := Find("kc")
+	if err != nil || p.ListOff || len(p.Available()) == 0 {
+		t.Fatal("missing provider with listing on")
+	}
+	if len(p.keptAvailable()) == 0 || len(KeptListing(*p).Available) == 0 {
+		t.Error("kept the old provider's empty list")
+	}
+}
+
 // A bare-name lookup has already taken a provider from All. It reads
 // that provider's models only after the original file is back.
 func TestHeldListLateProvider(t *testing.T) {

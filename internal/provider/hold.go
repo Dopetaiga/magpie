@@ -632,11 +632,30 @@ var kept struct {
 // keptOf is what build gives, kept across requests (kept) while one holds
 // the catalog, and built afresh outside one. For a provider already
 // read by All, from is the version it was read under (#11596).
-func keptOf[T any](key string, build func() T, from ...uint64) T {
-	if len(from) != 0 {
-		return keptAt(from[0], key, nil, nil, build)
+func keptOf[T any](key string, build func() T, from ...*providerList) T {
+	if len(from) == 0 {
+		return keptFit(key, nil, nil, build)
 	}
-	return keptFit(key, nil, nil, build)
+	list := from[0]
+	if list == nil {
+		return build()
+	}
+	if list.held {
+		return keptAt(list.version, key, nil, nil, build)
+	}
+	if !holdingNow() {
+		return build()
+	}
+	// Find can precede the first Hold. Keep those models for that
+	// list alone: a provider read under Hold can have the same id,
+	// address and file stamp but different models.
+	type beforeHold struct {
+		list *providerList
+		v    T
+	}
+	return keptFit("before hold\x00"+key, nil, func(v any) bool {
+		return v.(beforeHold).list == list
+	}, func() beforeHold { return beforeHold{list, build()} }).v
 }
 
 // Kept is keptOf for another package's list made from the catalog: kept
