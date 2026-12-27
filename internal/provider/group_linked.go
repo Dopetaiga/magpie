@@ -100,7 +100,7 @@ func hiddenGroup(all []Group, id string) bool {
 	if slices.ContainsFunc(all, func(g Group) bool { return g.ID == id && g.Hidden }) {
 		return true
 	}
-	return slices.ContainsFunc(heldOf("file", load).Groups, func(g Group) bool { return g.ID == id && g.Hidden })
+	return slices.ContainsFunc(heldGroupFile().Groups, func(g Group) bool { return g.ID == id && g.Hidden })
 }
 
 // foundOfOne are the groups magpie would find were a model one provider
@@ -108,7 +108,7 @@ func hiddenGroup(all []Group, id string) bool {
 // when found groups are off, or groups of one are on (the groups have
 // them then). Held while a request holds the catalog.
 func foundOfOne(entries []Entry) []Group {
-	f := heldOf("file", load)
+	f := heldGroupFile()
 	if f.NoAutoGroups || f.AutoGroupsOfOne {
 		return nil
 	}

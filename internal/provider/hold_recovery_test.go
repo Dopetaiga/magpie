@@ -65,6 +65,17 @@ func expireStamp() {
 	held.Unlock()
 }
 
+// Expire what this request held, leaving kept and builds in progress
+// alone. Setting heldFor to zero can arm a sweep that drops the next
+// test's newly built list.
+func expireHeldList() {
+	held.Lock()
+	held.built = nil
+	heldSeq.Add(1)
+	held.stampAt = time.Time{}
+	held.Unlock()
+}
+
 // Two looks start together. The first finishes before the second
 // stats the providers' file, which has since been replaced.
 func TestHeldListOverlappingFileChecks(t *testing.T) {
@@ -142,7 +153,7 @@ func TestHeldListRestoredBeforeRecheck(t *testing.T) {
 				t.Error("the recheck reused the empty list")
 			}
 			release()
-			heldFor = 0 // only what survived in kept
+			expireHeldList() // only what survived in kept
 			defer Hold()()
 			if !hasKimiEntry(providerEntries()) {
 				t.Error("kept the empty list for the restored file")
@@ -197,7 +208,7 @@ func TestHeldListBuiltDuringRecheck(t *testing.T) {
 				t.Error("reused the list built during the recheck")
 			}
 			release()
-			heldFor = 0
+			expireHeldList()
 			defer Hold()()
 			if !hasKimiEntry(providerEntries()) {
 				t.Error("kept the list built during the recheck")
@@ -250,7 +261,7 @@ func TestHeldListRestoresAvailableModels(t *testing.T) {
 					t.Error("reused the intervening provider's available models")
 				}
 				release()
-				heldFor = 0
+				expireHeldList()
 				defer Hold()()
 				if hasKimiEntry(providerEntries()) == off {
 					t.Error("kept the wrong models after restoring the file")
@@ -289,7 +300,7 @@ func TestHeldListLateProvider(t *testing.T) {
 		t.Error("the old provider supplied the new catalog's models")
 	}
 	release()
-	heldFor = 0
+	expireHeldList()
 	defer Hold()()
 	q, err := findIn(All(), "kc")
 	if err != nil {
@@ -377,7 +388,7 @@ func TestHeldListPluginAfterRemoval(t *testing.T) {
 		t.Error("plugin kept its old ID")
 	}
 	release()
-	heldFor = 0
+	expireHeldList()
 	defer Hold()()
 	if !has("fakeco") || has("fakeco-plugin") {
 		t.Error("kept entries with the wrong plugin ID")
@@ -385,14 +396,19 @@ func TestHeldListPluginAfterRemoval(t *testing.T) {
 }
 
 func TestHeldListAfterAutoGroupSwitch(t *testing.T) {
-	for _, change := range []string{"enable", "disable"} {
-		t.Run(change, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		on, brieflyBack bool
+	}{
+		{"enable", true, false}, {"disable", false, false},
+		{"enable/restored", true, true}, {"disable/restored", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			unprefixedHome(t,
 				Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}},
 				Provider{ID: "ocg", Models: []string{"kimi-k3.1-pro"}},
 			)
-			on := change == "enable"
-			if on {
+			if !tc.on {
 				if err := SetAutoGroups(false); err != nil {
 					t.Fatal(err)
 				}
@@ -400,26 +416,45 @@ func TestHeldListAfterAutoGroupSwitch(t *testing.T) {
 			found := func() bool {
 				return slices.ContainsFunc(Groups(), func(g Group) bool { return g.ID == "auto-kimi-k3-1-pro" })
 			}
+			old := load()
+			old.NoAutoGroups = tc.on
+			switchFile := swapListFile(t, old)
 			release := holdForRecovery(t)
+			memo := filememo.Hold()
+			defer memo()
 			start := StampNow()
-			if found() == on {
+			if found() == tc.on {
 				t.Fatal("wrong group state before the switch")
 			}
-			f := load()
-			f.NoAutoGroups = !on
-			swapListFile(t, f)
+			switchFile()
 			expireStamp()
 			if StampNow() == start {
 				t.Fatal("outside write not seen")
 			}
-			if found() != on {
+			// Entries see the new file, but Groups can read the old
+			// one while it is briefly back, under the same stamp.
+			providerEntries()
+			built := entriesBuilt.Load()
+			if tc.brieflyBack {
+				restore := swapListFile(t, old)
+				found()
+				restore()
+			} else if found() != tc.on {
 				t.Error("rebuilt groups from the old file")
 			}
+			memo()
 			release()
-			heldFor = 0
 			defer Hold()()
-			if found() != on {
+			defer filememo.Hold()()
+			if AutoGroupsOn() != tc.on || found() != tc.on {
+				t.Error("wrong group state on the next request")
+			}
+			expireHeldList()
+			if found() != tc.on {
 				t.Error("kept the old group setting for the new file")
+			}
+			if !tc.brieflyBack && entriesBuilt.Load() != built {
+				t.Error("rebuilt entries for the same file")
 			}
 		})
 	}
@@ -470,7 +505,7 @@ func TestHeldListAfterDisabledModelsChange(t *testing.T) {
 					t.Error("still holding the old settings")
 				}
 				release()
-				heldFor = 0
+				expireHeldList()
 				defer Hold()()
 				if hasKimiEntry(providerEntries()) == off {
 					t.Error("kept the old disabled models for the new settings")
@@ -561,7 +596,7 @@ func TestHeldListFileBetweenRequests(t *testing.T) {
 			if hasKimiEntry(providerEntries()) {
 				t.Error("the next request listed the removed model")
 			}
-			heldFor = 0
+			expireHeldList()
 			release()
 			defer Hold()()
 			if hasKimiEntry(providerEntries()) {
@@ -663,7 +698,7 @@ func TestHeldListRecoveredForAutoGroup(t *testing.T) {
 	if _, err := findIn(All(), "kc"); err != nil {
 		t.Fatal("the late first build displaced the recovered list")
 	}
-	heldFor = 0 // the next request takes its entries from kept
+	expireHeldList() // the next request takes its entries from kept
 	if es := providerEntries(); len(es) == 0 || es[0].ID != "kc/k3.1-pro" {
 		t.Fatal("the late first build displaced the kept entries")
 	}
@@ -729,9 +764,8 @@ func TestHeldListRecoveryOutOfOrder(t *testing.T) {
 	if got := readListOrBuild("again"); got != "winner" {
 		t.Fatalf("lost the first finished list: %q", got)
 	}
-	heldFor = 0
+	expireHeldList()
 	next := pauseListBuild(t, "next")
-	heldFor = time.Hour
 	current := listInFlight()
 	first()
 	if old.fresh && old.v.([]Provider)[0].ID == "first" {
@@ -843,7 +877,7 @@ func TestHeldEntriesChangeHomeAfterStamp(t *testing.T) {
 	if got := heldOf("entries", again)[0].ID; got != "one" {
 		t.Errorf("held %q after returning home, want one", got)
 	}
-	heldFor = 0
+	expireHeldList()
 	if got := heldEntries(again)[0].ID; got != "one" {
 		t.Errorf("kept %q after returning home, want one", got)
 	}

@@ -750,13 +750,30 @@ func cloneGroups(gs []Group) []Group {
 	return out
 }
 
+// heldGroupFile is the shared, read-only file for every group lookup.
+// Read it through filememo so the next request knows if Groups saw a
+// different file from the one that supplied its entries (#11596).
+func heldGroupFile() file {
+	return heldWithCall("file", func(c *heldCall) file {
+		if c == nil && !holdingNow() {
+			return load() // outside Hold, read the file afresh
+		}
+		f := storedFile()
+		return file{
+			Groups: f.Groups, GroupOrder: f.GroupOrder,
+			NoAutoGroups: f.NoAutoGroups, AutoGroupsOfOne: f.AutoGroupsOfOne,
+			AutoGroupSkip: f.AutoGroupSkip,
+		}
+	})
+}
+
 // groupsBuilt counts buildGroupsIn, for the test that a held request
 // builds the groups once.
 var groupsBuilt atomic.Int64
 
 func buildGroupsIn(entries []Entry) []Group {
 	groupsBuilt.Add(1)
-	f := heldOf("file", load)
+	f := heldGroupFile()
 	var out []Group
 	hidden := map[string]bool{}
 	var have map[string]bool // the providers magpie has, switched off or not
@@ -1496,7 +1513,7 @@ func GoneAutoGroup(ref string) bool {
 // asked for that (AutoGroupsOfOne).
 func foundGroups(entries []Entry) []Group {
 	least := 2
-	if heldOf("file", load).AutoGroupsOfOne {
+	if heldGroupFile().AutoGroupsOfOne {
 		least = 1
 	}
 	return foundGroupsOf(entries, least)
@@ -1505,7 +1522,7 @@ func foundGroups(entries []Entry) []Group {
 // foundGroupsOf is foundGroups of the models at least that many providers
 // serve.
 func foundGroupsOf(entries []Entry, least int) []Group {
-	return autoGroupsOf(unskipped(foundFrom(entries, heldOffEntries()), heldOf("file", load).AutoGroupSkip), heldSettings().ModelSameAs, least)
+	return autoGroupsOf(unskipped(foundFrom(entries, heldOffEntries()), heldGroupFile().AutoGroupSkip), heldSettings().ModelSameAs, least)
 }
 
 // unskipped is entries without the models of the providers skip names:
