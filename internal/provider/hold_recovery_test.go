@@ -480,6 +480,82 @@ func TestHeldListAfterDisabledModelsChange(t *testing.T) {
 	}
 }
 
+func TestHeldListAfterSameAsChange(t *testing.T) {
+	sameAsHome(t)
+	release := holdForRecovery(t)
+	check := func(want ...string) {
+		t.Helper()
+		e, ok := entryIn(providerEntries(), "wb/ds.4.1(WB)")
+		if !ok || !slices.Equal(e.Efforts, want) {
+			t.Errorf("found model = %t, levels %v, want %v", ok, e.Efforts, want)
+		}
+	}
+	change := func(data string, want ...string) {
+		t.Helper()
+		if err := os.WriteFile(settings.Path(), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expireStamp()
+		StampNow()
+		check(want...)
+		release()
+		release = Hold()
+		check(want...)
+	}
+	defer func() { release() }()
+	check()
+	change(`{"modelSameAs":{"wb/ds.4.1(WB)":"deepseek-v4.1-flash"}}`, "high", "max")
+	change(`{}`)
+}
+
+// StampNow sees the new file, but All reads the old one while it is
+// briefly back. The next request must look again even inside a second.
+func TestHeldListFileBetweenRequests(t *testing.T) {
+	for _, key := range []string{"all", "entries"} {
+		t.Run(key, func(t *testing.T) {
+			unprefixedHome(t, Provider{ID: "kc", Models: []string{"k3.1-pro"}})
+			old := load()
+			release := holdForRecovery(t)
+			memo := filememo.Hold()
+			defer memo()
+			if err := os.WriteFile(Path(), []byte(`{"providers":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			StampNow()
+			restore := swapListFile(t, old)
+			past := time.Now().Add(-time.Hour) // old enough for filememo to hold the parse
+			if err := os.Chtimes(Path(), past, past); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := findIn(All(), "kc"); err != nil {
+				t.Fatal(err)
+			}
+			if key == "entries" && !hasKimiEntry(providerEntries()) {
+				t.Fatal("expected the old file's model")
+			}
+			restore()
+			memo()
+			release()
+
+			defer filememo.Hold()()
+			release = Hold()
+			defer release()
+			if _, err := findIn(All(), "kc"); err == nil {
+				t.Error("the next request saw the removed provider")
+			}
+			if hasKimiEntry(providerEntries()) {
+				t.Error("the next request listed the removed model")
+			}
+			heldFor = 0
+			release()
+			defer Hold()()
+			if hasKimiEntry(providerEntries()) {
+				t.Error("kept the removed model for the new file")
+			}
+		})
+	}
+}
+
 // A second reader has read the old file after timing out on the first.
 // A third reads the entries while the catalog has stayed held throughout.
 // The second can finish on either side of the third noticing the write.

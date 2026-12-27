@@ -206,6 +206,13 @@ func Gen() uint64 { return gens.Load() }
 // request holds what was read (Hold): another magpie may have written it,
 // which Forget, moved on by this one's writes alone, can't know of.
 func Look(path string) {
+	LookAt(path, time.Time{}, 0)
+}
+
+// LookAt is Look and reports whether a held result it drops disagrees
+// with the caller's stat. A zero mod means the caller found no file.
+func LookAt(path string, mod time.Time, size int64) bool {
+	different := false
 	mu.Lock()
 	defer mu.Unlock()
 	looked[path]++
@@ -213,9 +220,14 @@ func Look(path string) {
 		if k.path == path && e.checked != 0 {
 			e.checked = 0
 			seen[k] = e
+			if e.size != size || !e.mod.Equal(mod) {
+				different = true
+			}
 		}
 	}
+	_, absent := missing[path]
 	delete(missing, path)
+	return different || absent && !mod.IsZero()
 }
 
 // Read is parse of the file at path, from what it gave last time when the

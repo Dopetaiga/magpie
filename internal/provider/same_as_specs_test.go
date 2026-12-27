@@ -10,13 +10,8 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-// pinmmis on X (10-29): one model from several relays, renamed to be told
-// apart ("ds.4.1(WB)" for deepseek-v4.1-flash), had none of its specs, and
-// there was no way to say which model it is short of typing each spec.
-// The editor's Same as (ModelSameAs) now gives it that model's window,
-// reply limit, levels and images wherever a model's entry is read; what
-// the user set of its own still wins, and the provider's own list too.
-func TestSameAsGivesAnUnlistedModelItsSpecs(t *testing.T) {
+func sameAsHome(t *testing.T) {
+	t.Helper()
 	priceHome(t)
 	if err := os.MkdirAll(filepath.Dir(catalog.CachePath()), 0o755); err != nil {
 		t.Fatal(err)
@@ -32,6 +27,16 @@ func TestSameAsGivesAnUnlistedModelItsSpecs(t *testing.T) {
 		Models: []string{"ds.4.1(WB)", "ds.4.1(own)", "deepseek-v4.1-flash [WB]"}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// pinmmis on X (10-29): one model from several relays, renamed to be told
+// apart ("ds.4.1(WB)" for deepseek-v4.1-flash), had none of its specs, and
+// there was no way to say which model it is short of typing each spec.
+// The editor's Same as (ModelSameAs) now gives it that model's window,
+// reply limit, levels and images wherever a model's entry is read; what
+// the user set of its own still wins, and the provider's own list too.
+func TestSameAsGivesAnUnlistedModelItsSpecs(t *testing.T) {
+	sameAsHome(t)
 	entry := func(id string) Entry {
 		t.Helper()
 		for _, e := range Catalog() {

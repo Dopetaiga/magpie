@@ -31,7 +31,7 @@ var held struct {
 	// fgen is filememo's generation it was built in: a write that only
 	// tells filememo (settings.Save, an account's file) has it built again
 	fgen uint64
-	// roots is the providers' and the settings' files as last looked at
+	// roots is the providers' and the settings' files at the last Hold
 	roots [2]rootStamp
 	// stamp and stampEnv are the last files and environment seen by
 	// Hold or StampNow. stampAt is when all three files were checked.
@@ -71,14 +71,13 @@ func heldFreshLocked(look bool) {
 		return
 	}
 	paths := [2]string{Path(), settings.Path()}
-	for i, path := range paths {
-		if st := stampOf(path); st != held.roots[i] {
-			held.roots[i] = st
-			held.built = nil
-			heldSeq.Add(1)
-		}
+	roots := [2]rootStamp{stampOf(paths[0]), stampOf(paths[1])}
+	if roots != held.roots {
+		held.built = nil
+		heldSeq.Add(1)
 	}
-	observeListFilesLocked(held.env, paths[:], held.roots[:])
+	observeListFilesLocked(held.env, paths[:], roots[:])
+	held.roots = roots
 }
 
 var environSeed = maphash.MakeSeed()
@@ -162,6 +161,12 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 		if held.recheck || st != held.stamp[i] && (i < len(held.roots) || held.catalogSeen) {
 			changed = true
 			filememo.Look(paths[i])
+		} else if len(roots) == len(held.roots) && st != held.roots[i] {
+			// StampNow already saw the change since the last Hold.
+			// Look again in case All read the old file in between.
+			if filememo.LookAt(paths[i], st.mod, st.size) {
+				changed = true
+			}
 		}
 		held.stamp[i] = st
 	}
@@ -179,7 +184,7 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 func listRead(key string) bool {
 	switch key {
 	case "all", "entries", "off entries", "file", "settings", "disabled", "customIDs",
-		"listed", "shown names", "served prices":
+		"listed", "shown names", "served prices", "borrowed efforts":
 		return true
 	}
 	return strings.HasPrefix(key, "has-model\x00")
