@@ -39,6 +39,7 @@ var held struct {
 	stampAt     time.Time
 	look        uint64 // a new request or a completed look at the files
 	catalogSeen bool
+	dropEntries bool // the entries in kept predate a change seen here
 }
 
 // rootStamp is a file's time and size, or that it wasn't there.
@@ -152,6 +153,7 @@ func Hold() (release func()) {
 func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	held.look++
 	changed := env != held.stampEnv
+	settingsChanged := changed || roots[1] != held.stamp[1]
 	if changed {
 		held.catalogSeen = false
 		held.stampEnv = env
@@ -169,12 +171,20 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	if !changed {
 		return
 	}
-	// Wake waiters and take the call away from every builder, even
-	// if a later look finds the old inputs again.
-	for _, key := range []string{"all", "entries"} {
+	// Entries take the disabled models and other settings from held.
+	// Those reads can be younger than the stamp that just ran out.
+	drop := func(key string) {
 		delete(held.built, key)
 		dropCallLocked(key, heldFlight[key])
 	}
+	if settingsChanged {
+		heldSeq.Add(1) // heldSettingsRef
+		drop("settings")
+		drop("disabled")
+	}
+	drop("all")
+	drop("entries")
+	held.dropEntries = true
 }
 
 func dropCallLocked(key string, c *heldCall) {
@@ -244,33 +254,49 @@ func stampNow(looked bool) (Stamp, bool) {
 		return st, true
 	}
 	held.Unlock()
-	return readStamp(gen, look)
+	return checkListFiles().stamp(gen, look)
+}
+
+type listFiles struct {
+	env   uint64
+	paths [3]string
+	roots [3]rootStamp
+}
+
+func checkListFiles() listFiles {
+	stampLooks.Add(1)
+	env := environSum()
+	paths := [3]string{Path(), settings.Path(), catalog.CachePath()}
+	roots := [3]rootStamp{stampOf(paths[0]), stampOf(paths[1]), stampOf(paths[2])}
+	return listFiles{env, paths, roots}
 }
 
 // Two readers can see different files and finish in either order.
 // If they disagree, look once more. Using the first to finish could
 // keep the new file's entries under the old file's stamp (#11596).
-func readStamp(gen, look uint64) (Stamp, bool) {
+func (f listFiles) stamp(gen, look uint64) (Stamp, bool) {
 	for retry := false; ; retry = true {
-		stampLooks.Add(1)
-		env := environSum()
-		paths := [3]string{Path(), settings.Path(), catalog.CachePath()}
-		roots := [3]rootStamp{stampOf(paths[0]), stampOf(paths[1]), stampOf(paths[2])}
 		held.Lock()
 		share := held.holds > 0
 		if share && look == held.look {
-			observeListFilesLocked(env, paths[:], roots[:])
+			observeListFilesLocked(f.env, f.paths[:], f.roots[:])
 			held.stampAt = time.Now()
-		} else if share && (held.stampAt.IsZero() || held.stampEnv != env || held.stamp != roots) {
+		} else if share && (held.stampAt.IsZero() || held.stampEnv != f.env || held.stamp != f.roots) {
+			// A list could have been built from the file we saw,
+			// even if the original is back by the next check.
+			// Drop those reads without offering this stamp to callers.
+			observeListFilesLocked(f.env, f.paths[:], f.roots[:])
+			held.stampAt = time.Time{}
 			if !retry {
 				look = held.look
 				held.Unlock()
+				f = checkListFiles()
 				continue
 			}
 			share = false // another conflict: build independently
 		}
 		held.Unlock()
-		return Stamp{gen: gen, fgen: filememo.Gen(), env: env, roots: roots}, share
+		return Stamp{gen: gen, fgen: filememo.Gen(), env: f.env, roots: f.roots}, share
 	}
 }
 
@@ -428,9 +454,9 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 			held.Unlock()
 			return
 		}
-		// List waiters look again under the lock. A file change can
-		// drop even a completed list before the waiter wakes.
-		if key != "all" && key != "entries" && fresh {
+		// A file change can drop even a completed read before
+		// the waiter wakes. Look again for every key it can drop.
+		if fresh && key != "all" && key != "entries" && key != "settings" && key != "disabled" {
 			c.v, c.fresh = v, true
 		}
 		if held.holds > 0 && fresh {
@@ -587,6 +613,12 @@ func lockKept(key string, c *heldCall, st *Stamp) bool {
 	held.Lock()
 	if c != nil && heldFlight[key] == c && held.holds > 0 &&
 		held.gen == st.gen && filememo.Gen() == st.fgen && held.env == st.env {
+		// Only here do we hold both locks. A file put back can give
+		// the same stamp to entries built while it was away.
+		if held.dropEntries {
+			delete(kept.of, "entries")
+			held.dropEntries = false
+		}
 		return true
 	}
 	unlockKept(key)

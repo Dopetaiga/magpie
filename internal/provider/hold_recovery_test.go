@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // Force a timeout on a paused build without bounding the test by the
@@ -72,12 +73,118 @@ func TestHeldListOverlappingFileChecks(t *testing.T) {
 	if err := os.WriteFile(Path(), []byte(`{"providers":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	after, share := readStamp(gen, look)
+	after, share := checkListFiles().stamp(gen, look)
 	if !share || after == before || after.roots[0] != stampOf(Path()) || StampNow() != after {
 		t.Error("the later reader took the earlier file's stamp")
 	}
 	if listInFlight() != nil {
 		t.Error("still waiting on the list from before the write")
+	}
+}
+
+func hasKimiEntry(es []Entry) bool {
+	return slices.ContainsFunc(es, func(e Entry) bool { return e.ID == "kc/k3.1-pro" })
+}
+
+// A second check sees the empty file. Before it can report that,
+// another reader builds from it and the original file is put back.
+func TestHeldListRestoredBeforeRecheck(t *testing.T) {
+	for _, key := range []string{"all", "entries"} {
+		t.Run(key, func(t *testing.T) {
+			unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}})
+			release := holdForRecovery(t)
+			held.Lock()
+			gen, look := held.gen, held.look
+			held.Unlock()
+			before := StampNow()
+			path := Path()
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(`{"providers":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			empty := checkListFiles()
+			if _, err := findIn(All(), "kc"); err == nil {
+				t.Fatal("provider still present in empty file")
+			}
+			if key == "entries" && hasKimiEntry(providerEntries()) {
+				t.Fatal("model still present in empty file")
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			if after, share := empty.stamp(gen, look); !share || after != before {
+				t.Fatal("the recheck missed the restored file")
+			}
+			if !hasKimiEntry(providerEntries()) {
+				t.Error("the recheck reused the empty list")
+			}
+			release()
+			heldFor = 0 // only what survived in kept
+			defer Hold()()
+			if !hasKimiEntry(providerEntries()) {
+				t.Error("kept the empty list for the restored file")
+			}
+		})
+	}
+}
+
+func TestHeldListAfterDisabledModelsChange(t *testing.T) {
+	for _, change := range []string{"enable", "disable"} {
+		for _, when := range []string{"before", "after"} {
+			t.Run(change+"/"+when, func(t *testing.T) {
+				unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}})
+				write := func(off bool) {
+					b := `{}`
+					if off {
+						b = `{"disabledModels":["kc/k3.1-pro"]}`
+					}
+					if err := os.WriteFile(settings.Path(), []byte(b), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				off := change == "disable"
+				write(!off)
+				release := holdForRecovery(t)
+				start := StampNow()
+				finish := func() {}
+				if when == "before" {
+					if hasKimiEntry(providerEntries()) != off {
+						t.Fatal("wrong model list before the write")
+					}
+				} else {
+					// Both reads finish after the outside write was seen.
+					list, unknown := readDisabled()
+					old := settings.Shared()
+					d, dd := heldBuilding(t, "disabled", disabledRead{list, unknown})
+					s, sd := heldBuilding(t, "settings", &old)
+					finish = sync.OnceFunc(func() { d(); s(); <-dd; <-sd })
+					defer finish()
+				}
+				write(off)
+				expireStamp()
+				if StampNow().roots[1] == start.roots[1] {
+					t.Fatal("settings change not seen")
+				}
+				finish()
+				if hasKimiEntry(providerEntries()) == off {
+					t.Error("built entries with the old disabled models")
+				}
+				if slices.Contains(heldSettingsRef().DisabledModels, "kc/k3.1-pro") != off {
+					t.Error("still holding the old settings")
+				}
+				release()
+				heldFor = 0
+				defer Hold()()
+				if hasKimiEntry(providerEntries()) == off {
+					t.Error("kept the old disabled models for the new settings")
+				}
+			})
+		}
 	}
 }
 
@@ -113,7 +220,7 @@ func TestHeldListRecoveryAcrossOutsideWrite(t *testing.T) {
 				t.Fatal("expected only an outside write to the providers' file")
 			}
 			check := func(where string, es []Entry) {
-				if slices.ContainsFunc(es, func(e Entry) bool { return e.ID == "kc/k3.1-pro" }) {
+				if hasKimiEntry(es) {
 					t.Errorf("%s returned the removed model", where)
 				}
 			}
