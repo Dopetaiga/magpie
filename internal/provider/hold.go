@@ -33,6 +33,7 @@ var held struct {
 	fgen uint64
 	// roots is the providers' and the settings' files at the last Hold
 	roots [2]rootStamp
+	reads [2]filememo.Reads
 	// stamp and stampEnv are the last files and environment seen by
 	// Hold or StampNow. stampAt is when all three files were checked.
 	stamp       [3]rootStamp
@@ -152,21 +153,22 @@ func Hold() (release func()) {
 // for the new file. Compare with the last look by either reader.
 func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	held.look++
-	changed := env != held.stampEnv
+	changed := held.recheck || env != held.stampEnv
 	if changed {
 		held.catalogSeen = false
 		held.stampEnv = env
 	}
 	for i, st := range roots {
-		if held.recheck || st != held.stamp[i] && (i < len(held.roots) || held.catalogSeen) {
-			changed = true
-			filememo.Look(paths[i])
-		} else if len(roots) == len(held.roots) && st != held.roots[i] {
-			// StampNow already saw the change since the last Hold.
-			// Look again in case All read the old file in between.
-			if filememo.LookAt(paths[i], st.mod, st.size) {
+		if i < len(held.roots) {
+			// StampNow may already have seen the new file. Check for
+			// reads of the old one since, even if it is gone again.
+			force := held.recheck || len(roots) == len(held.roots) && st != held.roots[i]
+			if held.reads[i].LookAt(paths[i], st.mod, st.size, force) {
 				changed = true
 			}
+		} else if held.recheck || held.catalogSeen && st != held.stamp[i] {
+			changed = true
+			filememo.Look(paths[i])
 		}
 		held.stamp[i] = st
 	}

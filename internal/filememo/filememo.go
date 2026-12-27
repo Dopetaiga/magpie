@@ -54,6 +54,8 @@ var (
 	// looked is how many times a file was asked to be looked at (Look): a
 	// read begun before one doesn't say the file was unchanged after it
 	looked = map[string]uint64{}
+	// checks keeps track of files a caller follows with Reads.
+	checks = map[string]*readCheck{}
 	// gone is the files found not there last time looked at, not waited
 	// on again (steady.Stat): one there before and not now may be being
 	// replaced (Windows), and is
@@ -206,28 +208,54 @@ func Gen() uint64 { return gens.Load() }
 // request holds what was read (Hold): another magpie may have written it,
 // which Forget, moved on by this one's writes alone, can't know of.
 func Look(path string) {
-	LookAt(path, time.Time{}, 0)
-}
-
-// LookAt is Look and reports whether a held result it drops disagrees
-// with the caller's stat. A zero mod means the caller found no file.
-func LookAt(path string, mod time.Time, size int64) bool {
-	different := false
 	mu.Lock()
 	defer mu.Unlock()
+	look(path)
+}
+
+// Reads follows one file across looks. Even a parse too new to hold
+// can have supplied a list kept long after another read replaced it.
+type Reads struct {
+	path string
+	last *readCheck
+}
+
+type readCheck struct {
+	mod       time.Time
+	size      int64
+	pending   int
+	different bool
+}
+
+// LookAt reports a change since the last stat, including a read of a
+// different file in between. A zero mod means the caller found no file.
+// A change or force makes the next read look again (Look). Use one
+// Reads per path.
+func (r *Reads) LookAt(path string, mod time.Time, size int64, force bool) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	prev := r.last
+	changed := prev == nil || r.path != path || prev.mod != mod || prev.size != size || prev.different
+	if !changed && !force {
+		return false
+	}
+	delete(checks, r.path)
+	r.path, r.last = path, &readCheck{mod: mod, size: size}
+	checks[path] = r.last
+	look(path)
+	// A stat still out may already have seen the previous file.
+	return changed || prev.pending != 0
+}
+
+func look(path string) {
 	looked[path]++
 	for k, e := range seen {
 		if k.path == path && e.checked != 0 {
 			e.checked = 0
 			seen[k] = e
-			if e.size != size || !e.mod.Equal(mod) {
-				different = true
-			}
 		}
 	}
-	_, absent := missing[path]
 	delete(missing, path)
-	return different || absent && !mod.IsZero()
 }
 
 // Read is parse of the file at path, from what it gave last time when the
@@ -388,6 +416,10 @@ func parsed[T any](key memoKey, fi os.FileInfo, b []byte, parse func([]byte) (T,
 func statFile(path string) (os.FileInfo, error) {
 	mu.Lock()
 	wasGone := gone[path]
+	check := checks[path]
+	if check != nil {
+		check.pending++
+	}
 	stats++
 	mu.Unlock()
 	var fi os.FileInfo
@@ -399,6 +431,14 @@ func statFile(path string) (os.FileInfo, error) {
 	}
 	beforeHeld()
 	mu.Lock()
+	if check != nil {
+		check.pending--
+		if err != nil {
+			check.different = check.different || !check.mod.IsZero()
+		} else if fi.Size() != check.size || !fi.ModTime().Equal(check.mod) {
+			check.different = true
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		gone[path] = true
 	} else {

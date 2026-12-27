@@ -511,21 +511,29 @@ func TestHeldListAfterSameAsChange(t *testing.T) {
 // StampNow sees the new file, but All reads the old one while it is
 // briefly back. The next request must look again even inside a second.
 func TestHeldListFileBetweenRequests(t *testing.T) {
-	for _, key := range []string{"all", "entries"} {
+	for _, key := range []string{"all", "entries", "reread"} {
 		t.Run(key, func(t *testing.T) {
 			unprefixedHome(t, Provider{ID: "kc", Models: []string{"k3.1-pro"}})
 			old := load()
 			release := holdForRecovery(t)
 			memo := filememo.Hold()
 			defer memo()
+			if key == "reread" {
+				if !hasKimiEntry(providerEntries()) {
+					t.Fatal("missing original model")
+				}
+				expireStamp()
+			}
 			if err := os.WriteFile(Path(), []byte(`{"providers":[]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			StampNow()
 			restore := swapListFile(t, old)
-			past := time.Now().Add(-time.Hour) // old enough for filememo to hold the parse
-			if err := os.Chtimes(Path(), past, past); err != nil {
-				t.Fatal(err)
+			if key != "reread" {
+				past := time.Now().Add(-time.Hour) // old enough for filememo to hold the parse
+				if err := os.Chtimes(Path(), past, past); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := findIn(All(), "kc"); err != nil {
 				t.Fatal(err)
@@ -534,6 +542,13 @@ func TestHeldListFileBetweenRequests(t *testing.T) {
 				t.Fatal("expected the old file's model")
 			}
 			restore()
+			if key == "reread" {
+				// Entries can take the old All even though the last
+				// reads of both parses see the new file again.
+				providerEntries()
+				ownStored()
+				storedFile()
+			}
 			memo()
 			release()
 
