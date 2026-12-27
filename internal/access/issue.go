@@ -333,7 +333,7 @@ func ScopeBrowser(id string) error {
 		return ErrNoKey
 	}
 	k := &keys[i]
-	if k.LAN || k.ID == settings.Shared().LANKeyID {
+	if k.LAN || k.ID == settings.Ref().LANKeyID {
 		return errors.New("The sharing key is given to magpie's own agents, so it can't be held to Magpie Browser")
 	}
 	if k.Browser && k.ReadOnly && !k.Issues {
@@ -369,7 +369,7 @@ func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
 	who := Identity{KeyID: k.ID, KeyName: k.Name, Limit: k.Limit, More: k.More, Models: HeldModels(k.Models, k.Accounts), Aliases: k.Aliases, AccountModels: len(k.Models) == 0 && picksAccounts(k.Accounts), Accounts: k.Accounts, MCP: k.MCP, Quotas: k.Quotas, ReadOnly: k.ReadOnly, Browser: k.Browser, Admin: adminOf(k), Memory: memoryOf(k), Library: libraryOf(k), Usage: usageOf(k), Kinds: k.Kinds, Expires: k.Expires, Issues: k.Issues && k.Issuer == "" && !k.Browser, MaxConcurrency: k.MaxConcurrency, NoQueue: k.NoQueue, MaxSessions: k.MaxSessions, SkydiveMinutes: k.SkydiveMinutes, ServiceTier: k.ServiceTier, Efforts: efforts, Redact: k.Redact, Routing: k.Routing}
 	// the default key as Default tells it: marked LAN, or the id the
 	// settings name (settings read only for an unmarked key)
-	who.Default = k.LAN || (k.ID != "" && settings.Shared().LANKeyID == k.ID)
+	who.Default = k.LAN || (k.ID != "" && settings.Ref().LANKeyID == k.ID)
 	if who.Default {
 		who.Admin, who.Memory, who.Library, who.Usage, who.Kinds = "", false, "", false, false
 	}
@@ -406,6 +406,7 @@ func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
 	if who.Routing == "" {
 		who.Routing = p.Routing
 	}
+	who.ServiceTier = tierWithin(who.ServiceTier, p.ServiceTier)
 	held, err := effortsOf(p)
 	if err != nil {
 		return Identity{}, &Refused{Why: fmt.Sprintf("the gateway key %q was issued under a key that is held to thinking levels magpie can't read: %v", k.Name, err)}
@@ -416,6 +417,17 @@ func identityOf(k Key, keys []Key, now time.Time) (Identity, error) {
 	}
 	who.Issuer = &Identity{KeyID: p.ID, KeyName: p.Name, Limit: p.Limit, More: p.More, MCP: p.MCP, MaxConcurrency: p.MaxConcurrency, NoQueue: p.NoQueue, MaxSessions: p.MaxSessions, SkydiveMinutes: p.SkydiveMinutes}
 	return who, nil
+}
+
+// tierWithin is the service tier of a key set to own, issued under one set
+// to its issuer's: the issuer's, or own where that is a slower one, so a key
+// held to standard can't issue itself one that goes Fast.
+func tierWithin(own, issuers string) string {
+	speed := []string{settings.CodexTierStandard, "priority", "ultrafast"}
+	if issuers == "" || own != "" && slices.Index(speed, own) < slices.Index(speed, issuers) {
+		return own
+	}
+	return issuers
 }
 
 // effortsOf are the thinking levels k is held to, as they are kept: an

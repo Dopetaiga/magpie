@@ -439,6 +439,8 @@ var startUp = func() {
 	}
 	// the folder is there now: no other account may open it
 	appdir.KeepPrivate()
+	// nor put another program in this one's place
+	update.KeepProgram()
 	if _, err := pluginrt.Refresh(); err != nil {
 		fmt.Fprintf(os.Stderr, "magpie: plugins.yml: %v\n", err)
 	}
@@ -686,7 +688,11 @@ func run(args []string) error {
 	// service, the copy an update left) waits for the port before it moves
 	// or starts anything, rather than doing it all to fail to bind (#4938)
 	if len(args) > 0 && args[0] == "serve" && plainServe(args[1:]) {
+		from := serveProgram()
 		awaitGatewayFree(gatewayFreeEvery)
+		if from.updatedWaiting() {
+			return nil
+		}
 	}
 	// a command that serves no pages starts a plugin host beside the
 	// app's, whose page services it leaves to the app (#5187)

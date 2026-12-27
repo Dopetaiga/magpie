@@ -139,12 +139,17 @@ func cliBehindRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/cli", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Shell string `json:"shell"`
+			Tidy  bool   `json:"tidy"` // take Downloads and the Desktop off PATH (update.TidyCLI)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		v, err := update.AddCLI(in.Shell)
+		add := func() (*update.CLI, error) { return update.AddCLI(in.Shell) }
+		if in.Tidy {
+			add = update.TidyCLI
+		}
+		v, err := add()
 		if err != nil {
 			fail(rw, err)
 			return
@@ -203,6 +208,9 @@ type fieldJSON struct {
 	// groups doesn't, each with why (provider.UnservedGroups): its
 	// picker shows them, not to be picked
 	Unserved []unservedJSON `json:"unserved,omitempty"`
+	// Wire: it connects the agent and says nothing of what a new session
+	// starts on (agent.Field.Wire)
+	Wire bool `json:"wire,omitempty"`
 	// Setting is a plugin agent's own setting's row (agent.Field.Setting)
 	Setting *settingJSON `json:"setting,omitempty"`
 	// Gone is the user's pick a sync took off the field, its model no
@@ -298,6 +306,8 @@ type agentJSON struct {
 	// Menu: its own model menu is the models picked here, no one model to
 	// start on (agent.ListsModels): ZCode's, Cursor Private Inference's
 	Menu bool `json:"menu,omitempty"`
+	// MenuLive: and it takes a change as it runs (agent.MenuLive)
+	MenuLive bool `json:"menuLive,omitempty"`
 	// NoNames: its own list doesn't name magpie's models as Names in agents'
 	// lists says (agent.NoNames), for that setting to say so
 	NoNames bool `json:"noNames,omitempty"`
@@ -538,7 +548,7 @@ func unlistedModels() []unlistedJSON {
 		if gs == nil {
 			gs = []string{}
 		}
-		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), Icon: e.Provider.Icon, Groups: gs, Grouped: len(left[e.ID]) > 0})
+		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(&set), Provider: e.Provider.Shown(), Icon: e.Provider.Icon, Groups: gs, Grouped: len(left[e.ID]) > 0})
 	}
 	return out
 }
@@ -559,7 +569,7 @@ func keptModels() []keptJSON {
 	var out []keptJSON
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.KeptToAgent() {
-		out = append(out, keptJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), ProviderID: e.Provider.ID, Icon: e.Provider.Icon, Agent: e.Provider.KeptAgentName()})
+		out = append(out, keptJSON{ID: e.ID, Name: e.Shown(&set), Provider: e.Provider.Shown(), ProviderID: e.Provider.ID, Icon: e.Provider.Icon, Agent: e.Provider.KeptAgentName()})
 	}
 	return out
 }
@@ -863,7 +873,8 @@ type settingsJSON struct {
 	UpdateHookTokenSet bool   `json:"updateHookTokenSet,omitempty"`
 	UpdateHookEnv      bool   `json:"updateHookEnv,omitempty"`
 	UpdateHookShow     bool   `json:"updateHookShow,omitempty"`
-	// where other machines reach the gateway while it is shared
+	// where other machines reach the gateway while it is shared, or
+	// MAGPIE_ADDR puts it on the network (OnNetwork)
 	LANURLs []string `json:"lanURLs,omitempty"`
 	// LANURLs are a container's own addresses, not the host's: the page
 	// offers the one it was opened at instead, or says how to set it
@@ -1027,7 +1038,7 @@ type searchAuthJSON struct {
 func searchState(s *settingsJSON) {
 	names := map[string]string{}
 	for _, e := range provider.Served() {
-		names[e.ID] = cmp.Or(e.Shown(s.Settings), e.Model)
+		names[e.ID] = cmp.Or(e.Shown(&s.Settings), e.Model)
 	}
 	s.SearchAPIs, s.SearchVendors = []searchAPIJSON{}, []searchVendorJSON{}
 	listed := map[string]bool{} // the search APIs on the list, not switched off
@@ -1149,7 +1160,7 @@ func codexWindowUnder(st settings.Settings, model string) *codexRunWindow {
 	if !ok && strings.HasPrefix(model, provider.GroupPrefix) {
 		e, ok = provider.EntryOf(model)
 	}
-	if !ok || e.Context <= 0 || provider.CompactFor(st, e, provider.GroupFinder()) > 0 || codexcat.Working(st, e.ID, e.Context) < e.Context {
+	if !ok || e.Context <= 0 || provider.CompactFor(&st, e, provider.GroupFinder()) > 0 || codexcat.Working(st, e.ID, e.Context) < e.Context {
 		return nil
 	}
 	return &codexRunWindow{Model: model, Window: e.Context, Size: tokensSize(e.Context)}
@@ -1231,7 +1242,7 @@ func settingsState() settingsJSON {
 	}
 	login := loginState()
 	s.Login, s.LoginAllow = login != autostart.Off, login == autostart.NeedsAllowing
-	if s.LAN {
+	if s.LAN || s.OnNetwork {
 		s.LANURLs, s.LANContainer = gateway.LANURLs(), gateway.ContainerAddrs()
 		s.LANContainerHost = gateway.ContainerHostURL()
 		s.LANLazyCat, s.LANLazyCatBox = gateway.LazyCatURL(), gateway.LazyCatBox()
@@ -1269,7 +1280,7 @@ func settingsState() settingsJSON {
 	s.MaskingSet, s.MaskingPrint = masking.ExportText(s.Settings), masking.Fingerprint(s.Settings)
 	s.TitleModels, s.MaskRouteModels = []modelRef{}, []modelRef{}
 	// only a provider or a group set to go unmasked can take one (most have none)
-	unmaskedAny := slices.ContainsFunc(provider.All(), provider.Provider.SkipsRedaction) ||
+	unmaskedAny := slices.ContainsFunc(provider.All(), func(p provider.Provider) bool { return p.SkipsRedaction() }) ||
 		slices.ContainsFunc(provider.Groups(), func(g provider.Group) bool { return g.Redact == provider.RedactOff })
 	s.UnmaskedProviders = []modelRef{}
 	for _, p := range provider.All() {
@@ -4815,7 +4826,7 @@ func state() stateJSON {
 			Fields: agentFields(a, vals), Own: ownFields(a, vals),
 		}
 		aj.Models = agentModelCount(a, aj.Fields)
-		aj.Menu = a.ListsModels
+		aj.Menu, aj.MenuLive = a.ListsModels, a.MenuLive
 		aj.NoNames = a.NoNames
 		aj.Drift = a.Drift()
 		aj.Wired = a.Wired()
@@ -5312,12 +5323,12 @@ func fail(rw http.ResponseWriter, err error) {
 		out["code"], out["lines"] = "no_answer", string(b)
 		out["error"] = redactProxyErr(out["error"])
 	}
-	// a routing group a setting is on: which settings, for the page to name
-	// as it shows them (#11568)
-	var inUse *provider.GroupInUse
+	// a routing group a setting is on, or a provider a setting is on a model
+	// of: which settings, for the page to name as it shows them (#11568)
+	var inUse *provider.InUse
 	if errors.As(err, &inUse) {
-		b, _ := json.Marshal(inUse.Groups)
-		out["why"] = string(b)
+		b, _ := json.Marshal(inUse.Of)
+		out["used"] = string(b)
 	}
 	var unavailable *agent.RuntimeUnavailableError
 	if errors.As(err, &unavailable) {

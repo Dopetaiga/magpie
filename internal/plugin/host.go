@@ -35,6 +35,7 @@ import (
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/shelf"
 	"github.com/yetone/magpie/internal/steady"
 )
 
@@ -616,7 +617,7 @@ var errHostsEnded = errors.New("magpie is restarting; the plugins are back in a 
 
 // EndHosts stops every plugin host, waits until each has been waited for,
 // and starts none after: what magpie runs before it puts a new version in
-// its own place (update.Reexec). A host still running at the exec was one
+// its own place (update.Restart). A host still running at the exec was one
 // nothing waited for after it, so each restart to update (magpie web's
 // AutoRestart) left one <defunct> magpie-bun under magpie's pid for as long
 // as it ran (#3285, found by skygunner and AAEE86; acezan on Discord saw
@@ -748,7 +749,7 @@ type writeReq struct {
 // pipe takes, so a body in pieces is no more writes than one whole.
 const piece = 64 << 10
 
-var lineBufs = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, piece) }}
+var lineBufs = shelf.Of[bufio.Writer]{New: func() *bufio.Writer { return bufio.NewWriterSize(nil, piece) }}
 
 // writeTo writes the line to w, one with a body a piece at a time.
 func (r writeReq) writeTo(w io.Writer) error {
@@ -761,7 +762,7 @@ func (r writeReq) writeTo(w io.Writer) error {
 		}
 		return err
 	}
-	buf := lineBufs.Get().(*bufio.Writer)
+	buf := lineBufs.Get()
 	defer func() {
 		buf.Reset(nil)
 		lineBufs.Put(buf)

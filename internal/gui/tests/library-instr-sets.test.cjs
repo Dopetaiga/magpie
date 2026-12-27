@@ -1,12 +1,12 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // FremontDango on Discord: the shared instructions split into sets, each
 // switched on or off and given to the agents picked, as skills are. Every
-// set has a switch; one on says the agents it is for when not all, and
-// opens to their chips; the agents' head names every set they read. Fate
-// before: a set made and written was read by none, the one on being the
-// empty Default, so an agent switched on while every set it reads is empty
-// says so. Chromium and WebKit, every language, wide and narrow; no
-// backend, the API is faked here.
+// set has a switch; one on has its agents' chips, on its row and opened;
+// the agents' head names every set they read. Fate before: a set made and
+// written was read by none, the one on being the empty Default, so an agent
+// switched on while every set it reads is empty says so. Chromium and
+// WebKit, every language, wide and narrow; no backend, the API is faked
+// here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -130,7 +130,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal((await page.locator(`${view} .lib-reads`).textContent()).trim(), w.both);
           const work = page.locator(`${view} .lib-set`).nth(1);
           assert.deepEqual(await work.locator(".lib-setfor .lib-ag[aria-pressed=\"true\"]").evaluateAll((cs) => cs.map((c) => c.dataset.agent)), ["codex"]);
-          assert.equal(await page.locator(`${view} .lib-set`).nth(0).locator(".lib-setfor").count(), 0, "a set for every agent names none");
+          assert.deepEqual(await page.locator(`${view} .lib-set`).nth(0).locator(".lib-setfor .lib-ag[data-agent]").evaluateAll((cs) => cs.map((c) => c.dataset.agent + ":" + c.getAttribute("aria-pressed"))), ["claude:true", "codex:true"], "a set for every agent has them all lit");
           await work.click();
           const chips = page.locator(`${view} .lib-setagents .lib-ag[data-agent]`);
           await chips.first().waitFor();

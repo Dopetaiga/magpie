@@ -178,6 +178,7 @@ line; agents connected to magpie lose it when it quits.
 | NextAI Translator | `config.json` in its config folder `xyz.yetone.apps.openai-translator` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux) | model (`apiModel`; with it `provider` `OpenAI`, `apiURL` the gateway, `apiURLPath` `/v1/chat/completions` and `apiKeys` the key that names NextAI Translator; what the user had in those five is put back on Disconnect, every other setting kept byte for byte; NextAI lists magpie's models from the gateway's `/v1/models`; a running NextAI reads its settings as it starts, so the row says to restart it and offers a Restart on macOS) |
 | DeepTutor | `data/user/settings/model_catalog.json` in Open DeepTutor's runtime home `Open DeepTutor/workspace` (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux) | model (a profile `llm-profile-magpie` in `services.llm.profiles`, binding `custom`, `base_url` the gateway's `/v1`, `api_key` the key that names DeepTutor, `api_format` `openai_chat`, made the active one through `services.llm.active_profile_id` and `active_model_id`; Disconnect takes it out and puts back the active ids the user had; the user's own profiles, embedding and search are kept as written; written under DeepTutor's own lock; a running DeepTutor keeps the chat settings it resolved, so the row says to restart it and offers a Restart on macOS; its Settings list magpie's embedding, speech, transcription and image models too, each on its own page; which one a knowledge base or a voice uses is picked there, and magpie never sets or changes it; its Search page can add magpie as well, which then searches with what Settings › Models › Web search has, through the profile's `service_overrides.search`, and is never made the search in use by magpie; Disconnect takes a search added from magpie out too, as DeepTutor's searches fail with its provider gone, and connecting again puts it back); MCP servers from the Library in `data/user/settings/mcp.json` beside it, under `servers` |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models merged into its `config_json`; the user's name, on/off, default model, per-model settings and other settings of the row kept; a running PI-Desktop lists it once restarted) |
+| Pi Roam      | `models.json` of each of its Pis: `~/.config/pi/server/<name>/` on macOS and Windows, `$XDG_CONFIG_HOME/pi/server/<name>/` (else `~/.config`) on Linux | provider (`providers.magpie` with magpie's models as Pi's are written, and the key that names Pi Roam; the rest of each file, comments included, kept byte for byte; a Pi added later gets it too while Pi Roam is connected; Disconnect takes it out of each; a file magpie can't read is left alone, and the row says so; a Pi started with `--dir` isn't found) |
 | GitHub Copilot | `data.db` (SQLite, its `model_providers` and `provider_models` tables) in `$COPILOT_HOME`, else `~/.copilot`, the folder Copilot CLI keeps its settings in (every OS) | provider (a `custom` provider `magpie` on Chat Completions at the gateway's `/v1`, keyless with an `Authorization` header naming GitHub Copilot, and one row per magpie model; the user's name, other settings and headers, their own providers and the models they added are kept; a running GitHub Copilot lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
 | T3 Code      | `~/.t3/userdata/settings.json` (`$T3CODE_HOME/userdata`) | provider (a `magpie` provider instance on Claude Code, magpie's models as its custom models; a `magpie-codex` instance on Codex, whose `launchArgs` are Codex's own `-c` overrides to magpie and a `magpie-codex-models.json` catalog beside the settings. The harness is picked in T3's model picker) |
@@ -400,7 +401,7 @@ magpie provider auto-include relay 'gpt-*' 're:claude-.*'  # a newly listed mode
 magpie provider test deepseek           # one tiny request per API, with latency
 magpie provider key deepseek sk-…       # replace the key
 pbpaste | magpie provider key deepseek -   # read it from stdin, out of the shell's history (--stdin too; add takes - as well)
-magpie provider rm deepseek
+magpie provider rm deepseek             # refused while a setting is on one of its models, naming the setting and where it is
 magpie provider budget deepseek day 5    # past $5 a day (week, month; ¥140 in yuan; off) routing passes it over
 magpie provider budget deepseek day 100m tokens  # past 100M tokens a day, from any agent or key (--cache-reads; tokens off)
 magpie provider agents claude claude    # only these agents may use it (claude,codex; all: every agent)
@@ -564,6 +565,8 @@ when it is another than `model`: a name set for the model upstream, or the
 variant a plugin picked for the effort (Antigravity's
 `gemini-3.1-pro-high` for `gemini-3.1-pro` at high). A request's row shows it
 as Sent, and each try in `/v1/magpie/route` has it as `wire`.
+A cell of the CSV that a spreadsheet would run as a formula, which a relay's
+reply, a vendor's error or a caller's model name can hold, begins with a `'`.
 
 **Output speed** (tok/s on the Usage and Routing pages, `magpie usage`) is
 all output tokens the vendor counted, reasoning and tool calls included, over
@@ -1554,6 +1557,10 @@ a `file` is 400. The answers carry the
 instructions or the skills alone, never the MCP servers and their keys,
 which stay out, as do skill files one by one, plugins, hooks and
 subagents.
+
+The MCP router's `run_code` can save a script as a skill (`save_as`). An
+agent on this computer may; one on another computer only with a key set to
+`any` here, and a web page never.
 
 ### Embeddings and rerank
 
@@ -5640,6 +5647,20 @@ again. Your folder is only read, on the machine you added it on:
 - What sync did to these plugins isn't in the preview before the first sync,
   and undoing a sync leaves them as they are.
 
+With usage shared, the server keeps the last 90 days of each machine's, and a
+machine set up later gets what is there. **Usage kept on the server**
+(`magpie webdav usage-days 90|365|all`, the same for `s3`, `azure`, `drive`
+and `github`) keeps a year of this machine's usage there, or all of it:
+
+- It is set on each machine, for its own usage. The others read whatever is
+  there, so nothing has to be set on the machine that is new.
+- Only the days the server doesn't have are put; those it has stay as they
+  are. A long history takes several syncs, 100 days at most in each.
+- Going back to fewer days takes the older ones off the server at the next
+  sync. They stay on this machine and on those that have them already.
+- Every machine needs a magpie that has this. An older one reads the last 90
+  days, as before.
+
 The Artifacts pages go too when **Artifacts** is ticked in the sync's form
 (`magpie webdav set artifacts=yes`, the same for `s3`, `azure`, `drive` and
 `github`), on each machine that should have them. It is off by default. Every
@@ -6114,15 +6135,16 @@ Kept for the window:
 - `start-menu-shortcut` — the Start menu shortcut was made (Windows)
 - `install-id`, `stats-sent` — the [user count](#counting-users)'s
   random id and the last day it went
-- `runtimes/bun/` — on an installed Linux, the Bun plugins run on, kept
-  out of the cache a cleaner empties (#8376); elsewhere it is in the cache
+- `runtimes/bun/` — on an installed Linux or macOS, the Bun plugins run on,
+  kept out of the cache, which gets emptied (#8376, #11615); on Windows and
+  in a portable magpie it is in the cache
 
 In `~/.cache/magpie`:
 
 - `bun/<version>/magpie-bun` — the Bun plugins run on, named
   so that a proxy app's PROCESS-NAME rule can match it (`magpie-bun.exe` on
-  Windows); on an installed Linux it is in `~/.config/magpie/runtimes/bun`
-  and moved there from here once
+  Windows); on an installed Linux or macOS it is in
+  `~/.config/magpie/runtimes/bun` and moved there from here once
 - `models.json` — models.dev catalog (OpenCode's cache at
   `~/.cache/opencode/models.json` is used when present)
 - `models/<provider>.json` — model lists fetched from vendors
@@ -6158,12 +6180,13 @@ and models to look after first, by magpie's own ids only:
   `<provider>/other`. One on a provider of your own is only `custom`, a
   routing group only `group`;
 - how many of each, and how many routing groups you have.
-- for each partner (a sponsor listed first in the add sheet, or in the
-  Plugins page's Discover), by its id, how many times a day it was shown,
-  its row was opened, its key page was opened and a provider was added
-  from it or its plugin installed (at most 20 of each, 5 adds), with where
-  it is listed (`slot`: `providers` or `plugins`), and how many times a
-  day the Plugins page was opened (at most 20), kept in
+- for each partner (a sponsor listed first in the add sheet, which the end
+  of the Providers page has too, or in the Plugins page's Discover), by its
+  id, how many times a day it was shown, its row was opened, its key page
+  was opened and a provider was added from it or its plugin installed (at
+  most 20 of each, 5 adds), with where it is listed (`slot`: `providers` or
+  `plugins`), and how many times a day the Plugins page was opened (at most
+  20), kept in
   `~/.cache/magpie/partner-counts.json` for at most 14 days and sent the
   day after as `magpie partner` and `magpie page` events;
 - to usemagpie.ai, not PostHog, which of the plugins Discover lists are
@@ -6215,9 +6238,16 @@ settings say, as any website sees its visits. The partner list
 `magpie partner go` event (the partner, which link, the region, where it
 is listed, and the country Cloudflare gives) before sending the browser on; and one in ten
 fetches of the list sends a `magpie partners fetch` event with weight 10
-and the country, while a partner is listed. Each event has an id of its
-own: no install id, address or account goes with it. The code is
-[site/worker.js](../site/worker.js).
+and the country, while a partner is listed. A sponsor's links on the home
+page and in the READMEs, `https://usemagpie.ai/go/<id>/home|readme`, send a
+`magpie sponsor go` event (the sponsor, which of the two, the country) the
+same way. Each event has an id of its own: no install id, address or account
+goes with it. The home page also says which sponsors' cards came on screen,
+once a page view, as `magpie sponsor shown`; it goes with the page's own
+analytics, under the visitor id those keep, and not at all under Do Not
+Track or Global Privacy Control. The code is
+[site/worker.js](../site/worker.js) and
+[site/public/index.html](../site/public/index.html).
 
 A plugin's, an import link's and the library's icons sit on hosts their
 authors picked. magpie fetches each through

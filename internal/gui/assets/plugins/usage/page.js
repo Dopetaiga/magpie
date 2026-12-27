@@ -781,17 +781,22 @@ function renderCosts() {
 // sharedBalances (keyCards): the keys magpie found to read one account's
 // balance (sharedBalance, the first one's name) as one card, the first's,
 // with the keys it stands for (sharedKeys): mimi on Discord, a site's three
-// keys each showing the account's $8.39 and its curve. Keys that read
-// their own, or another account's, stay each its own.
+// keys each showing the account's $8.39 and its curve. The balance is as
+// the last of them read it. Keys that read their own, or another account's,
+// stay each its own.
 function sharedBalances(list) {
   if (!list.some((q) => q.sharedBalance)) return list;
   const same = (a, b) => a.provider === b.provider && (a.from || "") === (b.from || "") && a.sharedBalance === b.sharedBalance;
+  // one read now before one kept from earlier (asOf), then the later
+  const at = (q) => Date.parse(q.readAt || q.asOf) || 0;
+  const newer = (a, b) => !a.asOf === !b.asOf ? at(a) > at(b) : !a.asOf;
   const out = [];
   for (const q of list) {
     if (!q.sharedBalance) { out.push(q); continue; }
     const of = list.filter((x) => x.sharedBalance && same(x, q));
     if (of[0] !== q) continue;
-    out.push(of.length > 1 ? { ...q, sharedKeys: of.map((x) => x.user) } : q);
+    const { balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked } = of.reduce((a, b) => newer(b, a) ? b : a);
+    out.push(of.length > 1 ? { ...q, balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked, sharedKeys: of.map((x) => x.user) } : q);
   }
   return out;
 }
@@ -862,8 +867,11 @@ function sharedKeysNote(q) {
   return s;
 }
 // keysSum: the keys' balances added up, written as theirs are ("$12.50"),
-// when each is one amount in the same currency; "" otherwise
+// when each is one amount in the same currency; "" otherwise, and when two
+// may be one account's and nothing tells yet (maybeShared, #4413): no sum
+// rather than one that may count the same money twice
 function keysSum(subs) {
+  if (subs.some((q) => q.maybeShared)) return "";
   let total = 0, unit = null;
   for (const q of subs) {
     const m = !q.error && !q.balanceParts?.length && (q.balance || "").match(/^([^\d-]*)(-?\d[\d,]*(?:\.\d+)?)(\D*)$/);
@@ -880,9 +888,9 @@ function keysSum(subs) {
 // card adds them, else the key in use's.
 function rowBalance(p) {
   if (p.account || featuresOff.has("usage")) return "";
-  const cards = sharedBalances((quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error));
+  const read = (quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error), cards = sharedBalances(read);
   if (cards.length < 2) return cards[0]?.balance || "";
-  const on = p.keyList?.find((k) => k.active), own = on && cards.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
+  const on = p.keyList?.find((k) => k.active), own = on && read.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
   return keysSum(cards) || own?.balance || "";
 }
 // markBalances puts it on the rows drawn, after the list or a read of
@@ -922,16 +930,16 @@ function quotaWho(q) {
     u.title = ks.text;
     out.push(u);
   } else if (q.alias) {
-    const a = el("span", "user quota-alias" + (q.named ? " own-name" : ""), q.alias);
+    const a = el("span", "user quota-alias" + (q.named ? " own-name" : q.alias !== q.seat ? " acct-raw" : ""), q.alias);
     a.title = q.user ? q.alias + " · " + q.user : q.alias;
     out.push(a);
     if (q.user) {
-      const u = el("span", "quota-of", q.user);
+      const u = el("span", "quota-of acct-raw", q.user);
       u.title = q.user;
       out.push(u);
     }
   } else if (q.user) {
-    const u = el("span", "user", q.user);
+    const u = el("span", "user" + (q.user !== q.name ? " acct-raw" : ""), q.user);
     u.title = q.user;
     out.push(u);
   }
@@ -1496,7 +1504,7 @@ function renderUsage() {
     // account Hide accounts hides
     // so is the name the user gave an account (Name is AccountShownOf)
     const own = id === "usageKeys" || id === "usageAccounts" && !!g.account && !!accountNameOf(provById(g.provider), g.account);
-    who.append(el("div", "name" + (g.name ? own ? " own-name" : "" : " faint"), g.name || t("account not recorded")));
+    who.append(el("div", "name" + (g.name ? own ? " own-name" : id === "usageAccounts" && g.account ? " acct-raw" : "" : " faint"), g.name || t("account not recorded")));
     const sub = [];
     if (g.sub) sub.push(g.provider === "session-unknown" && g.sub === "Local session" ? t("Local session") : g.sub);
     sub.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: g.calls }));

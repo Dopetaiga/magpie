@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 const maxEdits = 100
@@ -282,7 +284,8 @@ func nearest(text, old string) string {
 }
 
 // writeFile writes s to path through a file beside it renamed over it, so
-// a reader never sees it half-written, keeping its mode.
+// a reader never sees it half-written, keeping its mode and, on Windows,
+// the permissions it was given.
 func writeFile(path, s string, mode fs.FileMode) error {
 	// a link's file is written, and the link stays one
 	if r, err := filepath.EvalSymlinks(path); err == nil {
@@ -291,7 +294,7 @@ func writeFile(path, s string, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	f, err := appdir.CreateBeside(path, "."+filepath.Base(path)+".*", false)
 	if err != nil {
 		return err
 	}

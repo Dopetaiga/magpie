@@ -135,10 +135,14 @@ const heldFor = time.Second
 func Hold() (release func()) {
 	mu.Lock()
 	holds++
+	moveTurn()
 	mu.Unlock()
 	return sync.OnceFunc(func() {
 		mu.Lock()
 		holds--
+		if holds == 0 {
+			heldTurn.Store(0)
+		}
 		mu.Unlock()
 	})
 }
@@ -149,6 +153,7 @@ func Forget() {
 	mu.Lock()
 	gen++
 	gens.Store(gen)
+	moveTurn()
 	endWaits()
 	mu.Unlock()
 }
@@ -256,6 +261,7 @@ func (r *Reads) LookAt(path string, mod time.Time, size int64, force bool) bool 
 
 func look(path string) {
 	looked[path]++
+	moveTurn()
 	for k, e := range seen {
 		if k.path == path && e.checked != 0 {
 			e.checked = 0

@@ -387,6 +387,7 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 
 /* the sets of shared instructions, each switched on or off */
 .lib-sets .lib-cardhead { padding-bottom: 8px; }
+.lib-cardhead .lib-updall { height: 24px; padding: 0 9px; font-size: 12px; flex: none; }
 .lib-set.on .name { font-weight: calc(600 + var(--ui-shift, 0)); }
 /* a set's name gives way to its chips, with All ahead of them, so its
    switch and chevron stay on the row's line in a narrow window; empty tags
@@ -394,7 +395,10 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
    expanded set so the chips, switch and chevron fit on one line (#10814) */
 .lib-set > .lib-tags:empty { display: none; }
 .lib-set.with-agents > .who { flex-basis: 0; }
+/* the Default can't be deleted, and its chips stand under the others' */
+.lib-set > .lib-rowacts { min-width: 26px; }
 @media (max-width: 560px) {
+  .lib-cardhead .lib-byagent + .note { display: none; }
   .lib-set.with-agents > .who { min-width: min(140px, 24%); }
   .lib-set > .lib-rowacts { display: none; }
 }
@@ -1106,6 +1110,8 @@ input.lib-setname.lib-subname:disabled { opacity: .65; cursor: not-allowed; }
   body.web #view-library .row-head.lib-skillshead:has(> .lib-skillq) > .grow { display: block; flex: 1 0 100%; height: 0; margin: -4px 0; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) input.lib-skillq { min-height: 0; height: 32px; padding: 0 9px; border-radius: 8px; flex: 1 1 130px; max-width: none; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-updall { position: relative; min-height: 0; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+  body.web #view-library .lib-cardhead .lib-updall { position: relative; min-height: 0; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+  body.web #view-library .lib-cardhead .lib-updall::before { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-barmore { padding: 0 8px; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-updall::before { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
   body.web .lib-server > .lib-test { position: relative; min-height: 0; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12px; }

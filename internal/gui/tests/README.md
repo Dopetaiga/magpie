@@ -1832,6 +1832,15 @@ the same. Settings → Update button says which version it is hidden for, with
 Show again, and turns it off for good; the version row still offers the
 restart. No click moves the page. Panel and window, English and Chinese.
 
+`phone-update-pill.test.cjs` measures magpie web's header on a phone (rigentei
+on X: the downloading pill pushed Settings off the edge): with the Update pill
+in every state, a plugin's page at work and Back beside it, at 320 to 768px,
+in every language, light and dark, and in light before `phonetop.js` has
+loaded, each button is inside the window, over no other and takes its tap. The
+pill at work is a ring with the percent, whose number is inside it up to 100%,
+whose words stay for a screen reader, and which doesn't turn under reduced
+motion; nothing in the header moves as the percent and the speed change.
+
 `update-download-percent.test.cjs` checks the Update pill while a failed
 update downloads again (inaction on Discord): with the size known and
 nothing in yet it says 0%, with no size "Downloading…", then the percent —
@@ -1858,6 +1867,19 @@ and folding back into it on close, the focus back on the row it came from;
 Duplicate and Add another opening a new editor with no sheet, cancelled back
 to the list; the search's Escape emptying it and never hiding the tray; in
 English and Chinese.
+
+`add-below.test.cjs` checks that the same catalog is under the Providers
+page's own list, reached by scrolling on (the owner: Partners were seen
+only behind Add provider): its heading, sections in the sheet's order with
+Partners first, Custom provider and Import… inside it, no second search
+and no sideways scroll; no partner counted or its news ended before its
+tile is scrolled to, each counted once then, not again when drawn again,
+and again on another visit to the page. A tile opens its editor with the
+page where it was and gets the focus back; the page's search narrows it,
+and it goes when nothing matches, while selecting, with the sheet open and
+with no provider added. Every language, at 1280px, 900px and 420px, in
+Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it fail,
+`BROWSER` narrows a run.
 
 `own-signin-remove.test.cjs` opens the Kiro subscription's accounts with
 kiro-cli's own sign-in behind one of magpie's, then alone and first: its
@@ -1972,6 +1994,17 @@ or the provider whose editor is open, and its "Providers" closes it; the
 editor's head leads "‹ Providers" back to the list, or "‹ Add a provider"
 back to the sheet it was picked in; Back (Command-[ or Alt+←) closes the
 sheet; in both engines, every language, wide and narrow.
+
+`web-back.test.cjs` is a browser's own Back in magpie web (jimlee0824v2 on
+X: on Android it closed the installed web app at once): it closes a menu, a
+session's conversation, a request's page, the provider editor, a routing
+group's editor, Import and picking several before it goes to the page
+before, and only on the first page leaves; unsaved changes ask as on Escape,
+and Back on the question keeps them; Forward opens nothing; a reload keeps
+the page and the way back; `?view=…&tab=…` and a `#place` open as before; a
+list's scroll is where it was; a browser that passes over several entries at
+once still goes one step; and the app's own window adds no history and
+doesn't load webback.js; on a phone and at 1180px, both engines.
 
 `usage-ledger.test.cjs` opens the Usage page's Requests, a row per request
 from a faked `/api/usage/requests`: the columns, the model asked for, the
@@ -2125,7 +2158,9 @@ the account's $8.39 and its curve) show it once: one row with one balance
 and one curve, "+2 keys" beside the key with the keys on hover, and the
 head's sum counting the account once; a key with the same amount not found
 to be that account's, and another provider's keys, stay their own rows, and
-at 440px nothing is cut; in Chromium and WebKit, English and Chinese.
+at 440px nothing is cut; two that may be one account's (`maybeShared`, #4413)
+stay apart with no sum, and the account's balance is as the last of its keys
+read it; in Chromium and WebKit, English and Chinese.
 
 `upstream-status.test.cjs` checks the vendors' status pages on the
 Providers and Usage pages (#971): with Anthropic's page saying its API is
@@ -2715,6 +2750,16 @@ English and Chinese, Chromium and WebKit, API faked. Run it with:
 node --test internal/gui/tests/sessions-toolbar.test.cjs
 ```
 
+`sessions-head-widths.test.cjs` opens the Sessions head at 17 widths from
+360 to 1100px, an unfolded Galaxy Fold7's among them (jimlee0824v2 on X): the
+agents' tabs are all there or the menu stands in for them, whole; the search
+is wide enough to type in; nothing is cut, drawn over or past the page's
+edge. The web page under a finger and under a mouse, and the app's window,
+with the trash open and closed. Then the width goes up and down a pixel at a
+time across every switch: the choice is the same over several frames and
+never flips back. Chromium and WebKit, API faked; `MAGPIE_ASSETS` runs it on
+another copy of the assets.
+
 `routing-wb-refused.test.cjs` opens a request WorkBuddy refused "from an
 unapproved channel" (Codex's system prompt, #182) on the Routing page: the
 vendor's words are given without the hint the gateway adds, and the hint is
@@ -2757,6 +2802,11 @@ additional_tools item) and whose next member answered: the Routing page says
 it went on to the next and that the first doesn't rest, tagged "request not
 understood", in English and Chinese, never "an error another account
 wouldn't fix"; picking the request doesn't move the page. The API is faked.
+
+`routing-bun-not-ready.test.cjs` opens a group request and one of its own to
+a plugin's provider while magpie's Bun isn't there yet (#11615): the story
+says so, that the vendor was never reached and that the provider doesn't
+rest, in every language.
 
 `routing-proxy.test.cjs` opens a group request whose first member's proxy
 wasn't listening (#381: "proxyconnect tcp: … 127.0.0.1:1082: connection

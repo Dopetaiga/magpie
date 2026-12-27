@@ -22,6 +22,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
+	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -59,14 +60,30 @@ var own struct {
 	secrets map[string]struct{}
 }
 
+// storeAt is the key store's size and time, looked at once a request: its
+// caller is asked after some ten times over.
+var storeAt filememo.Once[storeStamp]
+
+type storeStamp struct {
+	size, mod int64
+	there     bool
+}
+
 func ownSecrets() map[string]struct{} {
-	fi, err := os.Stat(Path())
-	if err != nil {
+	path := Path()
+	st := storeAt.Get(path, func() storeStamp {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return storeStamp{}
+		}
+		return storeStamp{fi.Size(), fi.ModTime().UnixNano(), true}
+	})
+	if !st.there {
 		return nil
 	}
 	own.Lock()
 	defer own.Unlock()
-	if own.secrets != nil && own.size == fi.Size() && own.mod == fi.ModTime().UnixNano() {
+	if own.secrets != nil && own.size == st.size && own.mod == st.mod {
 		return own.secrets
 	}
 	mu.Lock()
@@ -81,7 +98,7 @@ func ownSecrets() map[string]struct{} {
 			m[k.Secret] = struct{}{}
 		}
 	}
-	own.size, own.mod, own.secrets = fi.Size(), fi.ModTime().UnixNano(), m
+	own.size, own.mod, own.secrets = st.size, st.mod, m
 	return m
 }
 
@@ -204,7 +221,9 @@ type Key struct {
 	// Library lets the key write the Library's instructions and skills
 	// through the management API's /library/ routes, and nothing else
 	// there (new_niu_ma on X): AdminLocal from this computer only,
-	// AdminAny from the network too; "" for none. A key that manages
+	// AdminAny from the network too; "" for none. From the network the
+	// router's run_code asks for AdminAny too, to save a script as a skill
+	// (gateway.hubSaveWhy). A key that manages
 	// magpie doesn't get it with Admin, nor this one Admin with it: the
 	// instructions go into every agent's prompt here and a skill is what
 	// an agent runs, which managing providers and keys doesn't give. Only
@@ -563,7 +582,7 @@ func LANSecret() string {
 	// not shared, the usual case, is told by the settings alone, before
 	// the lock: taken first, every agent's sync (keeping) made and locked
 	// caller-keys.json.lock, ~100 times in a start's first 20s (#1665)
-	if !settings.Shared().LAN {
+	if !settings.Ref().LAN {
 		return ""
 	}
 	mu.Lock()
@@ -790,7 +809,7 @@ func Update(action string, in Change) (string, error) {
 		if i < 0 {
 			return "", errors.New("Key not found")
 		}
-		defaultKey := keys[i].LAN || keys[i].ID == settings.Shared().LANKeyID
+		defaultKey := keys[i].LAN || keys[i].ID == settings.Ref().LANKeyID
 		if defaultKey {
 			keys[i].LAN = true
 		}

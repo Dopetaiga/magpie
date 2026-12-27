@@ -1208,7 +1208,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		if off, isOff := provider.SwitchedOff(f.Model); isOff && nameTold(r, f.Model) {
-			refuse(404, switchedOff(off, f.Model))
+			refuse(404, switchedOff(r, off, f.Model))
 			return
 		}
 		refuse(404, fmt.Sprintf("magpie knows no model %q to make videos with", f.Model))
@@ -1249,6 +1249,11 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			st, msg, back := pausedRefusal(f.Model, paused, withKey(r.Context()), ruleClock())
 			retryAfterOn(w, back)
 			refuse(st, msg)
+			return
+		}
+		var reserved []provider.RuleOnly
+		if ms, reserved = provider.RuleOnlyOut(g, ms, provider.NoRules); len(ms) == 0 && len(reserved) > 0 {
+			refuse(400, ruleOnlyError(f.Model, reserved)) // rules are for chats
 			return
 		}
 		var keeps map[string]bool
@@ -1568,14 +1573,14 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	b, code, err := s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
 	for {
 		if err == nil {
-			servedSideKey(cand)
-			servedMedia(cand)
+			servedSideKey(&cand)
+			servedMedia(&cand)
 			break
 		}
 		suspended := false
 		if ctx.Err() == nil {
-			suspended = !cand.off && azureSuspended(cand, code)
-			s.restSuspendedSide(cand, code, err.Error())
+			suspended = !cand.off && azureSuspended(&cand, code)
+			s.restSuspendedSide(&cand, code, err.Error())
 		}
 		// a key answering 404 that it doesn't serve the model, or an Azure
 		// key that just rested suspended (#10844), hands it to the next
@@ -1627,7 +1632,7 @@ func videoAsker(r *http.Request, p provider.Provider) (provider.Provider, string
 		return p, ""
 	}
 	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || filmsWorkBuddy(p) || arkMedia(p) && len(customVideomakers(p)) > 0) {
-		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, candidate{p: p}) {
+		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, &candidate{p: p}) {
 			return p, ""
 		}
 		return p, keyAccountsError(who, p.ID)
