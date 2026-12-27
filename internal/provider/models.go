@@ -2442,7 +2442,7 @@ func KeptListing(p Provider) Listing {
 		listingsBuilt.Add(1)
 		l := p.Listing()
 		return Listing{slices.Clip(l.Available), slices.Clip(l.Exposed), slices.Clip(l.Newest)}
-	})
+	}, p.listVersion)
 }
 
 // listingsBuilt counts the Listings KeptListing built, for a test.
@@ -2919,7 +2919,7 @@ func (p Provider) FreeModels() func(model string) bool {
 func (p Provider) keptAvailable() []catalog.Model {
 	return keptOf(p.keptKey("available"), func() []catalog.Model {
 		return slices.Clip(p.Available())
-	})
+	}, p.listVersion)
 }
 
 // KeptExposed is Exposed of keptAvailable, for a provider All gave: what
@@ -2959,7 +2959,7 @@ func (p Provider) keptFree() map[string]bool {
 			}
 		}
 		return free
-	})
+	}, p.listVersion)
 }
 
 // freeBuilt counts the free words keptFree built from a provider's whole
@@ -5549,23 +5549,9 @@ func heldOffEntries() []Entry {
 	})
 }
 
-// exposedAt is KeptExposed for a list already being built. A file
-// change after All can leave the same provider at the same address
-// with a different list. Never keep the old models for the new list.
-func (p *Provider) exposedAt(version uint64) []catalog.Model {
-	if p.ServesNone() || p.waitsForPicks() {
-		return nil
-	}
-	ms := keptAt(version, p.keptKey("available"), nil, nil, func() []catalog.Model {
-		return slices.Clip(p.Available())
-	})
-	return p.ExposedOf(ms)
-}
-
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
-	version := listVersion.Load()
 	s := heldSettings()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
@@ -5573,7 +5559,7 @@ func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry
 			continue
 		}
 		isDecision := p.decisionTest()
-		for _, m := range p.exposedAt(version) {
+		for _, m := range p.KeptExposed() {
 			if off(p.ID, m.ID) { // the user turned it off (#1867)
 				continue
 			}

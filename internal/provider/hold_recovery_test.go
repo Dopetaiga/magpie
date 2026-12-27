@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -229,13 +231,12 @@ func TestHeldListRestoresAvailableModels(t *testing.T) {
 					}
 				}
 				if when == "during" {
-					version := listVersion.Load()
 					p, err := findIn(All(), "kc")
 					if err != nil {
 						t.Fatal(err)
 					}
 					recheck()
-					ms := p.exposedAt(version)
+					ms := p.KeptExposed()
 					if slices.ContainsFunc(ms, func(m catalog.Model) bool { return m.ID == "k3.1-pro" }) != off {
 						t.Fatal("wrong models for the intervening provider")
 					}
@@ -256,6 +257,130 @@ func TestHeldListRestoresAvailableModels(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A bare-name lookup has already taken a provider from All. It reads
+// that provider's models only after the original file is back.
+func TestHeldListLateProvider(t *testing.T) {
+	unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global"})
+	release := holdForRecovery(t)
+	start := StampNow()
+	if !hasKimiEntry(providerEntries()) {
+		t.Fatal("missing initial model")
+	}
+	f := load()
+	f.Providers[0].ListOff = true
+	restore := swapListFile(t, f)
+	expireStamp()
+	StampNow()
+	p, err := findIn(All(), "kc")
+	if err != nil || !p.ListOff {
+		t.Fatal("did not read the intervening provider")
+	}
+	restore()
+	expireStamp()
+	if StampNow() != start {
+		t.Fatal("missed the restored file")
+	}
+	p.keptFree()
+	KeptListing(*p)
+	if !hasKimiEntry(providerEntries()) {
+		t.Error("the old provider supplied the new catalog's models")
+	}
+	release()
+	heldFor = 0
+	defer Hold()()
+	q, err := findIn(All(), "kc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := q.keptFree()["k3.1-pro"]; !ok || len(KeptListing(*q).Available) == 0 || !hasKimiEntry(providerEntries()) {
+		t.Error("kept models read from the intervening provider")
+	}
+}
+
+// The providers file at both request boundaries is the same. Only
+// the file check during the first request saw the extra provider.
+func TestHeldListBareName(t *testing.T) {
+	unprefixedHome(t, Provider{ID: "other", Models: []string{"other"}})
+	release := holdForRecovery(t)
+	start := StampNow()
+	if hasKimiEntry(providerEntries()) {
+		t.Fatal("unexpected initial model")
+	}
+	f := load()
+	kc := f.Providers[0]
+	kc.ID, kc.Catalog, kc.Models = "kc", "kimi-code-plan-global", nil
+	f.Providers = append(f.Providers, kc)
+	restore := swapListFile(t, f)
+	expireStamp()
+	StampNow()
+	Resolve("nope") // build the index of models each provider lists
+	if _, _, ok := Resolve("k3.1-pro"); !ok {
+		t.Fatal("missing temporary model")
+	}
+	if listedNames().models["kc/k3.1-pro"] == "" || len(ServedPricesAt(time.Now())) == 0 || !isModel(nil, "kc/k3.1-pro") {
+		t.Fatal("missing name, prices or group lookup for the temporary provider")
+	}
+	restore()
+	release()
+	defer Hold()()
+	if StampNow() != start {
+		t.Fatal("missed the restored file")
+	}
+	if p, _, ok := Resolve("k3.1-pro"); ok {
+		t.Errorf("bare name still resolves to %s", p.ID)
+	}
+	if listedNames().models["kc/k3.1-pro"] != "" || len(ServedPricesAt(time.Now())) != 0 || isModel(nil, "kc/k3.1-pro") {
+		t.Error("kept a name, price or group lookup for the removed provider")
+	}
+}
+
+// A plugin no longer needs its -plugin suffix once the user's own
+// provider with its ID has gone. The plugin stays signed in.
+func TestHeldListPluginAfterRemoval(t *testing.T) {
+	unprefixedHome(t, Provider{ID: "fakeco", Models: []string{"mine"}})
+	t.Setenv("MAGPIE_BUN", "")
+	for name, data := range map[string]string{
+		"plugins.json":     `{"plugins":[{"spec":"fakeco-example-local"}]}`,
+		"plugin-auth.json": `{"fakeco":{"type":"api","key":"example-key-123"}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(settings.Dir(), name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plugin.UseCached([]plugin.Provider{{ID: "fakeco", Spec: "fakeco-example-local", Name: "Fake",
+		Methods:  []plugin.Method{{Type: "api", Label: "API key"}},
+		Accounts: []plugin.Account{{Key: "fakeco", Type: "api"}},
+		Models:   []plugin.Model{{ID: "fake-1", Name: "Fake One"}},
+	}})
+	t.Cleanup(func() { plugin.UseCached(nil) })
+	has := func(id string) bool {
+		return slices.ContainsFunc(providerEntries(), func(e Entry) bool { return e.ID == id+"/fake-1" })
+	}
+	if !has("fakeco-plugin") {
+		t.Fatal("plugin not signed in")
+	}
+	Changed()
+	release := holdForRecovery(t)
+	start := StampNow()
+	if !has("fakeco-plugin") {
+		t.Fatal("missing plugin beside the custom provider")
+	}
+	swapListFile(t, file{})
+	expireStamp()
+	if StampNow() == start {
+		t.Fatal("missed the removal")
+	}
+	if !has("fakeco") {
+		t.Error("plugin kept its old ID")
+	}
+	release()
+	heldFor = 0
+	defer Hold()()
+	if !has("fakeco") || has("fakeco-plugin") {
+		t.Error("kept entries with the wrong plugin ID")
 	}
 }
 

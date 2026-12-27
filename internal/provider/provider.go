@@ -1122,6 +1122,10 @@ type Provider struct {
 	// hidden until it is added back by a new sign-in (ikunbots on X).
 	Forgot bool `json:"forgot,omitempty"`
 
+	// keyView is set on p.WithKey(k): p as that one key is asked with,
+	// at its plan, whose keys no longer tell plans apart (plansMixed)
+	keyView bool
+
 	// Edited is when the user last changed the provider on any computer:
 	// store sets it on a write that changes it, and keeps it on one of
 	// magpie's own (a list fetched, a value learned) and on what sync
@@ -1134,9 +1138,9 @@ type Provider struct {
 	// (see account.go); it is derived, never stored.
 	Account *Account `json:"-"`
 
-	// keyView is set on p.WithKey(k): p as that one key is asked with,
-	// at its plan, whose keys no longer tell plans apart (plansMixed)
-	keyView bool
+	// The list All read this provider from. A caller can still be
+	// reading its models after the file has changed and changed back.
+	listVersion uint64
 }
 
 type file struct {
@@ -1541,6 +1545,7 @@ var AllBuiltAt atomic.Int64
 func allProviders() []Provider {
 	AllBuilt.Add(1)
 	AllBuiltAt.Store(time.Now().UnixNano())
+	version := listVersion.Load()
 	own := ownStored()
 	// the kept list is every build's: a list of this build's own, which
 	// the accounts are added to and ordered
@@ -1573,6 +1578,9 @@ func allProviders() []Provider {
 		wakeProvidersDue(out, offClock())
 	}
 	showDisplayNames(out, out[keyed:])
+	for i := range out {
+		out[i].listVersion = version
+	}
 	return ordered(out, own.order)
 }
 

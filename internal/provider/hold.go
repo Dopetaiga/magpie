@@ -4,6 +4,7 @@ import (
 	"hash/maphash"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -173,9 +174,16 @@ func observeListFilesLocked(env uint64, paths []string, roots []rootStamp) {
 	}
 }
 
-// The inputs held while building the provider list, its entries and
-// groups. Other held reads still answer their own waiters directly.
-var listInputs = []string{"all", "entries", "off entries", "file", "settings", "disabled"}
+// A list change retires both its inputs and the indexes built from
+// it. Other held reads still answer their own waiters directly.
+func listRead(key string) bool {
+	switch key {
+	case "all", "entries", "off entries", "file", "settings", "disabled", "customIDs",
+		"listed", "shown names", "served prices":
+		return true
+	}
+	return strings.HasPrefix(key, "has-model\x00")
+}
 
 // A file can be put back with the same stamp. Count changes separately
 // so neither a late reader nor what it built for the intervening file
@@ -185,9 +193,15 @@ var listVersion atomic.Uint64
 func dropListLocked() {
 	listVersion.Add(1)
 	heldSeq.Add(1) // heldSettingsRef
-	for _, key := range listInputs {
-		delete(held.built, key)
-		dropCallLocked(key, heldFlight[key])
+	for key := range held.built {
+		if listRead(key) {
+			delete(held.built, key)
+		}
+	}
+	for key, c := range heldFlight {
+		if listRead(key) {
+			dropCallLocked(key, c)
+		}
 	}
 }
 
@@ -412,7 +426,7 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		}
 		// Look before joining a call: a change can end that call and
 		// the one it depends on. A hit above still needs no file look.
-		if !looked && (held.recheck && slices.Contains(listInputs, key) ||
+		if !looked && (held.recheck && listRead(key) ||
 			key == "entries" && (held.stampAt.IsZero() || time.Since(held.stampAt) >= heldFor)) {
 			held.Unlock()
 			_, share := stampNow(false)
@@ -473,7 +487,7 @@ func heldWithCall[T any](key string, build func(*heldCall) T) T {
 		}
 		// A file change can drop even a completed read before
 		// the waiter wakes. Look again for every key it can drop.
-		if fresh && !slices.Contains(listInputs, key) {
+		if fresh && !listRead(key) {
 			c.v, c.fresh = v, true
 		}
 		if held.holds > 0 && fresh {
@@ -609,8 +623,12 @@ var kept struct {
 }
 
 // keptOf is what build gives, kept across requests (kept) while one holds
-// the catalog, and built afresh outside one.
-func keptOf[T any](key string, build func() T) T {
+// the catalog, and built afresh outside one. For a provider already
+// read by All, from is the version it was read under (#11596).
+func keptOf[T any](key string, build func() T, from ...uint64) T {
+	if len(from) != 0 {
+		return keptAt(from[0], key, nil, nil, build)
+	}
 	return keptFit(key, nil, nil, build)
 }
 
