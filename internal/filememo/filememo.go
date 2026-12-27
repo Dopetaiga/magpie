@@ -276,14 +276,40 @@ func look(path string) {
 // bytes). kind tells apart two parses of
 // one file. What it returns is shared: the caller must not change it.
 func Read[T any](kind, path string, parse func([]byte) (T, error)) (T, error) {
-	return read(kind, path, parse, true)
+	return read(kind, path, parse, true, nil)
 }
 
 // ReadNow is Read with the file looked at even while a request holds what
 // was read (Hold): for bytes a write is made from, which a write another
 // process made inside the held second would otherwise be lost under.
 func ReadNow[T any](kind, path string, parse func([]byte) (T, error)) (T, error) {
-	return read(kind, path, parse, false)
+	return read(kind, path, parse, false, nil)
+}
+
+// ReadWithRetry is Read for a caller that tries the file directly on
+// a read error. A file found on retry can be gone by the next LookAt.
+func ReadWithRetry[T any](kind, path string, parse func([]byte) (T, error)) (T, Retry, error) {
+	retry := Retry{path: path}
+	v, err := read(kind, path, parse, true, &retry)
+	return v, retry, err
+}
+
+// Retry remembers which check saw no file, even on a held miss (#11596).
+type Retry struct {
+	path  string
+	check *readCheck
+}
+
+// ReadFile tries the same path and reports a file found to the original
+// check alone. A newer check may already have replaced it.
+func (r Retry) ReadFile() ([]byte, error) {
+	b, err := steady.ReadFile(r.path)
+	if err == nil && r.check != nil && r.check.mod.IsZero() {
+		mu.Lock()
+		r.check.different = true
+		mu.Unlock()
+	}
+	return b, err
 }
 
 // cast converts a cached value back to T without panicking when T is an
@@ -296,7 +322,7 @@ func cast[T any](v any) T {
 	return v.(T)
 }
 
-func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T, error) {
+func read[T any](kind, path string, parse func([]byte) (T, error), held bool, retry *Retry) (T, error) {
 	var zero T
 	key := memoKey{kind, path}
 	mu.Lock()
@@ -312,6 +338,9 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 		return cast[T](e.v), nil
 	}
 	if m, ok := missing[path]; ok && held && holds > 0 && m.gen == gen && within(now, m.checked, heldFor) {
+		if retry != nil {
+			retry.check = checks[path]
+		}
 		mu.Unlock()
 		return zero, m.err
 	}
@@ -319,6 +348,9 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 	mu.Unlock()
 	fi, check, err := statFile(path)
 	if err != nil {
+		if retry != nil {
+			retry.check = check
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			mu.Lock()
 			if at.holds(path) {

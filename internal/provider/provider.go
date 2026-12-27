@@ -1231,9 +1231,9 @@ func storedFile() *file {
 }
 
 func readStoredFile() (*file, error) {
-	f, err := filememo.Read("providers", Path(), parseStored)
+	f, retry, err := filememo.ReadWithRetry("providers", Path(), parseStored)
 	if err != nil {
-		return loadedFile(err)
+		return loadedFile(retry, err)
 	}
 	return f, nil
 }
@@ -1249,8 +1249,8 @@ type badProviders struct {
 // read's own way, its last good generation.
 //
 //go:noinline
-func loadedFile(err error) (*file, error) {
-	f, err := providersAfterError(err)
+func loadedFile(retry filememo.Retry, err error) (*file, error) {
+	f, err := providersAfterError(retry, err)
 	return &f, err
 }
 
@@ -1294,11 +1294,11 @@ func parseProviders(b []byte) (file, error) {
 
 // After a failed decode, opening providers.json again could give a
 // temporary replacement's groups to the list built from the backup (#11596).
-func providersAfterError(err error) (file, error) {
+func providersAfterError(retry filememo.Retry, err error) (file, error) {
 	if bad, ok := err.(*badProviders); ok {
 		return providersFromBackup(bad.data, bad.error)
 	}
-	return read() // missing or couldn't be opened
+	return providersRead(retry.ReadFile())
 }
 
 // ErrUnreadable is a providers.json that is there but can't be read or
@@ -1318,14 +1318,17 @@ func (e *unreadableError) Unwrap() []error { return []error{ErrUnreadable, e.err
 
 // Reads used for an edit must keep errors: a broken file is not an empty
 // catalog to write over. Only a missing file is a first use.
-// fileReads counts read, for the test that a page's look at whether the
-// file parses doesn't parse it again.
+// fileReads counts direct reads, for the test that a page's look at
+// whether the file parses doesn't parse it again.
 var fileReads atomic.Int64
 
 func read() (file, error) {
+	return providersRead(steady.ReadFile(Path()))
+}
+
+func providersRead(b []byte, err error) (file, error) {
 	fileReads.Add(1)
 	var f file
-	b, err := steady.ReadFile(Path())
 	if errors.Is(err, os.ErrNotExist) {
 		return f, nil
 	}
@@ -1681,9 +1684,9 @@ type ownFile struct {
 // no caller changes it, nor a list or map in it. A file that is missing
 // or doesn't decode is read's way, its last good generation.
 func ownStored() ownFile {
-	f, err := filememo.Read("providers-own", Path(), parseOwn)
+	f, retry, err := filememo.ReadWithRetry("providers-own", Path(), parseOwn)
 	if err != nil {
-		f, _ := providersAfterError(err)
+		f, _ := providersAfterError(retry, err)
 		own, picks := ownOf(f)
 		return ownFile{own, picks, f.Order, keysTimed(own) || providersTimed(own, picks)}
 	}

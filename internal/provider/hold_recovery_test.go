@@ -606,6 +606,65 @@ func TestHeldListFileBetweenRequests(t *testing.T) {
 	}
 }
 
+// FileError and the list use different parses but share a missing-file
+// lookup. A second read can find the file briefly back (#11596).
+func TestHeldListAfterMissingFile(t *testing.T) {
+	for _, when := range []string{"temporary", "missing", "restored"} {
+		t.Run(when, func(t *testing.T) {
+			unprefixedHome(t, Provider{ID: "kc", Catalog: "kimi-code-plan-global", Models: []string{"k3.1-pro"}})
+			move := func(from, to string) {
+				t.Helper()
+				if err := os.Rename(Path()+from, Path()+to); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release := holdForRecovery(t)
+			memo := filememo.Hold()
+			defer memo()
+			if !hasKimiEntry(providerEntries()) {
+				t.Fatal("missing original model")
+			}
+			move("", ".removed")
+			expireStamp()
+			if StampNow().roots[0].ok {
+				t.Fatal("missed the removal")
+			}
+			if err := FileError(); err != nil {
+				t.Fatal(err)
+			}
+			if when != "missing" {
+				move(".removed", "")
+			}
+			providerEntries()
+			if when == "temporary" {
+				move("", ".removed")
+			}
+			built := entriesBuilt.Load()
+			memo()
+			release()
+
+			defer Hold()()
+			defer filememo.Hold()()
+			check := func(where string) {
+				t.Helper()
+				_, err := findIn(All(), "kc")
+				listed := hasKimiEntry(providerEntries())
+				_, _, resolved := Resolve("kc/k3.1-pro")
+				want := when == "restored"
+				if (err == nil) != want || listed != want || resolved != want {
+					t.Errorf("%s: provider %t, listed %t, resolved %t, want %t", where, err == nil, listed, resolved, want)
+				}
+			}
+			check("next request")
+			expireHeldList()
+			check("after expiry")
+			if when == "missing" && entriesBuilt.Load() != built {
+				t.Error("rebuilt entries for a file still missing")
+			}
+		})
+	}
+}
+
 // A second reader has read the old file after timing out on the first.
 // A third reads the entries while the catalog has stayed held throughout.
 // The second can finish on either side of the third noticing the write.

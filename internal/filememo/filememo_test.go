@@ -328,6 +328,36 @@ func TestReadFailsAfterStat(t *testing.T) {
 	}
 }
 
+// A retry belongs to the check that missed the file. Even if a second
+// check also saw no file, the first reader can't retire its result.
+func TestReadRetryAfterAnotherLook(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "providers.json")
+	var reads Reads
+	missing := func() bool { return reads.LookAt(p, time.Time{}, 0, false) }
+	missing()
+	defer func() { mu.Lock(); delete(checks, p); mu.Unlock() }()
+	parse := func(b []byte) (string, error) { return string(b), nil }
+	_, retry, err := ReadWithRetry("providers", p, parse)
+	if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if !reads.LookAt(p, time.Unix(1, 0), 1, false) || !missing() {
+		t.Fatal("missed a change between reads")
+	}
+	if err := os.WriteFile(p, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := retry.ReadFile(); err != nil || string(b) != "a" {
+		t.Fatalf("retry = %q, %v", b, err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if missing() {
+		t.Error("the late retry invalidated the newer check")
+	}
+}
+
 // Written is closed by the next Forget, and a wait begun after it waits for
 // the one after.
 func TestWritten(t *testing.T) {
