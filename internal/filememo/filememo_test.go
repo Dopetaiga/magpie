@@ -274,6 +274,60 @@ func TestReadReplacedAfterStat(t *testing.T) {
 	}
 }
 
+// An open that fails after Stat can leave a group built from a fallback
+// file (#11596). Only the check that saw the file should hear of it.
+func TestReadFailsAfterStat(t *testing.T) {
+	for _, when := range []string{"failed", "late", "missing"} {
+		t.Run(when, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "providers.json")
+			var mod time.Time
+			var size int64
+			if when != "missing" {
+				if err := os.WriteFile(p, []byte("b"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fi, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mod, size = fi.ModTime(), fi.Size()
+			}
+			var reads Reads
+			look := func(force bool) bool { return reads.LookAt(p, mod, size, force) }
+			look(false)
+			defer func() { mu.Lock(); delete(checks, p); mu.Unlock() }()
+			defer Hold()()
+			if when != "missing" {
+				defer func() { beforeHeld = func() {} }()
+				beforeHeld = func() {
+					beforeHeld = func() {}
+					if when == "late" && !look(true) {
+						t.Fatal("a new check missed the pending read")
+					}
+					if err := os.Rename(p, p+".saved"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			parse := func(b []byte) (string, error) { return string(b), nil }
+			if _, err := Read("groups", p, parse); !os.IsNotExist(err) {
+				t.Fatalf("wanted a failed open, got %v", err)
+			}
+			if when != "missing" {
+				if err := os.Rename(p+".saved", p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := look(false); got != (when == "failed") {
+				t.Errorf("change after a failed read: %t", got)
+			}
+			if look(false) {
+				t.Error("the same failure invalidated a second check")
+			}
+		})
+	}
+}
+
 // Written is closed by the next Forget, and a wait begun after it waits for
 // the one after.
 func TestWritten(t *testing.T) {

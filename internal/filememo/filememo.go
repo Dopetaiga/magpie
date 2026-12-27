@@ -238,16 +238,20 @@ func (r *Reads) LookAt(path string, mod time.Time, size int64, force bool) bool 
 	mu.Lock()
 	defer mu.Unlock()
 	prev := r.last
-	changed := prev == nil || r.path != path || prev.mod != mod || prev.size != size || prev.different
-	if !changed && !force {
-		return false
+	// A stat still out may already have seen the previous file. A
+	// forced look that keeps the list must keep its check too: a read
+	// past Stat may still fail to open the file.
+	changed := prev == nil || r.path != path || prev.mod != mod || prev.size != size ||
+		prev.different || force && prev.pending != 0
+	if changed {
+		delete(checks, r.path)
+		r.path, r.last = path, &readCheck{mod: mod, size: size}
+		checks[path] = r.last
 	}
-	delete(checks, r.path)
-	r.path, r.last = path, &readCheck{mod: mod, size: size}
-	checks[path] = r.last
-	look(path)
-	// A stat still out may already have seen the previous file.
-	return changed || prev.pending != 0
+	if changed || force {
+		look(path)
+	}
+	return changed
 }
 
 func look(path string) {
@@ -307,7 +311,7 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 	}
 	at := asOf{gen, looked[path]}
 	mu.Unlock()
-	fi, err := statFile(path)
+	fi, check, err := statFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			mu.Lock()
@@ -346,6 +350,13 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 	}
 	b, actual, err := steady.ReadThereInto(path, buf, previous)
 	if err != nil {
+		// A caller can fall back to a different file (#11596). Tell
+		// the check that supplied this read, never a newer one.
+		if check != nil {
+			mu.Lock()
+			check.different = true
+			mu.Unlock()
+		}
 		return zero, err
 	}
 	if actual == nil { // same bytes
@@ -421,7 +432,7 @@ func parsed[T any](key memoKey, fi, actual os.FileInfo, b []byte, parse func([]b
 // time either: taken for gone, a file of accounts read as no accounts, and
 // the next write left them all out (Packing1 on Discord, Windows 11:
 // Antigravity's account gone after an update).
-func statFile(path string) (os.FileInfo, error) {
+func statFile(path string) (os.FileInfo, *readCheck, error) {
 	mu.Lock()
 	wasGone := gone[path]
 	check := checks[path]
@@ -454,7 +465,7 @@ func statFile(path string) (os.FileInfo, error) {
 		delete(missing, path)
 	}
 	mu.Unlock()
-	return fi, err
+	return fi, check, err
 }
 
 // beforeHeld runs between a look at a file and what it found being held; a
