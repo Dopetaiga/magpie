@@ -10,6 +10,7 @@
 package steady
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -161,26 +162,27 @@ func ReadThere(p string) ([]byte, error) {
 	return b, err
 }
 
-// ReadThereInto is ReadThere into buf's room, grown when the file needs
-// more: for a caller that reads one file again and again only to compare
-// it, which a new buffer each time made the bulk of what magpie allocated
-// as it started (a 1.5 MB config.toml read 150 times over).
-func ReadThereInto(p string, buf []byte) ([]byte, error) {
+// ReadThereInto is ReadThere into buf's room, grown when needed. It
+// gives the info of the open file the bytes came from. If previous is
+// non-nil and the bytes match, the info is nil: a caller reusing a
+// parse needs neither a new buffer nor another Stat for each comparison.
+func ReadThereInto(p string, buf, previous []byte) ([]byte, fs.FileInfo, error) {
 	var b []byte
+	var fi fs.FileInfo
 	err := retryGone(func() error {
 		return reading(p, func() (err error) {
-			b, err = readInto(p, buf[:0])
+			b, fi, err = readInto(p, buf[:0], previous)
 			return err
 		})
 	})
-	return b, err
+	return b, fi, err
 }
 
 // readInto is os.ReadFile into buf; a test stands in for it.
-var readInto = func(p string, buf []byte) ([]byte, error) {
+var readInto = func(p string, buf, previous []byte) ([]byte, fs.FileInfo, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	for {
@@ -190,10 +192,14 @@ var readInto = func(p string, buf []byte) ([]byte, error) {
 		n, err := f.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
 		if err == io.EOF {
-			return buf, nil
+			if previous != nil && bytes.Equal(buf, previous) {
+				return buf, nil, nil
+			}
+			fi, err := f.Stat()
+			return buf, fi, err
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 }

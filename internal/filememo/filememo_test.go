@@ -193,6 +193,87 @@ func TestLookDuringARead(t *testing.T) {
 	}
 }
 
+// A provider file replaced after Stat can be back before the next
+// request (#11596). Neither the parse nor a list made from it belongs
+// to the file Stat saw.
+func TestReadReplacedAfterStat(t *testing.T) {
+	for _, tc := range []struct {
+		name, during string
+		delta        time.Duration
+	}{
+		{"size", "aa", 0},
+		{"time", "a", -time.Minute},
+		{"recent", "a", -time.Minute},
+		{"unchanged", "b", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "providers.json")
+			write := func(s string, at time.Time) {
+				t.Helper()
+				if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(p, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := time.Now().Add(-time.Minute)
+			if tc.name == "recent" {
+				at = time.Now().Add(time.Minute) // keep comparing the bytes
+			}
+			write("b", at)
+			fi, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads Reads
+			look := func() bool { return reads.LookAt(p, fi.ModTime(), fi.Size(), false) }
+			look()
+			defer func() { mu.Lock(); delete(checks, p); mu.Unlock() }()
+			parses := 0
+			parse := func(b []byte) (string, error) {
+				if string(b) == "b" {
+					parses++
+				}
+				return string(b), nil
+			}
+			read := func(want string) {
+				t.Helper()
+				if got, err := Read("groups", p, parse); err != nil || got != want {
+					t.Fatalf("read %q, %v, want %q", got, err, want)
+				}
+			}
+			release := Hold()
+			defer release()
+			if tc.name == "recent" {
+				read("b")
+			}
+			changed := tc.during != "b"
+			if changed {
+				defer func() { beforeHeld = func() {} }()
+				beforeHeld = func() {
+					beforeHeld = func() {}
+					write(tc.during, at.Add(tc.delta))
+				}
+			}
+			read(tc.during)
+			release()
+			if changed {
+				write("b", at)
+			}
+			defer Hold()()
+			if look() != changed {
+				t.Error("wrong change reported to the next request")
+			}
+			read("b")
+			read("b")
+			if parses != 1 {
+				t.Errorf("parsed the original file %d times, want once", parses)
+			}
+		})
+	}
+}
+
 // Written is closed by the next Forget, and a wait begun after it waits for
 // the one after.
 func TestWritten(t *testing.T) {

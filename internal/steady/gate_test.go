@@ -47,7 +47,7 @@ func TestRenameWaitsForOwnReaders(t *testing.T) {
 	reads := map[string]func(string) error{
 		"ReadFile":      func(p string) error { _, err := ReadFile(p); return err },
 		"ReadThere":     func(p string) error { _, err := ReadThere(p); return err },
-		"ReadThereInto": func(p string) error { _, err := ReadThereInto(p, nil); return err },
+		"ReadThereInto": func(p string) error { _, _, err := ReadThereInto(p, nil, nil); return err },
 	}
 	for name, read := range reads {
 		t.Run(name, func(t *testing.T) {
@@ -61,7 +61,11 @@ func TestRenameWaitsForOwnReaders(t *testing.T) {
 				once.Do(func() { close(opened); <-let })
 			}
 			readFile = func(p string) ([]byte, error) { held(); return os.ReadFile(p) }
-			readInto = func(p string, buf []byte) ([]byte, error) { held(); return os.ReadFile(p) }
+			into := readInto
+			readInto = func(p string, buf, previous []byte) ([]byte, os.FileInfo, error) {
+				held()
+				return into(p, buf, previous)
+			}
 			got := make(chan error, 1)
 			go func() { got <- read(p) }()
 			<-opened

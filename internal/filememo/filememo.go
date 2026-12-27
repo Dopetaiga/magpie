@@ -3,7 +3,6 @@
 package filememo
 
 import (
-	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -227,6 +226,10 @@ type readCheck struct {
 	different bool
 }
 
+func sameStamp(fi os.FileInfo, mod time.Time, size int64) bool {
+	return fi.Size() == size && fi.ModTime().Equal(mod)
+}
+
 // LookAt reports a change since the last stat, including a read of a
 // different file in between. A zero mod means the caller found no file.
 // A change or force makes the next read look again (Look). Use one
@@ -315,7 +318,8 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 		}
 		return zero, err
 	}
-	if ok && e.mod.Equal(fi.ModTime()) && e.size == fi.Size() && e.raw == nil {
+	unchanged := ok && sameStamp(fi, e.mod, e.size)
+	if unchanged && e.raw == nil {
 		mu.Lock()
 		if at.holds(path) {
 			e.checked, e.gen = monoNow(), at.gen
@@ -324,46 +328,37 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 		mu.Unlock()
 		return cast[T](e.v), nil
 	}
-	if ok && e.raw != nil && e.mod.Equal(fi.ModTime()) && e.size == fi.Size() {
+	var buf, previous []byte
+	if unchanged {
 		// written just now and the same size and time: most often the
 		// same bytes, read into the buffer kept for it rather than a new
 		// one each time. A read beside this one takes a buffer of its own.
 		mu.Lock()
-		buf := seen[key].again
+		buf, previous = seen[key].again, e.raw
 		if cur, ok := seen[key]; ok {
 			cur.again = nil
 			seen[key] = cur
 		}
 		mu.Unlock()
-		if int64(cap(buf)) <= fi.Size() {
-			buf = make([]byte, 0, fi.Size()+512)
-		}
-		b, err := steady.ReadThereInto(path, buf)
-		if err != nil {
-			return zero, err
-		}
-		if bytes.Equal(b, e.raw) {
-			mu.Lock()
-			if cur, ok := seen[key]; ok && cur.again == nil && cur.mod.Equal(e.mod) {
-				cur.again = b[:0]
-				seen[key] = cur
-			}
-			mu.Unlock()
-			settle(key, e)
-			return cast[T](e.v), nil
-		}
-		// the buffer was this read's alone: it is what was parsed now
-		return parsed(key, fi, b, parse, at)
 	}
-	b, err := steady.ReadThere(path)
+	if int64(cap(buf)) <= fi.Size() {
+		buf = make([]byte, 0, max(512, int(fi.Size())+1))
+	}
+	b, actual, err := steady.ReadThereInto(path, buf, previous)
 	if err != nil {
 		return zero, err
 	}
-	if ok && e.mod.Equal(fi.ModTime()) && bytes.Equal(b, e.raw) {
+	if actual == nil { // same bytes
+		mu.Lock()
+		if cur, ok := seen[key]; ok && cur.again == nil && cur.mod.Equal(e.mod) {
+			cur.again = b[:0]
+			seen[key] = cur
+		}
+		mu.Unlock()
 		settle(key, e)
 		return cast[T](e.v), nil
 	}
-	return parsed(key, fi, b, parse, at)
+	return parsed(key, fi, actual, b, parse, at)
 }
 
 // asOf is when a read of a file began: Forget's generation then, and how
@@ -388,13 +383,26 @@ func settle(key memoKey, e entry) {
 	}
 }
 
-// parsed is parse of b, the file at key's bytes as fi found it, kept for
-// the next read; at is when it was looked at.
-func parsed[T any](key memoKey, fi os.FileInfo, b []byte, parse func([]byte) (T, error), at asOf) (T, error) {
+// The file may have been replaced between Stat and Open (#11596). Use
+// what we read for this caller, but don't keep it under another file's
+// stamp. A later LookAt may already know the file we actually read.
+func parsed[T any](key memoKey, fi, actual os.FileInfo, b []byte, parse func([]byte) (T, error), at asOf) (T, error) {
+	whole := int64(len(b)) == actual.Size()
+	keep := whole && sameStamp(actual, fi.ModTime(), fi.Size())
+	if !keep {
+		mu.Lock()
+		if c := checks[key.path]; c != nil && (!whole || !sameStamp(actual, c.mod, c.size)) {
+			c.different = true
+		}
+		mu.Unlock()
+	}
 	v, err := parse(b)
 	if err != nil {
 		var zero T
 		return zero, err
+	}
+	if !keep {
+		return v, nil
 	}
 	mu.Lock()
 	e := entry{mod: fi.ModTime(), size: fi.Size(), v: v, touched: true}
@@ -435,7 +443,7 @@ func statFile(path string) (os.FileInfo, error) {
 		check.pending--
 		if err != nil {
 			check.different = check.different || !check.mod.IsZero()
-		} else if fi.Size() != check.size || !fi.ModTime().Equal(check.mod) {
+		} else if !sameStamp(fi, check.mod, check.size) {
 			check.different = true
 		}
 	}
