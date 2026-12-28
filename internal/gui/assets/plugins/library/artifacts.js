@@ -387,9 +387,17 @@ function artifactsPage() {
     const body = el("div", "art-access-body");
     const close = el("button", "text", t("Close"));
     close.type = "button";
+    function closeRoleMenu() {
+      if (protoMenu && dlg.contains(protoMenu.box)) closeProtoMenu();
+    }
+    function replaceBody(text) {
+      // The menu lives on the dialog, outside the form that opened it.
+      closeRoleMenu();
+      body.textContent = text;
+    }
     const done = () => {
       // Enter on Close skips the outside mousedown that dismisses the role menu.
-      if (protoMenu && dlg.contains(protoMenu.box)) closeProtoMenu();
+      closeRoleMenu();
       dlg.close();
       dlg.remove();
     };
@@ -406,17 +414,17 @@ function artifactsPage() {
     let inviteRole = "interact";
 
     async function loadAccess() {
-      body.textContent = "…";
+      replaceBody("…");
       try {
         const st = await api("artifacts/share-access", { id: a.id, action: "get" });
         renderAccess(st || { access: "anyone", defaultRole: "interact", acl: [], links: [], requests: [] });
       } catch (e) {
-        body.textContent = e?.message || String(e);
+        replaceBody(e?.message || String(e));
       }
     }
 
     function renderAccess(st) {
-      body.textContent = "";
+      replaceBody("");
       // Visibility segmented toggle (Anyone with link / Invite only)
       const modeRow = el("div", "art-acc-row");
       const seg = el("div", "segs art-segs");

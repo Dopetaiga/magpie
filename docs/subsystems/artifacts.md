@@ -2189,8 +2189,9 @@ so in one line, there only.
     `GET /api/oembed?url=...` and `?embed=1` enable rich external embeds for
     public shares while setting `frame-ancestors 'none'` on invited shares.
   - Work › Artifacts includes a full "Manage access…" dialog (`DecideShareRequest`,
-    `RevokeShareInviteLink`) in all 6 languages. Closing it by keyboard also
-    dismisses its open role menu so the next Escape reaches the page
+    `RevokeShareInviteLink`) in all 6 languages. It dismisses its role menu
+    before a reload or redraw removes the button that opened it. Closing the
+    dialog by keyboard also dismisses the menu so the next Escape reaches the page
     (`openAccessDialog` in [artifacts.js](../../internal/gui/assets/plugins/library/artifacts.js)).
 - **`endpoints` In-Process `moejs` Sandbox (`eventloop` + `webapi` + `env.json`) & `server` OT / Sub-modules
   (`internal/artifact/endpoints.go`, `endpoints_webapi.go`, `endpoints_env.go`, `server_sync.go`, `runtime.js`,

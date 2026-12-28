@@ -84,6 +84,7 @@ function serve(lang, web, got, list, off, artifactWebBase) {
     if (url.pathname === "/api/artifacts/share-access") {
       const b = req.postDataJSON();
       got.accessOps.push(b);
+      if (got.holdAccess) await got.holdAccess(b);
       if (b.action === "set") {
         if (b.access) got.accessState.access = b.access;
         if (b.defaultRole) got.accessState.defaultRole = b.defaultRole;
@@ -114,6 +115,13 @@ function serve(lang, web, got, list, off, artifactWebBase) {
 // until waits for what the page sent to arrive here, not for a duration
 async function until(fn) {
   for (let i = 0; i < 250 && !(await fn()); i++) await new Promise((r) => setTimeout(r, 20));
+}
+
+// A menu can be gone from the page and still take the next key.
+async function checkMenuReleasedKey(page, key) {
+  await page.evaluate(() => addEventListener("keydown", (e) => { window.nextKey = e; }, { capture: true, once: true }));
+  await page.keyboard.press(key);
+  assert.equal(await page.evaluate(() => window.nextKey.defaultPrevented), false, "the closed menu took " + key);
 }
 
 async function openPage(browser, { lang, web, width, items, off = [], agents, host = "magpie.test", artifactWebBase }) {
@@ -257,11 +265,64 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.keyboard.press("Enter");
         await dlg.waitFor({ state: "detached" });
         assert.equal(await menu.count(), 0);
-        // A menu can be gone from the page and still take the next Escape.
-        await page.evaluate(() => addEventListener("keydown", (e) => { window.nextKey = e; }, { capture: true, once: true }));
-        await page.keyboard.press("Escape");
-        assert.equal(await page.evaluate(() => window.nextKey.defaultPrevented), false, "the closed menu took Escape");
+        await checkMenuReleasedKey(page, "Escape");
         assert.deepEqual(got.accessOps.filter((b) => b.action !== "get"), []);
+        assert.deepEqual(errors, []);
+      });
+    }
+  });
+
+  test(`${engine}: Manage access dismisses the role menu when it replaces the form`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const reload of [false, true]) {
+      await t.test(reload ? "reloading after Create invite link" : "redrawing after a default role change", async (st) => {
+        const { context, page, errors, got } = await openPage(browser, { lang: "en", web: false, width: 1000, items: [{ ...artifacts[0], shared: LINK }] });
+        const reply = Promise.withResolvers(), read = Promise.withResolvers();
+        st.after(() => { reply.resolve(); read.resolve(); return context.close(); });
+        await page.locator("#view-artifacts .art-more").click();
+        await page.locator(".row-menu .rm-item", { hasText: words.en.manageAccess }).click();
+        const dlg = page.locator("dialog.art-access-dlg[open]");
+        const invite = dlg.locator(".art-acc-form .art-qbtn");
+        const menu = page.locator(".proto-menu");
+        await invite.waitFor();
+        const get = { id: A, action: "get" };
+        const expected = [get];
+        got.holdAccess = (b) => b.action === "get" ? read.promise : reply.promise;
+        if (reload) {
+          await dlg.getByRole("button", { name: "Create invite link", exact: true }).click();
+          expected.push({ id: A, action: "invite_link", inviteRole: "interact", maxUses: 1 });
+        } else {
+          await dlg.getByRole("button", { name: "Default role: interact", exact: true }).click();
+          await menu.locator(".pm-item", { hasText: /^view$/ }).click();
+          expected.push({ id: A, action: "set", defaultRole: "view" });
+        }
+        await until(() => got.accessOps.length >= 2);
+        assert.deepEqual(got.accessOps, expected);
+        await invite.click();
+        assert.equal(await menu.locator(".pm-item:focus").textContent(), "interact");
+        reply.resolve();
+        if (reload) {
+          expected.push(get);
+          await until(() => got.accessOps.length >= 3);
+          assert.deepEqual(got.accessOps, expected);
+          assert.equal(await invite.count(), 0);
+        } else {
+          await dlg.getByRole("button", { name: "Default role: view", exact: true }).waitFor();
+        }
+        assert.equal(await menu.count(), 0, "the menu outlived the button that opened it");
+        await checkMenuReleasedKey(page, "ArrowDown");
+        read.resolve();
+        assert.equal(await invite.textContent(), "interact");
+        const email = "new@example.com";
+        await dlg.locator("input[type=email]").fill(email);
+        await invite.click();
+        await menu.locator(".pm-item", { hasText: /^comment$/ }).click();
+        assert.equal(await invite.textContent(), "comment");
+        assert.deepEqual(got.accessOps, expected);
+        await dlg.locator("button[type=submit]").click();
+        await dlg.locator(".art-acc-item", { hasText: email }).waitFor();
+        assert.deepEqual(got.accessOps, [...expected, { id: A, action: "set", inviteEmail: email, inviteRole: "comment" }]);
         assert.deepEqual(errors, []);
       });
     }
