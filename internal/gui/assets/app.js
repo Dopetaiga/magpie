@@ -4524,7 +4524,9 @@ function panelQuotasNow(again) {
 // pointer crossing into the window blanked the Usage chart each time.
 async function load(again) {
   again = again === true;
-  if (!load.done) renderAgentsLoading();
+  // Focus can return while the first read is pending and Details is
+  // already open on the last state. Keep that row for renderAgents.
+  if (!load.done && !agentExpanded) renderAgentsLoading();
   // the gateway page too waits for the state first: its skeleton, not a
   // blank page, until then (#123)
   if (view === "providers" && !providers) renderProvidersLoading();

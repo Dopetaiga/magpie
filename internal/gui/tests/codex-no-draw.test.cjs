@@ -179,8 +179,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   // #11730: open Details on the last state and let the fresh one arrive
   // only after the reader has seen the picker. The name proves it drew.
-  for (const width of [420, 980]) for (const close of [false, true]) {
-    test(`${engine} ${width}px: fresh state keeps Advanced ${close ? "closed" : "open"} in the same Details`, async (t) => {
+  for (const width of [420, 980]) for (const focus of [false, true]) for (const close of [false, true]) {
+    const choice = close ? "closed" : "open";
+    test(`${engine} ${width}px: fresh state keeps Advanced ${choice} in the same Details${focus ? " after focus" : ""}`, async (t) => {
       let release;
       const fresh = new Promise((r) => { release = r; });
       t.after(() => release());
@@ -196,6 +197,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (close) {
         await press(page, summary);
         await row.waitFor({ state: "hidden" });
+      }
+      if (focus) {
+        // The window comes back while its first read is still on the way.
+        await Promise.all([
+          page.waitForRequest("**/api/state"),
+          page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+        ]);
+        assert(await fold.isVisible(), "focus hid Details before fresh state arrived");
+        assert.equal(await row.locator("button").isVisible(), !close, "focus changed the picker");
       }
       release();
       await codex.locator(":scope > .who .name", { hasText: /^Codex$/ }).waitFor();
