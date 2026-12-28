@@ -3389,7 +3389,7 @@ func (e *responsesEncoder) event(ev Event) {
 			}
 		}
 	case KError:
-		e.dropIncompleteCustom()
+		e.dropIncompleteCall()
 		e.closeItem()
 		e.release("")
 		failed := map[string]any{"code": cmp.Or(ev.Code, ev.VendorCode, responsesCodeFor(ev.Status, ev.Text)), "message": ev.Text}
@@ -3400,15 +3400,23 @@ func (e *responsesEncoder) event(ev Event) {
 	e.col.add(ev)
 }
 
-// dropIncompleteCustom discards an open translated custom tool call whose
-// JSON argument wrapper is empty or incomplete, so a failed or truncated
-// stream emits response.failed / response.incomplete without marking a
-// broken wrapper as a completed custom tool call (#10476).
-func (e *responsesEncoder) dropIncompleteCustom() {
-	if e.open != ToolCall || !e.named[e.call.Name].Custom {
+// On interruption, a function's arguments (#11760) or a custom tool's input
+// wrapper (#10476) must already be complete JSON. Check before closeItem
+// fills in missing arguments with {} and sends both done events.
+func (e *responsesEncoder) dropIncompleteCall() {
+	if e.open != ToolCall {
 		return
 	}
-	if args := strings.TrimSpace(e.text.String()); args != "" && json.Valid([]byte(args)) {
+	tool := e.named[e.call.Name]
+	if tool.Search {
+		return
+	}
+	args := e.text.String()
+	if tool.Custom {
+		// Only custom wrappers accept whitespace beyond JSON's own.
+		args = strings.TrimSpace(args)
+	}
+	if json.Valid([]byte(args)) {
 		return
 	}
 	e.open, e.text, e.thinkUp = "", strings.Builder{}, ""
@@ -3433,7 +3441,7 @@ func (e *responsesEncoder) finish() {
 	}
 	res := e.col.finish()
 	if res.Stop == "length" || res.Stop == "filter" {
-		e.dropIncompleteCustom()
+		e.dropIncompleteCall()
 	}
 	e.closeItem()
 	status, typ := "completed", "response.completed"
