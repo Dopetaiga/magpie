@@ -117,10 +117,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const page = await open(browser, "zh", 390, 664, from, true);
       await page.locator("#nav [data-view=plugin-office]").waitFor({ state: "attached" });
       await page.locator(card).first().waitFor();
-      if (change === "refresh") await page.evaluate(() => loadProviders());
+      // Plugins reads the list without drawing the Providers page.
+      const drawnName = from === "providers" ? "Demo" : null;
+      if (change === "refresh") {
+        const before = await page.evaluate(async () => {
+          await loadProviders();
+          return { loaded: providers.providers[0].name, drawn: document.querySelector("#providers .name")?.textContent ?? null };
+        });
+        assert.deepEqual(before, { loaded: "Demo", drawn: drawnName });
+      }
       await openMore(page);
       // Put the row over a real card. A refresh can finish between the
-      // press and the browser's click, even after leaving Providers.
+      // press and the browser's click, even before Providers first opens.
       const point = await page.evaluate(({ card, to, change }) => {
         const box = document.querySelector(".nav-more-menu"), row = box.querySelector(`[data-v="${to}"]`);
         const under = document.querySelector(card), r = under.getBoundingClientRect();
@@ -134,7 +142,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           if (change === "refresh") {
             providers.providers[0].name = "Updated";
             renderProviders();
-            window.nameDuringPress = document.querySelector("#providers .name").textContent;
+            // A missing row gives null. A missed reading leaves undefined.
+            window.nameDuringPress = document.querySelector("#providers .name")?.textContent ?? null;
           } else document.body.dispatchEvent(new Event("scroll"));
         }, { once: true });
         return { x, y };
@@ -149,7 +158,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (change === "refresh") {
         // Even with More still open, replacing the visible row during
         // the press can cost Safari the click after touchend.
-        assert.equal(await page.evaluate(() => window.nameDuringPress), "Demo");
+        assert.equal(await page.evaluate(() => window.nameDuringPress), drawnName);
         assert.equal(await page.locator("#providers .name").first().textContent(), "Updated");
       }
       assert.deepEqual(page.errors, []);
