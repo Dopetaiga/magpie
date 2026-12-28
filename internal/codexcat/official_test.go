@@ -266,6 +266,63 @@ func TestNewerGPTTakesItsGenerationsText(t *testing.T) {
 	}
 }
 
+// #11775: a window on a newer model changes neither its instructions nor
+// its tool mode. The catalog still has to name the model with its window.
+func TestGPTContextWindowKeepsGeneration(t *testing.T) {
+	// Terra's cached text and absent tool_mode distinguish a dated Terra
+	// from the newer Astra that would win if the date stayed in the variant.
+	v1Home(t, `{"models":[
+		{"slug":"gpt-6.1-terra","base_instructions":"cached Terra"},
+		{"slug":"gpt-6.1-terra@1m","base_instructions":"cached 1M Terra","tool_mode":"code_mode_only"}
+	]}`)
+	own := codexOwn(t)
+	astra := own["gpt-6.2-astra"]
+	const code = "code_mode_only"
+	cases := []struct {
+		id      string
+		members []string
+		text    string
+		mode    string
+	}{
+		{"cursor/gpt-6.3-astra", nil, astra, code},
+		{"cursor/gpt-6.3-astra@1m", nil, astra, code},
+		{"relay/gpt-6.3-astra@256k", nil, astra, code},
+		{"relay/gpt-6.3-astra@500k", nil, astra, code},
+		{"relay/gpt-6.3-astra-2026-12-01@1M", nil, astra, code},
+		{"relay/gpt-6.3-terra-20261201@256K", nil, "cached Terra", ""},
+		{"relay/gpt-6.1-terra@1m", nil, "cached 1M Terra", code},
+		{"relay/gpt-6.1-terra@256k", nil, "cached Terra", ""},
+		{"cursor/gpt-6.2-sol@1m", nil, own["gpt-6.2-sol"], code},
+		{"relay/gpt-6.3-astra@preview", nil, Prompt, ""},
+		{"relay/gpt-6.3-astra@20261201", nil, Prompt, ""},
+		{"relay/gpt-6.3-astra@k", nil, Prompt, ""},
+		{"relay/gpt-6.3-astra@1m-extra", nil, Prompt, ""},
+		{"relay/gpt-6.3-astra@1m@256k", nil, Prompt, ""},
+		{"relay/gpt-7-astra@1m", nil, Prompt, ""},
+		{"relay/gpt-6.3@1m", nil, Prompt, ""},
+		{"group/astra", []string{"cursor/gpt-6.3-astra@1m", "relay/gpt-6.3-astra"}, astra, code},
+		{"group/mixed", []string{"cursor/gpt-6.3-astra@1m", "other/unknown"}, Prompt, ""},
+	}
+	var models []catalog.Model
+	for _, c := range cases {
+		models = append(models, catalog.Model{ID: c.id, Name: c.id, Members: c.members})
+	}
+	got := entryBySlug(t, models)
+	for _, c := range cases {
+		e := got[c.id]
+		if e == nil {
+			t.Errorf("%s: original slug missing", c.id)
+			continue
+		}
+		if e["base_instructions"] != c.text {
+			t.Errorf("%s: wrong base_instructions (unknown prompt: %t)", c.id, e["base_instructions"] == Prompt)
+		}
+		if mode, ok := e["tool_mode"]; ok != (c.mode != "") || ok && mode != c.mode {
+			t.Errorf("%s: tool_mode = %v, want %q", c.id, mode, c.mode)
+		}
+	}
+}
+
 // With a ChatGPT sign-in whose list has a model of the generation, its
 // entry as the account sent it is taken, with its model_messages, over the
 // bundled catalog's older one.
@@ -374,6 +431,9 @@ func TestOfficialStaysCodexs(t *testing.T) {
 	unknown, _ := os.ReadFile(codexDir + "prompt.md")
 	if Official("gpt-6.3-astra") != string(unknown) {
 		t.Error("Official gave gpt-6.3-astra another text than Codex's prompt for an unknown model")
+	}
+	if Official("gpt-6.3-astra@1m") != string(unknown) {
+		t.Error("Official gave gpt-6.3-astra@1m its generation's text")
 	}
 	if Official("gpt-6.2-astra") != codexOwn(t)["gpt-6.2-astra"] {
 		t.Error("Official lost gpt-6.2-astra's own text")

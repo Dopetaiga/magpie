@@ -248,6 +248,8 @@ func officialToolModeIn(own map[string]map[string]any, id string) string {
 // gpt-6-sol: 6, 0, "sol").
 var gptVersion = lazyre.New(`^gpt-(\d+)(?:\.(\d+))?-([a-z][a-z0-9-]*)$`)
 
+var contextWindow = lazyre.New(`^[0-9]+[km]$`)
+
 // sameGeneration is, for a GPT slug no entry of slugs matches by prefix,
 // the entry of its generation (major) it is newest after: of the same
 // variant (gpt-6.3-astra: gpt-6.2-astra, then gpt-6-astra), else of any
@@ -255,6 +257,11 @@ var gptVersion = lazyre.New(`^gpt-(\d+)(?:\.(\d+))?-([a-z][a-z0-9-]*)$`)
 // later version or another generation. "" when there is none, or slug
 // isn't a GPT slug of that form.
 func sameGeneration(slug string, slugs func(func(string) bool)) string {
+	// A plugin's window can follow a snapshot date. Drop only the window
+	// provider.modelWindow recognizes, leaving other @ tags alone.
+	if name, window, ok := strings.Cut(slug, "@"); ok && contextWindow.MatchString(window) {
+		slug = name
+	}
 	m := gptVersion.FindStringSubmatch(catalog.TrimDated(slug))
 	if m == nil {
 		return ""
