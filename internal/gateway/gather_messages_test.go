@@ -32,7 +32,7 @@ func TestRemoteMessagesGatherNativeBlocks(t *testing.T) {
 		}
 		fmt.Fprintf(&stream, "event: %s\ndata: %s\n\n", e.name, b)
 	}
-	got, status, err := gatherMessages(strings.NewReader(stream.String()))
+	got, status, _, err := gatherMessages(strings.NewReader(stream.String()))
 	var want, actual any
 	if err != nil || status != 200 || json.Unmarshal(got, &actual) != nil || json.Unmarshal([]byte(message), &want) != nil {
 		t.Fatalf("%d %s: %v", status, got, err)
@@ -46,12 +46,12 @@ func TestRemoteMessagesGatherCut(t *testing.T) {
 	const start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a\"}}\n\n"
 	const tool = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"input\":{}}}\n\n"
 	for _, tail := range []string{"", "data: {\"type\":\"message_stop\"}\n\n", "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"} {
-		if msg, code, err := gatherMessages(strings.NewReader(start + tool + tail)); code != 502 || err == nil || msg != nil {
+		if msg, code, _, err := gatherMessages(strings.NewReader(start + tool + tail)); code != 502 || err == nil || msg != nil {
 			t.Fatalf("cut yielded %d %s: %v", code, msg, err)
 		}
 	}
 	failure := `{"type":"error","error":{"status":429,"type":"rate_limit_error","message":"busy"}}`
-	if msg, status, err := gatherMessages(strings.NewReader(start + tool + "data: " + failure + "\n\n")); status != 429 || err != nil || string(msg) != failure {
+	if msg, status, _, err := gatherMessages(strings.NewReader(start + tool + "data: " + failure + "\n\n")); status != 429 || err != nil || string(msg) != failure {
 		t.Fatalf("%d %s %v", status, msg, err)
 	}
 }
@@ -168,7 +168,7 @@ func TestRemoteMessagesGatherRealStream(t *testing.T) {
 		}
 		return nil
 	})
-	got, status, err := gatherMessages(bytes.NewReader(b))
+	got, status, _, err := gatherMessages(bytes.NewReader(b))
 	if err != nil || status != 200 {
 		t.Fatalf("%d %s: %v", status, got, err)
 	}
@@ -197,13 +197,13 @@ func TestRemoteMessagesGatherFragments(t *testing.T) {
 		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":21}}`,
 		`data: {"type":"message_stop"}`,
 	)
-	got, status, err := gatherMessages(strings.NewReader(stream))
+	got, status, _, err := gatherMessages(strings.NewReader(stream))
 	if err != nil || status != 200 || topGet(got, "content.0.input.command").String() != "ls -la" || topGet(got, "stop_reason").String() != "tool_use" ||
 		topGet(got, "usage.output_tokens").Int() != 21 || topGet(got, "usage.input_tokens").Int() != 9 {
 		t.Fatalf("%d %s: %v", status, got, err)
 	}
 	unknown := strings.Replace(stream, `{"type":"input_json_delta","partial_json":""}`, `{"type":"future_delta","value":"x"}`, 1)
-	if got, status, err := gatherMessages(strings.NewReader(unknown)); err == nil || status != 502 || got != nil || !strings.Contains(err.Error(), "future_delta") {
+	if got, status, _, err := gatherMessages(strings.NewReader(unknown)); err == nil || status != 502 || got != nil || !strings.Contains(err.Error(), "future_delta") {
 		t.Fatalf("unknown delta gave %d %s: %v", status, got, err)
 	}
 }

@@ -156,7 +156,7 @@ func TestNullDeltaKeepsTheCount(t *testing.T) {
 	if u, err := dshUsage(body); err != nil || u["cache_read_input_tokens"] != 900 || u["cache_creation_input_tokens"] != 300 {
 		t.Errorf("streamed: usage read = %v, %v\n%s", u, err, body)
 	}
-	whole, status, err := gatherMessages(strings.NewReader(stream))
+	whole, status, _, err := gatherMessages(strings.NewReader(stream))
 	if err != nil || status != 200 {
 		t.Fatal(status, err)
 	}

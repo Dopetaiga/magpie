@@ -11637,6 +11637,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	defer res.Body.Close()
 	u.RequestID = requestID(res.Header)
+	var gatheredNullCache *bool
 	if wholeMessages && res.StatusCode < 400 {
 		// the stream a client that asked for one body was relayed
 		// (wholeMessages), gathered into that body: the reply, or the
@@ -11647,7 +11648,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if !sse {
 			res.Body = io.NopCloser(gb)
 		} else {
-			message, status, err := gatherMessages(gb)
+			message, status, nullCache, err := gatherMessages(gb)
 			if err != nil {
 				msg := nameOnce(p, err.Error())
 				if r.Context().Err() != nil {
@@ -11655,6 +11656,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				}
 				return writeError(w, proto, status, msg), msg, true
 			}
+			gatheredNullCache = &nullCache
 			res.StatusCode = status
 			res.Status = strings.TrimSpace(strconv.Itoa(status) + " " + http.StatusText(status))
 			res.ContentLength = int64(len(message))
@@ -11723,7 +11725,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if sse && gather == nil && endsAtProbeCap(proto, capped, true) {
 		sniff.probe = &probeTail{proto: proto}
 	}
-	defer func() { u.add(sniff.usage().advisedAs(advisor)) }()
+	defer func() {
+		counts := sniff.usage()
+		if gatheredNullCache != nil {
+			counts.nullCache = *gatheredNullCache
+		}
+		u.add(counts.advisedAs(advisor))
+	}()
 	// an item the vendor added and never ended is ended before its
 	// response.completed (unended.go), first, so that the stages after it
 	// see a reply like any other. ChatGPT's own always ends them

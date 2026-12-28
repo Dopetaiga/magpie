@@ -13,14 +13,24 @@ import (
 
 // gatherMessages reads one Messages stream from a remote magpie, or from
 // the relay magpie's searcher asked (#8772). An HTTP 200 can still carry
-// an API error, or end before the reply is complete.
-func gatherMessages(rd io.Reader) ([]byte, int, error) {
+// an API error, or end before the reply is complete. nullCache describes
+// the event that counted the input, which the merged body can no longer tell.
+func gatherMessages(rd io.Reader) (body []byte, status int, nullCache bool, err error) {
 	var message, usage obj
+	// A positive input replaces the prompt (deltaCountsPrompt). Merging
+	// first can keep placeholder zeros over its nulls, or pair a later
+	// output-only delta's nulls with an earlier input (#11751).
+	noteCacheCounts := func(u obj) {
+		var n int
+		if b := u["input_tokens"]; b != nil && json.Unmarshal(b, &n) == nil && n > 0 {
+			nullCache = isJSONNull(u["cache_read_input_tokens"]) && isJSONNull(u["cache_creation_input_tokens"])
+		}
+	}
 	content := []obj{}
 	open := map[int]*messageBlock{}
 	var failure []byte
 	done := errors.New("message stopped")
-	err := readSSE(rd, func(event, data string) error {
+	err = readSSE(rd, func(event, data string) error {
 		var e struct {
 			Type                  string
 			Message, Usage, Delta obj
@@ -48,7 +58,10 @@ func gatherMessages(rd io.Reader) ([]byte, int, error) {
 			}
 			message = e.Message
 			if b := message["usage"]; b != nil {
-				return json.Unmarshal(b, &usage)
+				if err := json.Unmarshal(b, &usage); err != nil {
+					return err
+				}
+				noteCacheCounts(usage)
 			}
 		case "content_block_start":
 			if message == nil || i != len(content) || e.Block == nil {
@@ -75,6 +88,7 @@ func gatherMessages(rd io.Reader) ([]byte, int, error) {
 			}
 			maps.Copy(message, e.Delta)
 			if e.Usage != nil {
+				noteCacheCounts(e.Usage)
 				if usage == nil {
 					usage = obj{}
 				}
@@ -98,20 +112,20 @@ func gatherMessages(rd io.Reader) ([]byte, int, error) {
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, 502, fmt.Errorf("incomplete Messages stream: %w", err)
+		return nil, 502, false, fmt.Errorf("incomplete Messages stream: %w", err)
 	}
 	if failure != nil {
 		status := eventStatus(string(failure))
 		if status == 0 {
 			status = streamStatus(provider.APIError(failure, string(failure)))
 		}
-		return failure, status, nil
+		return failure, status, false, nil
 	}
 	message["content"] = raw(content)
 	if usage != nil {
 		message["usage"] = raw(usage)
 	}
-	return raw(message), 200, nil
+	return raw(message), 200, nullCache, nil
 }
 
 // messageBlock keeps fragmented strings and tool arguments until their block

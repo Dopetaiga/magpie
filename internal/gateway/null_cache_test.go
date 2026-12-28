@@ -31,6 +31,10 @@ func TestMessagesNullCache(t *testing.T) {
 		{"start", start + nulls, end + nulls, true, 0},
 		{"delta", empty + nulls, delta + nulls, true, 0},
 		{"placeholder zeros", empty + zeros, delta + nulls, true, 0},
+		{"gather placeholder zeros", empty + zeros, delta + nulls, true, 0},
+		{"gather output only", start, end + nulls, false, 0},
+		{"escaped nulls", start + `,"cache_creation_input_token\u0073":null,"cache_read_input_token\u0073":null`, end, true, 0},
+		{"escaped hit", start + `,"cache_creation_input_token\u0073":0,"cache_read_input_token\u0073":8`, end, false, 8},
 		{"translated", start + nulls, end + nulls, true, 0},
 		{"later zero", start + nulls, delta + zeros, false, 0},
 		{"later hit", start + nulls, delta + hit, false, 8},
@@ -51,7 +55,15 @@ func TestMessagesNullCache(t *testing.T) {
 				`data: {"type":"content_block_stop","index":0}`,
 				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{`+c.last+`}}`,
 				`data: {"type":"message_stop"}`)
-			setup(t, provider.Anthropic, &fake{reply: stream})
+			up := setup(t, provider.Anthropic, &fake{reply: stream})
+			streamed := "true"
+			if strings.HasPrefix(c.name, "gather ") {
+				// A Remote magpie is asked streamed even for a whole reply.
+				streamed = "false"
+				if err := provider.Save(provider.Provider{ID: "fake", Preset: provider.RemoteMagpiePreset, Key: "k", Chat: up.URL, Anthropic: up.URL, Models: []string{"m1"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			o := &fakeObserver{watch: true, bodies: usage.WholeBodies}
 			defer usage.Observe(o)()
 			s := New()
@@ -60,7 +72,7 @@ func TestMessagesNullCache(t *testing.T) {
 				path = "/v1/chat/completions"
 			}
 			w := httptest.NewRecorder()
-			s.Handler().ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"model":"fake/m1","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
+			s.Handler().ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"model":"fake/m1","max_tokens":32,"stream":`+streamed+`,"messages":[{"role":"user","content":"hi"}]}`)))
 			if w.Code != 200 {
 				t.Fatalf("gateway: %d %s", w.Code, w.Body)
 			}
@@ -72,6 +84,18 @@ func TestMessagesNullCache(t *testing.T) {
 				t.Fatalf("route %+v, attempts %d", route.Usage, len(o.attempts))
 			}
 			a := o.attempts[0]
+			if streamed == "false" {
+				for _, body := range []string{w.Body.String(), a.BodyOut} {
+					var msg struct {
+						Type  string
+						Usage map[string]any
+					}
+					if err := json.Unmarshal([]byte(body), &msg); err != nil || msg.Type != "message" {
+						t.Fatalf("wanted one gathered JSON message, got %s (%v)", body, err)
+					}
+					wantCounts(t, "gathered", msg.Usage, 12, 0, 0, 6)
+				}
+			}
 			if row.CacheUnknown != c.unknown || a.CacheUnknown != c.unknown || route.Usage[0].CacheUnknown != c.unknown {
 				t.Errorf("unknown in ledger, observer, route = %v, %v, %v, want %v", row.CacheUnknown, a.CacheUnknown, route.Usage[0].CacheUnknown, c.unknown)
 			}

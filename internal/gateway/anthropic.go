@@ -2534,7 +2534,8 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 	if err := decodePart(b, (*fields)(u), copyAll); err != nil {
 		return err
 	}
-	if u.InputTokens > 0 && hasNullCount(b) {
+	// A key may spell the suffix of "_tokens" with JSON escapes.
+	if u.InputTokens > 0 && bytes.Contains(b, jsonNull) {
 		read, _, _ := topMember(b, "cache_read_input_tokens")
 		write, _, _ := topMember(b, "cache_creation_input_tokens")
 		u.nullCache = isJSONNull(read) && isJSONNull(write)
