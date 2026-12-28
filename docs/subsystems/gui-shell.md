@@ -287,6 +287,12 @@ A script that adds a row to Details goes in `agentrows.js`.
 the final animation frame against the natural height in both engines and five
 languages.
 
+When `renderAgents` rebuilds the open row, Advanced stays as the reader
+left it, open or closed. Closing Details or opening another agent ends that
+choice. On a new visit the agent's own settings decide again, as they do
+in its separate settings sheet
+([`codex-no-draw.test.cjs`](../../internal/gui/tests/codex-no-draw.test.cjs)).
+
 ### Room for the agent's model list
 
 `openAgentModels` in [`app.js`](../../internal/gui/assets/app.js) measures

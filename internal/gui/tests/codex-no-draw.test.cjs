@@ -12,12 +12,12 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, agentRow, openAgentSettings, settled, wheelTo } = require("./reader.cjs");
+const { watchSettingsReads, agentRow, openAgentSettings, press, settled, wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const MODEL = "relay/gpt-image-2.6-sunburst";
 
-function server(lang, posted, over) {
+function server(lang, posted, over, fresh) {
   let cur = {
     theme: "light", lang, tray: "panel", currency: "usd", proxy: "", redactWords: [], trayUsageEvery: 3, vision: "", imageGen: MODEL,
     version: "0.1.400", dir: "~/.config/magpie", gateway: "http://127.0.0.1:3425", proxyNow: "none", proxySource: "none",
@@ -32,7 +32,12 @@ function server(lang, posted, over) {
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname.startsWith("/api/") && req.method() === "POST") posted.push(url.pathname.slice(5));
-    if (url.pathname === "/api/state") return json({ agents: [agentRow("codex", "Codex"), ...["claude", "pi", "opencode", "kimi", "goose", "crush", "droid"].map((id) => agentRow(id, id))], profiles: [], settings: { lang, theme: "light" }, fx: cur.fx });
+    if (url.pathname === "/api/state") {
+      const last = fresh && url.searchParams.has("last");
+      if (fresh && !last) await fresh;
+      const codex = agentRow("codex", last ? "Codex (cached)" : "Codex");
+      return json({ last, agents: [codex, ...["claude", "pi", "opencode", "kimi", "goose", "crush", "droid"].map((id) => agentRow(id, id))], profiles: [], settings: { lang, theme: "light" }, fx: cur.fx });
+    }
     if (url.pathname === "/api/settings/codex-draw") {
       cur = { ...cur, codexNoDraw: "on" };
       return json(cur);
@@ -70,8 +75,7 @@ const want = {
   ko: ["Free 계정의 Codex에는 자체 이미지 도구가 없습니다", "Magpie Image 켜기", "이미지 모델 선택…", "ChatGPT"],
 };
 
-// sheet opens Codex's sheet and its Advanced, and gives back the row
-async function sheet(t, engine, width, lang, over) {
+async function details(t, engine, width, lang, over, fresh) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   t.after(() => browser.close());
   const page = await (await browser.newContext({ viewport: { width, height: 620 }, reducedMotion: "reduce" })).newPage();
@@ -79,13 +83,20 @@ async function sheet(t, engine, width, lang, over) {
   page.setDefaultNavigationTimeout(60000);
   const errors = [], posted = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.route("**/*", server(lang, posted, over));
+  await page.route("**/*", server(lang, posted, over, fresh));
   await watchSettingsReads(page);
   await page.goto("http://magpie.test/?view=agents");
   await openAgentSettings(page);
   const fold = page.locator('.row.agent[data-id="codex"] .own-fields');
   await fold.waitFor();
-  if (!await fold.evaluate((d) => d.open)) await fold.locator("summary").click();
+  return { page, fold, errors, posted };
+}
+
+// sheet opens Codex's sheet and its Advanced, and gives back the row
+async function sheet(t, engine, width, lang, over) {
+  const { page, fold, errors, posted } = await details(t, engine, width, lang, over);
+  // The summary can be below the view. The page undoes an automatic scroll.
+  if (!await fold.evaluate((d) => d.open)) await press(page, fold.locator("summary"));
   const row = page.locator("#codexImagesRow");
   await row.waitFor();
   await settled(page);
@@ -165,4 +176,51 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.equal(await row.locator(".sub").count(), 0);
     assert.deepEqual(errors, []);
   });
+
+  // #11730: open Details on the last state and let the fresh one arrive
+  // only after the reader has seen the picker. The name proves it drew.
+  for (const width of [420, 980]) for (const close of [false, true]) {
+    test(`${engine} ${width}px: fresh state keeps Advanced ${close ? "closed" : "open"} in the same Details`, async (t) => {
+      let release;
+      const fresh = new Promise((r) => { release = r; });
+      t.after(() => release());
+      const lang = width === 420 ? "en" : "zh";
+      const { page, fold, errors, posted } = await details(t, engine, width, lang, { codexNoDraw: undefined }, fresh);
+      const codex = page.locator('.row.agent[data-id="codex"]');
+      const row = fold.locator("#codexImagesRow"), summary = fold.locator("summary");
+      assert.equal(await codex.locator(":scope > .who .name").textContent(), "Codex (cached)");
+      assert.equal(await fold.evaluate((d) => d.open), false);
+      await press(page, summary);
+      await row.waitFor();
+      assert.deepEqual(await row.locator("button").allTextContents(), [want[lang][3]]);
+      if (close) {
+        await press(page, summary);
+        await row.waitFor({ state: "hidden" });
+      }
+      release();
+      await codex.locator(":scope > .who .name", { hasText: /^Codex$/ }).waitFor();
+      await settled(page);
+      assert.equal(await codex.locator(".ag-link").getAttribute("aria-expanded"), "true");
+      assert.equal(await fold.evaluate((d) => d.open), !close, "Advanced changed on redraw");
+      if (close) {
+        assert.equal(await row.count(), 1);
+        assert.equal(await row.isVisible(), false);
+      } else {
+        await row.locator("button").waitFor();
+        assert.deepEqual(await row.locator("button").allTextContents(), [want[lang][3]]);
+        await openAgentSettings(page, "claude");
+        assert.equal(await page.locator('.row.agent[data-id="claude"] .own-fields').evaluate((d) => d.open), false);
+        await openAgentSettings(page);
+        assert.equal(await fold.evaluate((d) => d.open), false, "back from another agent");
+        await press(page, summary);
+        await row.waitFor();
+        await press(page, codex.locator(".ag-link"));
+        await fold.waitFor({ state: "detached" });
+        await openAgentSettings(page);
+        assert.equal(await fold.evaluate((d) => d.open), false, "a new visit");
+      }
+      assert.deepEqual(posted.filter((p) => p === "set" || p.startsWith("settings")), []);
+      assert.deepEqual(errors, []);
+    });
+  }
 }

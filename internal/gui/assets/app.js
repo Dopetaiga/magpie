@@ -589,6 +589,10 @@ function renderAgents() {
   page.classList.remove("loading");
   page.removeAttribute("aria-busy");
   const list = $("#agents");
+  // Keep Advanced as the reader left it only while the same Details is
+  // open. Read it before replacing the row: its toggle event may be pending.
+  const ownFold = () => list.querySelector(`.agent[data-id="${CSS.escape(agentExpanded)}"] .own-fields`);
+  const wasOpen = agentExpanded && ownFold()?.open;
   list.replaceChildren();
   homeAgentPrefRows(); // an opened row's, back in the page (ysm119)
   agentsLead(list);
@@ -992,6 +996,10 @@ function renderAgents() {
     list.append(more, fold);
   }
 
+  if (wasOpen != null) {
+    const fold = ownFold();
+    if (fold) fold.open = wasOpen;
+  }
   if (!found) agentsManageButton(list);
   confirmAsk?.refreshAgents?.();
   paintUpdateAll();
