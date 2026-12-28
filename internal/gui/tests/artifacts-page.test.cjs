@@ -175,6 +175,66 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
   });
 
+  test(`${engine}: Manage access lets the user pick a role over the open dialog`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const [lang, web, width] of [["zh", false, 1000], ["en", true, 390]]) {
+      for (const invite of [false, true]) for (const keys of [false, true]) {
+        await t.test(`${lang} ${width}px ${invite ? "invite" : "default"} by ${keys ? "keyboard" : "mouse"}`, async (st) => {
+          const { context, page, errors, got } = await openPage(browser, { lang, web, width, items: [{ ...artifacts[0], shared: LINK }] });
+          st.after(() => context.close());
+          const dlg = page.locator("dialog.art-access-dlg[open]");
+          const role = dlg.locator(invite ? ".art-acc-form .art-qbtn" : ".art-acc-row:has(.art-segs) .art-qbtn");
+          const menu = page.locator(".proto-menu");
+          const email = "new@example.com";
+          const writes = () => got.accessOps.filter((b) => b.action !== "get");
+          const open = async () => {
+            await page.locator("#view-artifacts .art-more").click();
+            await page.locator(".row-menu .rm-item", { hasText: words[lang].manageAccess }).click();
+            await role.filter({ hasText: /interact$/ }).waitFor();
+            // A stray submit must not be hidden by an empty address.
+            if (invite) await dlg.locator("input[type=email]").fill(email);
+          };
+          await open();
+          if (keys) {
+            const highlight = async () => {
+              await role.press("Enter");
+              assert.equal(await menu.locator('[aria-checked="true"]:focus').textContent(), "interact");
+              await page.keyboard.press("ArrowUp");
+              assert.equal(await menu.locator(".pm-item:focus").textContent(), "comment");
+            };
+            await highlight();
+            await page.keyboard.press("Escape");
+            assert.equal(await menu.count(), 0);
+            assert.ok(await role.evaluate((b) => b === document.activeElement));
+            assert.match(await role.textContent(), /interact$/);
+            await page.keyboard.press("Escape");
+            await dlg.waitFor({ state: "detached" });
+            assert.equal(await menu.count(), 0);
+            assert.deepEqual(writes(), []);
+            await open();
+            await highlight();
+            await page.keyboard.press("Enter");
+          } else {
+            await role.click();
+            await menu.locator(".pm-item", { hasText: /^comment$/ }).click();
+          }
+          await role.filter({ hasText: /comment$/ }).waitFor();
+          assert.equal(await menu.count(), 0);
+          if (invite) {
+            assert.deepEqual(writes(), []);
+            await dlg.locator("button[type=submit]").click();
+            await dlg.locator(".art-acc-item", { hasText: email }).waitFor();
+            assert.deepEqual(writes(), [{ id: A, action: "set", inviteEmail: email, inviteRole: "comment" }]);
+          } else {
+            assert.deepEqual(writes(), [{ id: A, action: "set", defaultRole: "comment" }]);
+          }
+          assert.deepEqual(errors, []);
+        });
+      }
+    }
+  });
+
   // the page's reset takes every margin away, and with it the browser's own
   // centring of a modal dialog
   test(`${engine}: Artifacts' dialogs open in the middle of the window`, async (t) => {
