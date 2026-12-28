@@ -387,7 +387,12 @@ function artifactsPage() {
     const body = el("div", "art-access-body");
     const close = el("button", "text", t("Close"));
     close.type = "button";
-    const done = () => { dlg.close(); dlg.remove(); };
+    const done = () => {
+      // Enter on Close skips the outside mousedown that dismisses the role menu.
+      if (protoMenu && dlg.contains(protoMenu.box)) closeProtoMenu();
+      dlg.close();
+      dlg.remove();
+    };
     close.onclick = done;
     dlg.oncancel = (e) => { e.preventDefault(); done(); };
     const acts = el("div", "art-dacts");

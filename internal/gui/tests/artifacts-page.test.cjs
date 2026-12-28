@@ -235,6 +235,38 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
   });
 
+  test(`${engine}: closing Manage access by keyboard leaves Escape to the page`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const name of ["Default role: interact", "interact"]) {
+      await t.test(name, async (st) => {
+        const { context, page, errors, got } = await openPage(browser, { lang: "en", web: false, width: 1000, items: [{ ...artifacts[0], shared: LINK }] });
+        st.after(() => context.close());
+        await page.locator("#view-artifacts .art-more").click();
+        await page.locator(".row-menu .rm-item", { hasText: words.en.manageAccess }).click();
+        const dlg = page.locator("dialog.art-access-dlg");
+        await dlg.locator("input[type=email]").fill("new@example.com");
+        await dlg.getByRole("button", { name, exact: true }).click();
+        const menu = page.locator(".proto-menu");
+        for (const role of ["interact", "comment", "view"]) {
+          assert.equal(await menu.locator(".pm-item:focus").textContent(), role);
+          await page.keyboard.press("Shift+Tab");
+        }
+        assert.ok(await dlg.locator(".art-dacts button:focus").isVisible());
+        assert.ok(await menu.isVisible());
+        await page.keyboard.press("Enter");
+        await dlg.waitFor({ state: "detached" });
+        assert.equal(await menu.count(), 0);
+        // A menu can be gone from the page and still take the next Escape.
+        await page.evaluate(() => addEventListener("keydown", (e) => { window.nextKey = e; }, { capture: true, once: true }));
+        await page.keyboard.press("Escape");
+        assert.equal(await page.evaluate(() => window.nextKey.defaultPrevented), false, "the closed menu took Escape");
+        assert.deepEqual(got.accessOps.filter((b) => b.action !== "get"), []);
+        assert.deepEqual(errors, []);
+      });
+    }
+  });
+
   // the page's reset takes every margin away, and with it the browser's own
   // centring of a modal dialog
   test(`${engine}: Artifacts' dialogs open in the middle of the window`, async (t) => {
