@@ -784,6 +784,9 @@ type Usage struct {
 	// cacheUnknown: the reply said its vendor counts no cache tokens
 	// (a plugin's magpie_cache_unknown), so a CacheRead of 0 is not a miss
 	cacheUnknown bool
+	// nullCache belongs to the Messages prompt count itself, apart from
+	// the private mark that saidBy drops for an ordinary relay.
+	nullCache bool
 	// marked: it is told to another magpie, with Estimated and
 	// cacheUnknown said (Request.marked)
 	marked bool
@@ -878,15 +881,15 @@ func (u Usage) advisedAs(model string) Usage {
 	return u
 }
 
-// billed is what the request is billed for: its own count, and what it
-// counted of earlier ones (Deferred).
 // cacheNotCounted is whether the vendor counted no cache for this usage:
-// it said so (cacheUnknown) and no try of it reported a cache token. The
+// it said so by a mark or two nulls and reported no cache token. The
 // Routing page and the ledger leave such a prompt out of a hit rate (#3464).
 func (u Usage) cacheNotCounted() bool {
-	return u.cacheUnknown && u.CacheRead+u.CacheWrite == 0
+	return (u.cacheUnknown || u.nullCache) && u.CacheRead+u.CacheWrite == 0
 }
 
+// billed is what the request is billed for: its own count, and what it
+// counted of earlier ones (Deferred).
 func (u Usage) billed() Usage {
 	u = u.real()
 	if d := u.Deferred; d != nil {
@@ -966,6 +969,9 @@ func (u *Usage) add(v Usage) {
 	}
 	if v.Input > 0 {
 		u.Input = v.Input
+	}
+	if v.restart || v.Input > 0 {
+		u.nullCache = v.nullCache
 	}
 	if v.Output > 0 {
 		u.Output = v.Output

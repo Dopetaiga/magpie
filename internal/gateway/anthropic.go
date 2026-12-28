@@ -2408,6 +2408,7 @@ type aUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	nullCache                bool
 	// CacheCreation splits the cache writes by how long they are kept,
 	// which Anthropic bills apart: 1.25× input for 5 minutes, 2× for an
 	// hour
@@ -2525,9 +2526,25 @@ type aServerToolUse struct {
 	WebSearchRequests int `json:"web_search_requests"`
 }
 
+// Both the relay and the translator read aUsage before the client's null
+// counts are made numbers. Keep a pair of explicit nulls apart from a
+// measured zero and from a provider that omits either field (#11751).
+func (u *aUsage) UnmarshalJSON(b []byte) error {
+	type fields aUsage
+	if err := decodePart(b, (*fields)(u), copyAll); err != nil {
+		return err
+	}
+	if u.InputTokens > 0 && hasNullCount(b) {
+		read, _, _ := topMember(b, "cache_read_input_tokens")
+		write, _, _ := topMember(b, "cache_creation_input_tokens")
+		u.nullCache = isJSONNull(read) && isJSONNull(write)
+	}
+	return nil
+}
+
 func (u aUsage) usage() Usage {
 	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
-		Counted: quotaModel(u.Quota)}
+		nullCache: u.nullCache, Counted: quotaModel(u.Quota)}
 	if c := u.CacheCreation; c != nil {
 		out.cacheCreationReported = true
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0
