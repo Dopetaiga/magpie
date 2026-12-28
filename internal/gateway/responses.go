@@ -3389,7 +3389,7 @@ func (e *responsesEncoder) event(ev Event) {
 			}
 		}
 	case KError:
-		e.dropIncompleteCall()
+		e.interruptCall(false)
 		e.closeItem()
 		e.release("")
 		failed := map[string]any{"code": cmp.Or(ev.Code, ev.VendorCode, responsesCodeFor(ev.Status, ev.Text)), "message": ev.Text}
@@ -3403,7 +3403,7 @@ func (e *responsesEncoder) event(ev Event) {
 // On interruption, a function's arguments (#11760) or a custom tool's input
 // wrapper (#10476) must already be complete JSON. Check before closeItem
 // fills in missing arguments with {} and sends both done events.
-func (e *responsesEncoder) dropIncompleteCall() {
+func (e *responsesEncoder) interruptCall(searchesFollow bool) {
 	if e.open != ToolCall {
 		return
 	}
@@ -3418,6 +3418,15 @@ func (e *responsesEncoder) dropIncompleteCall() {
 	}
 	if json.Valid([]byte(args)) {
 		return
+	}
+	if searchesFollow && !tool.Custom {
+		// The searches reported only in usage (#9584) need the indexes
+		// after this one. Keep the call as it stood, without either done.
+		item := callTo(map[string]any{
+			"id": e.itemID, "type": "function_call", "status": "incomplete",
+			"call_id": e.call.ID, "arguments": args,
+		}, e.call.Name, e.named)
+		e.output = append(e.output, item)
 	}
 	e.open, e.text, e.thinkUp = "", strings.Builder{}, ""
 	e.sig, e.bare = strings.Builder{}, false
@@ -3440,8 +3449,9 @@ func (e *responsesEncoder) finish() {
 		e.start(Event{})
 	}
 	res := e.col.finish()
+	moreSearches := res.Usage.searches - e.searches
 	if res.Stop == "length" || res.Stop == "filter" {
-		e.dropIncompleteCall()
+		e.interruptCall(moreSearches > 0)
 	}
 	e.closeItem()
 	status, typ := "completed", "response.completed"
@@ -3459,7 +3469,7 @@ func (e *responsesEncoder) finish() {
 		e.release(phaseFinal)
 	}
 	e.release("")
-	for range res.Usage.searches - e.searches {
+	for range moreSearches {
 		e.item++
 		item := map[string]any{"id": "ws_" + newID(), "type": "web_search_call", "status": "completed"}
 		e.send("response.output_item.added", map[string]any{"output_index": e.item, "item": item})

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"cmp"
+	"maps"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -19,12 +20,19 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 		want          string // empty if interrupted before the arguments arrived in full
 	}
 	type ending struct{ stop, status, reason string }
-	check := func(t *testing.T, end ending, calls []call) {
+	type searches struct {
+		query string // a search already shown
+		count int    // total reported at the end
+	}
+	check := func(t *testing.T, end ending, calls []call, web searches) {
 		req := &Request{Model: "m", Namespaced: map[string]nsTool{
 			"books__lookup": {Name: "lookup", Namespace: "books"},
 		}}
 		rec := httptest.NewRecorder()
 		enc := encoder(provider.Responses, newSSEWriter(rec), req)
+		if web.query != "" {
+			enc.event(Event{Kind: KSearch, Text: web.query})
+		}
 		for _, c := range calls {
 			name := "lookup"
 			if c.namespace != "" {
@@ -39,6 +47,9 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			enc.event(Event{Kind: KError, Code: "server_error", Text: "synthetic interruption"})
 		} else {
 			enc.event(Event{Kind: KStop, Stop: end.stop})
+			if web.count > 0 {
+				enc.event(Event{Kind: KUsage, Usage: Usage{Input: 11, Output: 7, searches: web.count}})
+			}
 			enc.finish()
 		}
 
@@ -56,14 +67,40 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 		next("created", -1)
 		next("in_progress", -1)
 		output := []any{}
-		var previous string
-		for i, c := range calls {
+		ids := make(map[string]bool)
+		search := func(query string) {
+			t.Helper()
+			i := len(output)
+			item, _ := next("output_item.added", i)["item"].(map[string]any)
+			id, _ := item["id"].(string)
+			action, _ := item["action"].(map[string]any)
+			got, _ := action["query"].(string)
+			completed := next("web_search_call.completed", i)
+			done := next("output_item.done", i)
+			if item["type"] != "web_search_call" || item["status"] != "completed" || id == "" || ids[id] || got != query ||
+				completed["item_id"] != id || !reflect.DeepEqual(done["item"], item) {
+				t.Fatalf("search at %d = %v, want query %q", i, item, query)
+			}
+			ids[id] = true
+			output = append(output, item)
+		}
+		extra := web.count
+		if web.query != "" {
+			search(web.query)
+			extra--
+		}
+		first := len(output)
+		for n, c := range calls {
+			i := first + n
 			added, _ := next("output_item.added", i)["item"].(map[string]any)
 			id, _ := added["id"].(string)
-			if id == "" || id == previous || added["call_id"] != c.id || added["type"] != "function_call" || added["status"] != "in_progress" {
+			if id == "" || ids[id] || added["call_id"] != c.id || added["type"] != "function_call" || added["status"] != "in_progress" {
 				t.Fatalf("call %s added as %v", c.id, added)
 			}
-			previous = id
+			if ns, _ := added["namespace"].(string); added["name"] != "lookup" || ns != c.namespace {
+				t.Fatalf("call %s added with wrong name or namespace: %v", c.id, added)
+			}
+			ids[id] = true
 			for _, delta := range c.deltas {
 				got := next("function_call_arguments.delta", i)
 				if got["item_id"] != id || got["delta"] != delta {
@@ -73,6 +110,12 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			want := c.want
 			if want == "" {
 				if end.stop != "tool_calls" {
+					if extra > 0 {
+						// Later searches need the positions after this call.
+						item := maps.Clone(added)
+						item["status"], item["arguments"] = "incomplete", strings.Join(c.deltas, "")
+						output = append(output, item)
+					}
 					continue
 				}
 				want = cmp.Or(strings.TrimSpace(strings.Join(c.deltas, "")), "{}")
@@ -90,7 +133,16 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			}
 			output = append(output, item)
 		}
+		for range extra {
+			search("")
+		}
 		res, _ := next(end.status, -1)["response"].(map[string]any)
+		if web.count > 0 {
+			usage, _ := res["usage"].(map[string]any)
+			if _, leaked := usage["magpie_searches"]; leaked || usage["input_tokens"] != float64(11) || usage["output_tokens"] != float64(7) {
+				t.Fatalf("unexpected usage %v", usage)
+			}
+		}
 		if at != len(frames) || res["status"] != end.status || !reflect.DeepEqual(res["output"], output) {
 			t.Fatalf("want only %s with output %v, got %v", end.status, output, frames[at-1:])
 		}
@@ -133,7 +185,21 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			{"array", []call{first, {"b", "", []string{"[1]"}, "[1]"}}},
 		} {
 			t.Run(end.stop+"/"+tc.name, func(t *testing.T) {
-				check(t, end, tc.calls)
+				check(t, end, tc.calls, searches{})
+			})
+		}
+		if end.stop != "error" {
+			t.Run(end.stop+"/search_count", func(t *testing.T) {
+				check(t, end, []call{{id: "b"}}, searches{count: 1})
+			})
+			t.Run(end.stop+"/more_searches", func(t *testing.T) {
+				check(t, end, []call{first, {"b", "books", []string{" {", `"x": `}, ""}}, searches{"books", 3})
+			})
+			t.Run(end.stop+"/all_searches_shown", func(t *testing.T) {
+				check(t, end, []call{{id: "b"}}, searches{"books", 1})
+			})
+			t.Run(end.stop+"/complete_before_search", func(t *testing.T) {
+				check(t, end, []call{first}, searches{count: 1})
 			})
 		}
 	}
