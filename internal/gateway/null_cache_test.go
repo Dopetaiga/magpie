@@ -22,6 +22,7 @@ func TestMessagesNullCache(t *testing.T) {
 		empty = `"input_tokens":0,"output_tokens":0`
 		delta = `"input_tokens":12,"output_tokens":6`
 		end   = `"output_tokens":6`
+		blank = `"input_tokens":0,` + end
 	)
 	for _, c := range []struct {
 		name, first, last string
@@ -33,6 +34,9 @@ func TestMessagesNullCache(t *testing.T) {
 		{"placeholder zeros", empty + zeros, delta + nulls, true, 0},
 		{"gather placeholder zeros", empty + zeros, delta + nulls, true, 0},
 		{"gather output only", start, end + nulls, false, 0},
+		{"gather trailing nulls", start + nulls, blank + nulls, true, 0},
+		{"gather trailing zeros", start + nulls, blank + zeros, true, 0},
+		{"gather keep hit", start + hit, blank + zeros, false, 8},
 		{"escaped nulls", start + `,"cache_creation_input_token\u0073":null,"cache_read_input_token\u0073":null`, end, true, 0},
 		{"escaped hit", start + `,"cache_creation_input_token\u0073":0,"cache_read_input_token\u0073":8`, end, false, 8},
 		{"translated", start + nulls, end + nulls, true, 0},
@@ -41,7 +45,7 @@ func TestMessagesNullCache(t *testing.T) {
 		{"keep zero", start + zeros, end + nulls, false, 0},
 		{"keep hit", start + hit, end + nulls, false, 8},
 		{"output only", start + nulls, end, true, 0},
-		{"all zero delta", start + nulls, `"input_tokens":0,` + end + zeros, true, 0},
+		{"all zero delta", start + nulls, blank + zeros, true, 0},
 		{"omitted", start, end, false, 0},
 		{"one null", start + `,"cache_read_input_tokens":null`, end, false, 0},
 		{"one zero", start + `,"cache_read_input_tokens":null,"cache_creation_input_tokens":0`, end, false, 0},
@@ -93,7 +97,12 @@ func TestMessagesNullCache(t *testing.T) {
 					if err := json.Unmarshal([]byte(body), &msg); err != nil || msg.Type != "message" {
 						t.Fatalf("wanted one gathered JSON message, got %s (%v)", body, err)
 					}
-					wantCounts(t, "gathered", msg.Usage, 12, 0, 0, 6)
+					// The gathered body still carries a trailing placeholder.
+					input := 12
+					if strings.HasPrefix(c.last, blank) {
+						input = 0
+					}
+					wantCounts(t, "gathered", msg.Usage, input, 0, 0, 6)
 				}
 			}
 			if row.CacheUnknown != c.unknown || a.CacheUnknown != c.unknown || route.Usage[0].CacheUnknown != c.unknown {
@@ -119,6 +128,35 @@ func TestMessagesNullCache(t *testing.T) {
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+// The native route writes its own ledger row and relays even nulls verbatim.
+func TestNativeMessagesNullCache(t *testing.T) {
+	const counts = `{"input_tokens":12,"output_tokens":6,"cache_read_input_tokens":null,"cache_creation_input_tokens":null}`
+	const whole = `{"type":"message","usage":` + counts + `}`
+	for _, c := range []struct {
+		name, reply, contentType string
+		unknown                  bool
+	}{
+		{"whole", whole, "application/json", true},
+		{"stream", sse(`data: {"type":"message_start","message":{"usage":{"input_tokens":0}}}`,
+			`data: {"type":"message_delta","usage":`+counts+`}`, `data: {"type":"message_stop"}`), "text/event-stream", true},
+		{"zero", strings.ReplaceAll(whole, "null", "0"), "application/json", false},
+		{"relay mark", `{"type":"message","usage":{"input_tokens":12,"output_tokens":6,"magpie_cache_unknown":true}}`, "application/json", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fresh(t)
+			setup(t, provider.Anthropic, &fake{reply: c.reply, ctype: c.contentType})
+			w := nativeDo(nativeServe(t), "POST", "http://127.0.0.1:3425"+NativePath+"fake/v1/messages", "127.0.0.1:50000", `{"model":"m1"}`)
+			if w.Code != 200 || w.Body.String() != c.reply {
+				t.Fatalf("native reply: %d %s", w.Code, w.Body)
+			}
+			row := lastRecord(t)
+			if row.Operation != "native" || row.Input != 12 || row.Output != 6 || row.CacheRead != 0 || row.CacheWrite != 0 || row.CacheUnknown != c.unknown {
+				t.Errorf("booked %+v", row)
 			}
 		})
 	}

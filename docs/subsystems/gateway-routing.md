@@ -3344,7 +3344,11 @@ OpenAI shape can't carry. GET, POST, PUT, PATCH and DELETE
 - **Record.** Each request is a Requests row and a usage record
   (`Operation: "native"`), with the tokens a JSON or event-stream answer
   reports (`usageSniffer`, read as the path's protocol, `nativeSniffed`),
-  none otherwise.
+  none otherwise. A Messages reply with input and two null cache counts
+  is booked with `CacheUnknown` here too (#11751). An ordinary provider's
+  private marker alone has no effect (`saidBy`). The native route still
+  passes the counts through as they came, nulls included.
+  [`TestNativeMessagesNullCache`](../../internal/gateway/null_cache_test.go).
 
 Ark's images and video tasks at their short paths under the key's base
 (`nativeArkPath`: `images/generations` POST, `contents/generations/tasks`
@@ -7594,10 +7598,11 @@ their deltas, server tool results and redacted thinking as they came,
 the stop reason and the rest of `message_delta` (`safeguard_results`),
 and the usage, `message_delta`'s counts over `message_start`'s. It then
 goes through the whole-reply path as a JSON reply from the remote would.
-For the cache hit rate, `gatherMessages` keeps whether both cache
-counts were null on the event that gave the input. Merging the fields
-can keep earlier zeros over those nulls or take nulls from an output-only
-delta. Neither changes what the gateway books for the prompt (#11751).
+For accounting, `gatherMessages` keeps the prompt counts separately,
+using the stream's `deltaCountsPrompt` and `Usage.add` rules (#11751).
+The merged body can keep earlier zeros over nulls, take nulls from
+an output-only delta or end with placeholder zeros. The gateway still
+books the input and cache counts from the event that counted the prompt.
 
 - An `error` event (the remote failed after its 200) is that error with
   the status it names or its words stand for (`namedEventStatus`,
