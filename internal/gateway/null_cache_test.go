@@ -37,6 +37,7 @@ func TestMessagesNullCache(t *testing.T) {
 		{"gather trailing nulls", start + nulls, blank + nulls, true, 0},
 		{"gather trailing zeros", start + nulls, blank + zeros, true, 0},
 		{"gather keep hit", start + hit, blank + zeros, false, 8},
+		{"gather null input", start + nulls, `"input_tokens":null,` + end + hit, false, 8},
 		{"gather restated hit", start + hit, delta + nulls, false, 8},
 		{"gather restated zero", start + zeros, delta + nulls, false, 0},
 		{"gather restated omitted", start + hit, delta, false, 8},
@@ -188,6 +189,52 @@ func TestMessagesRestatedCacheWrites(t *testing.T) {
 				u := got.saidBy(provider.Provider{})
 				if u.Input != c.input || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
 					t.Errorf("booked %+v, want input %d, read %d, write %d (%d for an hour)", u, c.input, c.read, c.write, c.hour)
+				}
+			}
+		})
+	}
+}
+
+// A hit can arrive without a new input, and a split before the first input.
+// Check the stream, its second aggregation and the single gathered Message.
+func TestMessagesCachePromptFields(t *testing.T) {
+	const (
+		gap   = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
+		hit   = `"cache_read_input_tokens":8,"cache_creation_input_tokens":0`
+		hour  = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
+		short = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":0}`
+	)
+	for _, c := range []struct {
+		name, first, update, last string
+		input, read, write        int
+	}{
+		{"null", gap, `"input_tokens":null,` + hit, `"output_tokens":6`, 12, 8, 0},
+		{"clear write", `"input_tokens":12,` + hour, `"input_tokens":null,` + hit, `"output_tokens":6`, 12, 8, 0},
+		{"omitted", gap, hit, `"output_tokens":6`, 12, 8, 0},
+		{"zero", gap, `"input_tokens":0,` + hit, `"output_tokens":6`, 0, 8, 0},
+		{"new input", gap, `"input_tokens":null,` + hit, `"input_tokens":13`, 13, 8, 0},
+		{"zero start", `"input_tokens":0,` + hour, short, gap, 12, 0, 5},
+		{"omitted start", hour, short, gap, 12, 0, 5},
+		{"new total", hour, `"cache_creation_input_tokens":3,"cache_creation":{"ephemeral_5m_input_tokens":3}`, gap, 12, 0, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stream := sse(
+				`data: {"type":"message_start","message":{"type":"message","usage":{`+c.first+`}}}`,
+				`data: {"type":"message_delta","usage":{`+c.update+`}}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{`+c.last+`}}`,
+				`data: {"type":"message_stop"}`)
+			s := newSniffer(provider.Anthropic, "text/event-stream")
+			s.write([]byte(stream))
+			var call Usage
+			call.add(s.usage())
+			body, status, prompt, err := gatherMessages(strings.NewReader(stream))
+			if err != nil || status != 200 || prompt == nil || !json.Valid(body) {
+				t.Fatalf("gathered %d %s, %v", status, body, err)
+			}
+			for name, counts := range map[string]Usage{"stream": s.usage(), "call": call, "gather": *prompt} {
+				u := counts.saidBy(provider.Provider{})
+				if u.Input != c.input || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != 0 || u.cacheNotCounted() {
+					t.Errorf("%s booked %+v, want input %d, read %d, 5m write %d", name, u, c.input, c.read, c.write)
 				}
 			}
 		})

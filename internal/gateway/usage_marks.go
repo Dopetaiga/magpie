@@ -46,7 +46,10 @@ func (u Usage) saidBy(p provider.Provider) Usage {
 	}
 	// Book the counts rememberCache kept after translating the reply.
 	if c := u.measuredCache; c != nil {
-		u.CacheRead, u.CacheWrite, u.CacheWrite1h = c.read, c.write, c.hour
+		u.Input, u.CacheRead, u.CacheWrite, u.CacheWrite1h = c.input, c.read, c.write, c.hour
+		if !c.hasInput && c.carriedHour > 0 {
+			u.CacheWrite1h = c.carriedHour
+		}
 		u.measuredCache = nil
 	}
 	return u

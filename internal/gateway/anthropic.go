@@ -2407,12 +2407,12 @@ func decodeAnthropicDecoded(data string, emit func(Event)) error {
 }
 
 type aUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	nullCache                bool
-	zeroRead, zeroWrite      bool
+	InputTokens                    int `json:"input_tokens"`
+	OutputTokens                   int `json:"output_tokens"`
+	CacheReadInputTokens           int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens       int `json:"cache_creation_input_tokens"`
+	nullCache                      bool
+	zeroInput, zeroRead, zeroWrite bool
 	// CacheCreation splits the cache writes by how long they are kept,
 	// which Anthropic bills apart: 1.25× input for 5 minutes, 2× for an
 	// hour
@@ -2539,6 +2539,10 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	// A key may spell the suffix of "_tokens" with JSON escapes.
+	if u.InputTokens == 0 && (u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0) {
+		input, _, _ := topMember(b, "input_tokens")
+		u.zeroInput = input != nil && !isJSONNull(input)
+	}
 	if (u.InputTokens > 0 || u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0) &&
 		(u.CacheReadInputTokens == 0 || u.CacheCreationInputTokens == 0) {
 		read, _, _ := topMember(b, "cache_read_input_tokens")
@@ -2559,9 +2563,11 @@ func (u aUsage) streamUsage(delta []byte) Usage {
 	}
 	out.restart = deltaCountsPrompt(delta, u)
 	if out.restart || out.CacheRead > 0 || out.CacheWrite > 0 {
-		// A zero counts only on a delta that counted the prompt. Take the
-		// split before carryUpdate fills in what the client was told.
+		// The wire restarts even on a named null input beside a hit.
+		// Only a number replaces the input in the ledger. Take the split
+		// before carryUpdate fills in what the client was told.
 		out.cacheDelta = &cacheDelta{
+			input: out.restart && (out.Input > 0 || u.zeroInput),
 			read:  out.CacheRead > 0 || out.restart && u.zeroRead,
 			write: out.CacheWrite > 0 || out.restart && u.zeroWrite,
 			split: out.CacheWrite1h > 0 || u.CacheCreation != nil && u.CacheCreation.Ephemeral5m == out.CacheWrite,
@@ -2580,8 +2586,9 @@ func (u aUsage) usage() Usage {
 		out.CacheWrite = max(out.CacheWrite, c.Ephemeral5m+c.Ephemeral1h)
 		out.CacheWrite1h = c.Ephemeral1h
 	}
-	if (u.zeroRead || u.zeroWrite) && out.CacheRead == 0 && out.CacheWrite == 0 {
-		out.measuredCache = &cacheMeasurement{}
+	if u.zeroInput || (u.zeroRead || u.zeroWrite) && out.CacheRead == 0 && out.CacheWrite == 0 {
+		c := out.promptMeasurement(true)
+		out.measuredCache = &c
 	}
 	if d := u.OutputTokensDetails; d != nil {
 		out.Reasoning = d.ThinkingTokens

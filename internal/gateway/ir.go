@@ -886,12 +886,25 @@ func (u Usage) advisedAs(model string) Usage {
 	return u
 }
 
-type cacheMeasurement struct{ read, write, hour int }
+type cacheMeasurement struct {
+	input, read, write, hour int
+	hasInput                 bool
+	// A continuation with only cache counts keeps carryUpdate's split
+	// until the reply supplies an input count.
+	carriedHour int
+}
+
+func (u Usage) promptMeasurement(hasInput bool) cacheMeasurement {
+	return cacheMeasurement{
+		input: u.Input, read: u.CacheRead, write: u.CacheWrite, hour: u.CacheWrite1h,
+		hasInput: hasInput,
+	}
+}
 
 type cacheDelta struct {
-	read, write bool
-	split       bool
-	hour        int
+	input, read, write bool
+	split              bool
+	hour               int
 }
 
 // cacheNotCounted is whether the vendor counted no cache for this usage:
@@ -969,8 +982,8 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 	return u
 }
 
-// rememberCache keeps reads and writes independently when a Messages
-// delta repeats the input but gives only part of the counts (#11751).
+// rememberCache updates only the prompt fields a Messages delta measured.
+// A cache count can come before the input or beside a null input (#11751).
 func (u *Usage) rememberCache(v *Usage) {
 	d := v.cacheDelta
 	if d == nil {
@@ -980,23 +993,22 @@ func (u *Usage) rememberCache(v *Usage) {
 		}
 		return
 	}
-	if !v.restart && u.Input == 0 && u.measuredCache == nil {
-		// Cache-only updates before any input keep Usage.add's partial split.
-		return
-	}
-	c := cacheMeasurement{u.CacheRead, u.CacheWrite, u.CacheWrite1h}
+	c := u.promptMeasurement(u.Input > 0)
 	if u.measuredCache != nil {
 		c = *u.measuredCache
 	} else if !d.read && !d.write && c.read == 0 && c.write == 0 {
 		u.nullCache = u.nullCache || v.nullCache
 		return
 	}
+	if d.input {
+		c.input, c.hasInput = v.Input, true
+	}
 	if d.read {
 		c.read = v.CacheRead
 	}
 	if d.write {
 		if d.split || c.write != v.CacheWrite {
-			c.hour = d.hour
+			c.hour, c.carriedHour = d.hour, v.CacheWrite1h
 		}
 		c.write = v.CacheWrite
 	}
