@@ -278,7 +278,9 @@ func TestMessagesCacheSplitChanges(t *testing.T) {
 // the prompt. The same split can exceed the total the vendor repeats.
 func TestMessagesCacheSplitInput(t *testing.T) {
 	const (
-		start = `"input_tokens":20,"cache_read_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}`
+		first = `"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}`
+		start = `"input_tokens":20,"cache_read_input_tokens":8,` + first
+		hit   = `"input_tokens":null,"cache_read_input_tokens":8,"cache_creation_input_tokens":null,`
 		pair  = `"cache_read_input_tokens":null,"cache_creation_input_tokens":null,`
 		split = `"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2}`
 		empty = `"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}`
@@ -293,6 +295,11 @@ func TestMessagesCacheSplitInput(t *testing.T) {
 		{"null", start, `"input_tokens":null,` + pair + split, 20, 8, 3, 3, 2},
 		{"omitted", start, pair + split, 20, 8, 3, 3, 2},
 		{"placeholder", start, `"input_tokens":0,` + pair + empty, 20, 8, 5, 5, 3},
+		{"clear inferred writes", `"input_tokens":0,` + first, hit + empty, 0, 8, 0, 0, 0},
+		{"keep input", start, hit + empty, 20, 8, 0, 0, 0},
+		{"keep reported total", start + `,"cache_creation_input_tokens":5`, hit + empty, 20, 8, 5, 5, 3},
+		{"partial zero", start, hit + `"cache_creation":{"ephemeral_1h_input_tokens":0}`, 20, 8, 5, 5, 3},
+		{"no input field", start, `"cache_read_input_tokens":8,` + empty, 20, 8, 5, 5, 3},
 		{"repeated total", start + "," + total, total, 20, 8, 4, 5, 3},
 		{"changed total", start + `,"cache_creation_input_tokens":5`, total, 20, 8, 4, 4, 0},
 	} {

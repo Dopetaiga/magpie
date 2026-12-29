@@ -1009,7 +1009,9 @@ func (u *Usage) rememberCache(v *Usage) {
 	if d.read {
 		c.read = v.CacheRead
 	}
-	if d.total || v.CacheWrite > 0 || d.input && d.completeSplit && c.write > 0 {
+	// A hit beside a null input counts the prompt (restart). Both
+	// durations can then clear inferred writes without replacing input.
+	if d.total || v.CacheWrite > 0 || v.restart && d.completeSplit && c.write > 0 {
 		c.updateWrites(v)
 	}
 	u.nullCache, u.measuredCache = false, &c

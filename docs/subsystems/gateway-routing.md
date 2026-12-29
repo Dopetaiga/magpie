@@ -7624,8 +7624,10 @@ an output-only delta or end with placeholder zeros. The gateway still
 books the latest counted input, including zero when all of it was cached.
 It keeps input, reads and writes separately. A null or missing count leaves
 the earlier measurement in place. A hit beside a null input keeps the
-earlier input too. A delta that counts the prompt can set either cache
-count to zero. A cache-only update can add a read or write.
+earlier input too. That delta still counts the prompt, so setting both
+durations to zero clears writes inferred from them. A delta that counts
+the prompt can set either cache count to zero. A cache-only update can
+add a read or write.
 Repeating the same write total without its split keeps the one-hour part.
 The durations alone can count a write beside a zero input. If their sum
 exceeds the total the provider repeats, a gathered Message keeps the
