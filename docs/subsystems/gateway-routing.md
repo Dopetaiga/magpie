@@ -7627,7 +7627,11 @@ the earlier measurement in place. A hit beside a null input keeps the
 earlier input too. A delta that counts the prompt can set either cache
 count to zero. A cache-only update can add a read or write.
 Repeating the same write total without its split keeps the one-hour part.
-A new total or split replaces it. A split assigning the entire write to
+A delta that repeats just one duration keeps the known total. When the
+two durations arrive separately before a total, their sum gives the
+writes. See
+[`TestMessagesCacheWriteDuration`](../../internal/gateway/null_cache_test.go).
+A changed total or split replaces the earlier split. Assigning all writes to
 five minutes clears the hour count, even when the split comes before
 the input. A partial or zero-filled five-minute count alone cannot clear
 it. See `TestMessagesCachePromptFields` and

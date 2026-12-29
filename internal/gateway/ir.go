@@ -889,6 +889,7 @@ func (u Usage) advisedAs(model string) Usage {
 type cacheMeasurement struct {
 	input, read, write, hour int
 	hasInput                 bool
+	oneDuration              bool // the only write count so far is one part of a split
 	// A continuation with only cache counts keeps carryUpdate's split
 	// until the reply supplies an input count.
 	carriedHour int
@@ -902,9 +903,9 @@ func (u Usage) promptMeasurement(hasInput bool) cacheMeasurement {
 }
 
 type cacheDelta struct {
-	input, read, write bool
-	split              bool
-	hour               int
+	input, read, total bool
+	oneDuration        bool
+	short, hour        int
 }
 
 // cacheNotCounted is whether the vendor counted no cache for this usage:
@@ -996,7 +997,7 @@ func (u *Usage) rememberCache(v *Usage) {
 	c := u.promptMeasurement(u.Input > 0)
 	if u.measuredCache != nil {
 		c = *u.measuredCache
-	} else if !d.read && !d.write && c.read == 0 && c.write == 0 {
+	} else if !d.read && !d.total && v.CacheWrite == 0 && c.read == 0 && c.write == 0 {
 		u.nullCache = u.nullCache || v.nullCache
 		return
 	}
@@ -1006,13 +1007,34 @@ func (u *Usage) rememberCache(v *Usage) {
 	if d.read {
 		c.read = v.CacheRead
 	}
-	if d.write {
-		if d.split || c.write != v.CacheWrite {
-			c.hour, c.carriedHour = d.hour, v.CacheWrite1h
-		}
-		c.write = v.CacheWrite
+	if d.total || v.CacheWrite > 0 {
+		c.updateWrites(v)
 	}
 	u.nullCache, u.measuredCache = false, &c
+}
+
+// updateWrites keeps the total when a delta repeats just the hour or
+// five-minute part. Without a total the two parts can arrive separately.
+func (c *cacheMeasurement) updateWrites(v *Usage) {
+	d := v.cacheDelta
+	if c.oneDuration && d.oneDuration && (c.hour > 0) != (d.hour > 0) {
+		c.write += v.CacheWrite
+		c.hour += d.hour
+		c.oneDuration = false
+		return
+	}
+	write := v.CacheWrite
+	if !d.total && !c.oneDuration {
+		write = max(write, c.write)
+	}
+	// The first total can include an hour count that came on its own.
+	// A different total after a complete count replaces the old split.
+	changed := write != c.write && (!c.oneDuration || write < c.hour)
+	if changed || d.hour > 0 || d.short == write {
+		c.hour, c.carriedHour = d.hour, v.CacheWrite1h
+	}
+	c.oneDuration = d.oneDuration && (c.oneDuration || c.write == 0)
+	c.write = write
 }
 
 func (u *Usage) add(v Usage) {

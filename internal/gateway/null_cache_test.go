@@ -148,11 +148,13 @@ func TestMessagesNullCache(t *testing.T) {
 // arrive. A repeated total without a split still costs what it did (#11751).
 func TestMessagesRestatedCacheWrites(t *testing.T) {
 	const (
-		hit   = `"cache_read_input_tokens":8`
-		hour  = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
-		both  = hit + "," + hour
-		short = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":0}`
-		gap   = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
+		hit       = `"cache_read_input_tokens":8`
+		hour      = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
+		both      = hit + "," + hour
+		short     = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":0}`
+		gap       = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
+		longPart  = `"cache_creation":{"ephemeral_1h_input_tokens":3}`
+		shortPart = `"cache_creation":{"ephemeral_5m_input_tokens":2}`
 	)
 	for _, c := range []struct {
 		name, start              string
@@ -173,6 +175,10 @@ func TestMessagesRestatedCacheWrites(t *testing.T) {
 		{"short before gap", hour, []string{short, gap}, 12, 0, 5, 0},
 		{"short between gaps", hour, []string{gap, short, gap}, 12, 0, 5, 0},
 		{"partial split", hour, []string{gap, `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":0}`}, 12, 0, 5, 5},
+		{"hour then short", longPart, []string{gap, shortPart}, 12, 0, 5, 3},
+		{"short then hour", shortPart, []string{gap, longPart}, 12, 0, 5, 3},
+		{"hour then total", longPart, []string{`"cache_creation_input_tokens":5`}, 12, 0, 5, 3},
+		{"complete then short", `"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":3}`, []string{shortPart}, 12, 0, 3, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newSniffer(provider.Anthropic, "text/event-stream")
@@ -189,6 +195,35 @@ func TestMessagesRestatedCacheWrites(t *testing.T) {
 				u := got.saidBy(provider.Provider{})
 				if u.Input != c.input || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
 					t.Errorf("booked %+v, want input %d, read %d, write %d (%d for an hour)", u, c.input, c.read, c.write, c.hour)
+				}
+			}
+		})
+	}
+}
+
+// A Remote magpie can repeat just one duration alongside a null write
+// count. Its gathered Message still contains the total (#11751).
+func TestMessagesCacheWriteDuration(t *testing.T) {
+	const (
+		start = `data: {"type":"message_start","message":{"type":"message","usage":{"input_tokens":20,"cache_read_input_tokens":8,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}}}}`
+		part  = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"output_tokens":6,"cache_read_input_tokens":null,"cache_creation_input_tokens":null,"cache_creation":`
+		total = `data: {"type":"message_delta","usage":{"input_tokens":20,"cache_creation_input_tokens":5}}`
+		stop  = `data: {"type":"message_stop"}`
+	)
+	for _, tc := range []struct{ name, split string }{
+		{"hour", `{"ephemeral_1h_input_tokens":3}`},
+		{"short", `{"ephemeral_5m_input_tokens":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			update := part + tc.split + `}}`
+			for _, stream := range []string{sse(start, update, stop), sse(start, update, total, stop)} {
+				body, status, prompt, err := gatherMessages(strings.NewReader(stream))
+				if err != nil || status != 200 || prompt == nil || topGet(body, "usage").Get("cache_creation_input_tokens").Int() != 5 {
+					t.Fatalf("gathered %d %s, %v", status, body, err)
+				}
+				u := prompt.saidBy(provider.Provider{})
+				if u.Input != 20 || u.CacheRead != 8 || u.CacheWrite != 5 || u.CacheWrite1h != 3 || u.cacheNotCounted() {
+					t.Errorf("booked %+v for %s", u, stream)
 				}
 			}
 		})
