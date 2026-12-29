@@ -230,6 +230,50 @@ func TestMessagesCacheWriteDuration(t *testing.T) {
 	}
 }
 
+// Both durations together can revise their earlier sum. Only a write
+// total the provider actually reported still counts alongside them.
+func TestMessagesCacheSplitChanges(t *testing.T) {
+	const (
+		first   = `"input_tokens":20,"cache_read_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}`
+		smaller = `"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2`
+	)
+	for _, c := range []struct {
+		name, start, split string
+		repeat             bool
+		write, hour        int
+	}{
+		{"inferred", first, smaller, false, 3, 2},
+		{"then total", first, smaller, true, 3, 2},
+		{"declared", first + `,"cache_creation_input_tokens":5`, smaller, false, 5, 2},
+		{"short only", first, `"ephemeral_5m_input_tokens":1`, false, 5, 3},
+		{"zero hour", first, `"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0`, false, 1, 0},
+		{"zero split", first, `"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0`, false, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			events := []string{
+				`data: {"type":"message_start","message":{"type":"message","usage":{` + c.start + `}}}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"output_tokens":6,"cache_read_input_tokens":null,"cache_creation_input_tokens":null,"cache_creation":{` + c.split + `}}}`,
+			}
+			if c.repeat {
+				events = append(events, `data: {"type":"message_delta","usage":{"input_tokens":20,"cache_creation_input_tokens":3}}`)
+			}
+			stream := sse(append(events, `data: {"type":"message_stop"}`)...)
+			body, status, prompt, err := gatherMessages(strings.NewReader(stream))
+			if err != nil || status != 200 || prompt == nil || topGet(body, "usage").Get("cache_creation").Raw != "{"+c.split+"}" {
+				t.Fatalf("gathered %d %s, %v", status, body, err)
+			}
+			s := newSniffer(provider.Anthropic, "text/event-stream")
+			s.write([]byte(stream))
+			for name, counts := range map[string]Usage{"gather": *prompt, "stream": s.usage()} {
+				u := counts.saidBy(provider.Provider{})
+				if u.Input != 20 || u.CacheRead != 8 || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
+					t.Errorf("%s booked %+v, want %d writes, %d for an hour", name, u, c.write, c.hour)
+				}
+			}
+		})
+	}
+}
+
 // A hit can arrive without a new input, and a split before the first input.
 // Check the stream, its second aggregation and the single gathered Message.
 func TestMessagesCachePromptFields(t *testing.T) {

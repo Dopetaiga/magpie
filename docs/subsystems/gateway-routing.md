@@ -7631,6 +7631,10 @@ A delta that repeats just one duration keeps the known total. When the
 two durations arrive separately before a total, their sum gives the
 writes. See
 [`TestMessagesCacheWriteDuration`](../../internal/gateway/null_cache_test.go).
+When both durations change, their new sum can be smaller than their
+earlier sum. The gateway still counts at least the latest total the
+provider explicitly reported (`cache_creation_input_tokens`). See
+[`TestMessagesCacheSplitChanges`](../../internal/gateway/null_cache_test.go).
 A changed total or split replaces the earlier split. Assigning all writes to
 five minutes clears the hour count, even when the split comes before
 the input. A partial or zero-filled five-minute count alone cannot clear

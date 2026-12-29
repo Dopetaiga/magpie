@@ -2413,7 +2413,7 @@ type aUsage struct {
 	CacheCreationInputTokens       int `json:"cache_creation_input_tokens"`
 	nullCache                      bool
 	zeroInput, zeroRead, zeroWrite bool
-	oneDuration                    bool
+	completeSplit                  bool
 	// CacheCreation splits the cache writes by how long they are kept,
 	// which Anthropic bills apart: 1.25× input for 5 minutes, 2× for an
 	// hour
@@ -2552,17 +2552,16 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 		u.zeroRead = u.CacheReadInputTokens == 0 && read != nil && !isJSONNull(read)
 		u.zeroWrite = u.CacheCreationInputTokens == 0 && write != nil && !isJSONNull(write)
 	}
-	// With no total, one duration can come before the other. An explicit
-	// zero for the other duration completes the split.
-	if c := u.CacheCreation; c != nil && u.CacheCreationInputTokens == 0 && !u.zeroWrite &&
-		(c.Ephemeral5m > 0) != (c.Ephemeral1h > 0) {
-		other := "ephemeral_1h_input_tokens"
-		if c.Ephemeral1h > 0 {
-			other = "ephemeral_5m_input_tokens"
+	// Without a total the two durations can arrive separately. A numeric
+	// zero for either part completes the split as well.
+	if c := u.CacheCreation; c != nil && u.CacheCreationInputTokens == 0 {
+		u.completeSplit = c.Ephemeral5m > 0 && c.Ephemeral1h > 0
+		if !u.completeSplit {
+			split, _, _ := topMember(b, "cache_creation")
+			short, _, _ := topMember(split, "ephemeral_5m_input_tokens")
+			hour, _, _ := topMember(split, "ephemeral_1h_input_tokens")
+			u.completeSplit = short != nil && !isJSONNull(short) && hour != nil && !isJSONNull(hour)
 		}
-		split, _, _ := topMember(b, "cache_creation")
-		count, _, _ := topMember(split, other)
-		u.oneDuration = count == nil || isJSONNull(count)
 	}
 	return nil
 }
@@ -2580,11 +2579,12 @@ func (u aUsage) streamUsage(delta []byte) Usage {
 		// Only a number replaces the input in the ledger. Take the split
 		// before carryUpdate fills in what the client was told.
 		out.cacheDelta = &cacheDelta{
-			input:       out.restart && (out.Input > 0 || u.zeroInput),
-			read:        out.CacheRead > 0 || out.restart && u.zeroRead,
-			total:       u.CacheCreationInputTokens > 0 || out.restart && u.zeroWrite,
-			oneDuration: u.oneDuration,
-			hour:        out.CacheWrite1h,
+			input:         out.restart && (out.Input > 0 || u.zeroInput),
+			read:          out.CacheRead > 0 || out.restart && u.zeroRead,
+			total:         u.CacheCreationInputTokens > 0 || out.restart && u.zeroWrite,
+			reportedWrite: u.CacheCreationInputTokens,
+			completeSplit: u.completeSplit,
+			hour:          out.CacheWrite1h,
 		}
 		if u.CacheCreation != nil {
 			out.cacheDelta.short = u.CacheCreation.Ephemeral5m
@@ -2602,9 +2602,10 @@ func (u aUsage) usage() Usage {
 		out.CacheWrite = max(out.CacheWrite, c.Ephemeral5m+c.Ephemeral1h)
 		out.CacheWrite1h = c.Ephemeral1h
 	}
-	if u.oneDuration || u.zeroInput || (u.zeroRead || u.zeroWrite) && out.CacheRead == 0 && out.CacheWrite == 0 {
+	if out.CacheWrite != u.CacheCreationInputTokens || u.zeroInput || (u.zeroRead || u.zeroWrite) && out.CacheRead == 0 && out.CacheWrite == 0 {
 		c := out.promptMeasurement(out.Input > 0 || u.zeroInput)
-		c.oneDuration = u.oneDuration
+		c.reportedWrite = u.CacheCreationInputTokens
+		c.oneDuration = c.reportedWrite == 0 && c.write > 0 && !u.zeroWrite && !u.completeSplit
 		out.measuredCache = &c
 	}
 	if d := u.OutputTokensDetails; d != nil {

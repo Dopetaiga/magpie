@@ -888,6 +888,7 @@ func (u Usage) advisedAs(model string) Usage {
 
 type cacheMeasurement struct {
 	input, read, write, hour int
+	reportedWrite            int // latest cache_creation_input_tokens, before counting the split
 	hasInput                 bool
 	oneDuration              bool // the only write count so far is one part of a split
 	// A continuation with only cache counts keeps carryUpdate's split
@@ -898,13 +899,14 @@ type cacheMeasurement struct {
 func (u Usage) promptMeasurement(hasInput bool) cacheMeasurement {
 	return cacheMeasurement{
 		input: u.Input, read: u.CacheRead, write: u.CacheWrite, hour: u.CacheWrite1h,
-		hasInput: hasInput,
+		hasInput: hasInput, reportedWrite: u.CacheWrite,
 	}
 }
 
 type cacheDelta struct {
 	input, read, total bool
-	oneDuration        bool
+	reportedWrite      int
+	completeSplit      bool
 	short, hour        int
 }
 
@@ -1007,7 +1009,7 @@ func (u *Usage) rememberCache(v *Usage) {
 	if d.read {
 		c.read = v.CacheRead
 	}
-	if d.total || v.CacheWrite > 0 {
+	if d.total || v.CacheWrite > 0 || d.input && d.completeSplit && c.write > 0 {
 		c.updateWrites(v)
 	}
 	u.nullCache, u.measuredCache = false, &c
@@ -1017,14 +1019,20 @@ func (u *Usage) rememberCache(v *Usage) {
 // five-minute part. Without a total the two parts can arrive separately.
 func (c *cacheMeasurement) updateWrites(v *Usage) {
 	d := v.cacheDelta
-	if c.oneDuration && d.oneDuration && (c.hour > 0) != (d.hour > 0) {
+	oneDuration := !d.total && !d.completeSplit
+	if c.oneDuration && oneDuration && (c.hour > 0) != (d.hour > 0) {
 		c.write += v.CacheWrite
 		c.hour += d.hour
 		c.oneDuration = false
 		return
 	}
-	write := v.CacheWrite
-	if !d.total && !c.oneDuration {
+	// A complete split can revise its sum down as well as up. The last
+	// reported total still counts if the two parts add up to less.
+	if d.total {
+		c.reportedWrite = d.reportedWrite
+	}
+	write := max(v.CacheWrite, c.reportedWrite)
+	if oneDuration && !c.oneDuration {
 		write = max(write, c.write)
 	}
 	// The first total can include an hour count that came on its own.
@@ -1033,7 +1041,7 @@ func (c *cacheMeasurement) updateWrites(v *Usage) {
 	if changed || d.hour > 0 || d.short == write {
 		c.hour, c.carriedHour = d.hour, v.CacheWrite1h
 	}
-	c.oneDuration = d.oneDuration && (c.oneDuration || c.write == 0)
+	c.oneDuration = oneDuration && (c.oneDuration || c.write == 0)
 	c.write = write
 }
 
