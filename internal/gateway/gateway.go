@@ -4797,6 +4797,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if from == provider.Responses {
 		if cp, ok := checkpointOf(body); ok {
 			checkpoint = &cp
+			hideName(r.Context(), cp.Who)
 			kept, keptPl, left := checkpointReaders(cands, pl, cp)
 			if !left && compactionAside(call.Kind, asked) {
 				// a call beside the conversation (an approval's review, a
@@ -5033,6 +5034,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			t.Done, t.Status, t.Error, t.Millis = true, call.Status, call.Error, time.Since(start).Milliseconds()
 		})
 		call.Route = rt.ID
+		hideName(r.Context(), aff.Last)
 		writeError(w, from, 400, goneError(g.Name, aff))
 		turnedAway()
 		return
@@ -8765,6 +8767,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
 			failTo(w, kept, from, call.Status, call.Error)
 			break
+		} else if hw.tooLong && !hw.passing {
+			// what was held of it is let go: the agent is told why
+			failTo(w, kept, from, call.Status, call.Error)
 		} else if outgrew {
 			// in the agent's own words for it, for it to compact
 			failTo(w, kept, from, call.Status, hw.failMsg)
@@ -11648,9 +11653,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if !sse {
 			res.Body = io.NopCloser(gb)
 		} else {
-			message, status, prompt, err := gatherMessages(gb)
+			held := heldWhole(gb)
+			message, status, prompt, err := gatherMessages(held)
 			if err != nil {
-				msg := nameOnce(p, err.Error())
+				msg := nameOnce(p, held.told(err).Error())
 				if r.Context().Err() != nil {
 					status = 499
 				}
@@ -11701,7 +11707,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	rd, sse := eventStream(res)
 	client := w
 	if gather != nil {
-		w = gather
+		w, rd = gather, heldWhole(rd)
 	}
 	h := w.Header()
 	for _, k := range []string{"Content-Type", "Request-Id", "X-Request-Id"} {
@@ -11709,6 +11715,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			h.Set(k, v)
 		}
 	}
+	notAPage(h)
 	if sse {
 		h.Set("Cache-Control", "no-cache")
 		h.Set("X-Accel-Buffering", "no")
@@ -12103,7 +12110,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 			out = through(out)
 			if _, werr := write(out); werr != nil {
-				return res.StatusCode, "", true
+				return res.StatusCode, notTaken(p.Name, werr), true
 			}
 			if f != nil {
 				f.Flush()
@@ -12113,6 +12120,20 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			rerr = err
 			break
 		}
+	}
+	if !sse && rerr == errWholeTooLong {
+		// half a JSON body is no reply: none of it goes on
+		msg := cutMidReply(p.Name, rerr)
+		if gather != nil {
+			return writeError(client, proto, http.StatusBadGateway, msg), msg, true
+		}
+		if hw := holdOf(w); hw != nil && hw.failWhole(proto, msg) {
+			return http.StatusBadGateway, msg, true
+		}
+		if wholeHold {
+			return writeError(w, proto, http.StatusBadGateway, msg), msg, true
+		}
+		return res.StatusCode, msg, true
 	}
 	// what's held at the end goes through the filters after the one
 	// that held it
@@ -12467,7 +12488,20 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 // (every stream on an HTTP/2 connection that dropped ends so) was taken by
 // dsh's pi-ai for an error it doesn't retry, and the turn failed (#470).
 func cutMidReply(name string, err error) string {
+	if pastHolding(err) {
+		return name + ": " + err.Error()
+	}
 	return name + ": connection lost mid-reply (" + err.Error() + ")"
+}
+
+// notTaken is why a reply being handed on was not taken to its end: nothing
+// for a client that left, and its length for one magpie keeps for a second
+// look (recorder).
+func notTaken(name string, err error) string {
+	if pastHolding(err) {
+		return cutMidReply(name, err)
+	}
+	return ""
 }
 
 // noteSaidStatus carries the status a relayed stream's error frame named
@@ -12559,7 +12593,7 @@ func eventStream(res *http.Response) (io.Reader, bool) {
 		res.Header.Set("Content-Type", "text/event-stream")
 		return bareErrors(br), true
 	}
-	return br, false
+	return heldWhole(br), false
 }
 
 // apiRefused is the unfit mark of an API a provider refused whatever the
@@ -14383,7 +14417,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		}
 		return writeVendorErrorFrom(w, from, actual, p, res, msg, b), msg
 	}
-	dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
+	dec := new(replyKept).of(carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p)))
 	rd, sse := eventStream(res)
 	if !sse {
 		// the provider ignored stream:true; read the whole reply as one
@@ -15107,7 +15141,7 @@ func encoder(proto provider.Protocol, w *sseWriter, r *Request, usage ...*Usage)
 	}
 	// a call whose id another has goes out under one of its own
 	// (distinct_call_ids.go, #11235)
-	enc = &distinctIDEncoder{streamEncoder: enc, msgs: r.Messages}
+	enc = &distinctIDEncoder{streamEncoder: enc, ids: replyCallIDs{msgs: r.Messages}}
 	// a call naming no function reaches no client, nor any encoder
 	// beneath (nameless_calls.go, #7565)
 	return &namelessEncoder{streamEncoder: enc}
@@ -16436,6 +16470,7 @@ func failTo(w http.ResponseWriter, a *keptAlive, proto provider.Protocol, status
 func streamError(w http.ResponseWriter, proto provider.Protocol, model string, status int, msg string) {
 	sw := newSSEWriter(w)
 	sw.begun = true
+	msg = namesUntold(w).text(msg)
 	text := saysPassing(status, saysBusy(status, msg))
 	ev := Event{Kind: KError, Text: text, Status: status}
 	overflow := tooLong(status, msg)
