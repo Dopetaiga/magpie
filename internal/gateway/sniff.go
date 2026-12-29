@@ -450,12 +450,11 @@ func (s *usageSniffer) parse(b []byte) {
 				s.u.add(v.Message.Usage.usage())
 			}
 			if v.Usage != nil {
-				u := v.Usage.usage()
-				// a message_delta that counts the prompt counts it in
-				// place of message_start's, an estimate there included
-				// (deltaCountsPrompt)
-				u.restart = s.sse && v.Type == "message_delta" && deltaCountsPrompt(b, *v.Usage)
-				s.u.add(u)
+				var delta []byte
+				if s.sse && v.Type == "message_delta" {
+					delta = b
+				}
+				s.u.add(v.Usage.streamUsage(delta))
 			}
 		}
 	}

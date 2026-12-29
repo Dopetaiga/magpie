@@ -37,6 +37,14 @@ func TestMessagesNullCache(t *testing.T) {
 		{"gather trailing nulls", start + nulls, blank + nulls, true, 0},
 		{"gather trailing zeros", start + nulls, blank + zeros, true, 0},
 		{"gather keep hit", start + hit, blank + zeros, false, 8},
+		{"gather restated hit", start + hit, delta + nulls, false, 8},
+		{"gather restated zero", start + zeros, delta + nulls, false, 0},
+		{"gather restated omitted", start + hit, delta, false, 8},
+		{"gather restated measured", start + hit, delta + zeros, false, 0},
+		{"restated hit", start + hit, delta + nulls, false, 8},
+		{"restated zero", start + zeros, delta + nulls, false, 0},
+		{"restated omitted", start + hit, delta, false, 8},
+		{"restated measured", start + hit, delta + zeros, false, 0},
 		{"escaped nulls", start + `,"cache_creation_input_token\u0073":null,"cache_read_input_token\u0073":null`, end, true, 0},
 		{"escaped hit", start + `,"cache_creation_input_token\u0073":0,"cache_read_input_token\u0073":8`, end, false, 8},
 		{"translated", start + nulls, end + nulls, true, 0},
@@ -98,18 +106,19 @@ func TestMessagesNullCache(t *testing.T) {
 						t.Fatalf("wanted one gathered JSON message, got %s (%v)", body, err)
 					}
 					// The gathered body still carries a trailing placeholder.
-					input := 12
+					input, read := 12, c.read
 					if strings.HasPrefix(c.last, blank) {
-						input = 0
+						input, read = 0, 0
 					}
-					wantCounts(t, "gathered", msg.Usage, input, 0, 0, 6)
+					wantCounts(t, "gathered", msg.Usage, input, read, 0, 6)
 				}
 			}
 			if row.CacheUnknown != c.unknown || a.CacheUnknown != c.unknown || route.Usage[0].CacheUnknown != c.unknown {
 				t.Errorf("unknown in ledger, observer, route = %v, %v, %v, want %v", row.CacheUnknown, a.CacheUnknown, route.Usage[0].CacheUnknown, c.unknown)
 			}
-			if row.Input != 12 || row.Output != 6 || row.CacheRead != c.read || row.CacheWrite != 0 {
-				t.Errorf("booked %+v", row)
+			if row.Input != 12 || row.Output != 6 || row.CacheRead != c.read || row.CacheWrite != 0 ||
+				a.CacheRead != c.read || route.Usage[0].CacheRead != c.read {
+				t.Errorf("ledger %+v, cache read in observer and route %d, %d", row, a.CacheRead, route.Usage[0].CacheRead)
 			}
 			if c.name == "translated" {
 				if prompt, cached := chatTold(t, w.Body.String()); prompt != 12 || cached != 0 || strings.Contains(w.Body.String(), "magpie_cache_unknown") {
@@ -128,6 +137,39 @@ func TestMessagesNullCache(t *testing.T) {
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+// A delta can count the same input again before the rest of the counts
+// arrive. A repeated total without a split still costs what it did (#11751).
+func TestMessagesRestatedCacheWrites(t *testing.T) {
+	const (
+		hit  = `"cache_read_input_tokens":8`
+		hour = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
+		gap  = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
+	)
+	for _, c := range []struct {
+		name, start, update string
+		read, write, hour   int
+	}{
+		{"read then write", hit, hour, 8, 5, 5},
+		{"write then read", hour, hit, 8, 5, 5},
+		{"same write", hour, `"input_tokens":12,"cache_creation_input_tokens":5`, 0, 5, 5},
+		{"new write", hour, `"input_tokens":12,"cache_creation_input_tokens":3`, 0, 3, 0},
+		{"new split", hour, `"input_tokens":12,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5}`, 0, 5, 0},
+		{"new zero", hour, `"input_tokens":12,"cache_read_input_tokens":0,"cache_creation_input_tokens":0`, 0, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSniffer(provider.Anthropic, "text/event-stream")
+			s.parse([]byte(`{"type":"message_start","message":{"usage":{"input_tokens":12,` + c.start + `}}}`))
+			for _, fields := range []string{gap, c.update, gap} {
+				s.parse([]byte(`{"type":"message_delta","usage":{` + fields + `}}`))
+			}
+			u := s.usage().saidBy(provider.Provider{})
+			if u.Input != 12 || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
+				t.Errorf("booked %+v, want read %d, write %d (%d for an hour)", u, c.read, c.write, c.hour)
 			}
 		})
 	}

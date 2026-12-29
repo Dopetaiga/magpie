@@ -11729,7 +11729,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		counts := sniff.usage()
 		if p := gatheredPrompt; p != nil && p.prompt() > 0 {
 			counts.Input, counts.CacheRead, counts.CacheWrite = p.Input, p.CacheRead, p.CacheWrite
-			counts.CacheWrite1h, counts.nullCache = p.CacheWrite1h, p.nullCache
+			counts.CacheWrite1h = p.CacheWrite1h
+			counts.nullCache, counts.measuredCache = p.nullCache, p.measuredCache
 		}
 		u.add(counts.advisedAs(advisor))
 	}()

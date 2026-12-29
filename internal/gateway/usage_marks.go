@@ -44,6 +44,11 @@ func (u Usage) saidBy(p provider.Provider) Usage {
 	if !takesMarks(p) {
 		u.Estimated, u.cacheUnknown = nil, false
 	}
+	// Book the counts rememberCache kept after translating the reply.
+	if c := u.measuredCache; c != nil {
+		u.CacheRead, u.CacheWrite, u.CacheWrite1h = c.read, c.write, c.hour
+		u.measuredCache = nil
+	}
 	return u
 }
 

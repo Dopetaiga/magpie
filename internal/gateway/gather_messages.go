@@ -23,9 +23,7 @@ func gatherMessages(rd io.Reader) ([]byte, int, *Usage, error) {
 	countPrompt := func(b, delta []byte) {
 		var a aUsage
 		if decodePart(b, &a, copyAll) == nil {
-			u := a.usage()
-			u.restart = delta != nil && deltaCountsPrompt(delta, a)
-			prompt.add(u)
+			prompt.add(a.streamUsage(delta))
 		}
 	}
 	content := []obj{}

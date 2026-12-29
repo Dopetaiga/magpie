@@ -2387,8 +2387,7 @@ func decodeAnthropicDecoded(data string, emit func(Event)) error {
 		if r := ev.Delta.SafeguardResults; len(r) > 0 && string(r) != "null" {
 			review = r
 		}
-		u := ev.Usage.usage()
-		u.restart = deltaCountsPrompt([]byte(data), ev.Usage)
+		u := ev.Usage.streamUsage([]byte(data))
 		emit(Event{Kind: KUsage, Usage: u, SafeguardResults: review, StopDetails: stopDetails(ev.Delta.StopDetails)})
 	case "error":
 		code, status, said := filterRefused(data)
@@ -2409,6 +2408,7 @@ type aUsage struct {
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	nullCache                bool
+	zeroCache                bool
 	// CacheCreation splits the cache writes by how long they are kept,
 	// which Anthropic bills apart: 1.25× input for 5 minutes, 2× for an
 	// hour
@@ -2535,12 +2535,24 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	// A key may spell the suffix of "_tokens" with JSON escapes.
-	if u.InputTokens > 0 && bytes.Contains(b, jsonNull) {
+	if u.InputTokens > 0 && u.CacheReadInputTokens == 0 && u.CacheCreationInputTokens == 0 {
 		read, _, _ := topMember(b, "cache_read_input_tokens")
 		write, _, _ := topMember(b, "cache_creation_input_tokens")
 		u.nullCache = isJSONNull(read) && isJSONNull(write)
+		u.zeroCache = read != nil && !isJSONNull(read) || write != nil && !isJSONNull(write)
 	}
 	return nil
+}
+
+// streamUsage takes the message_delta that gave the counts, nil at start.
+// A delta may update the input without measuring the cache again (#11751).
+func (u aUsage) streamUsage(delta []byte) Usage {
+	out := u.usage()
+	if delta != nil {
+		out.restart = deltaCountsPrompt(delta, u)
+		out.keepCache = out.restart && out.CacheRead == 0 && out.CacheWrite == 0 && !u.zeroCache
+	}
+	return out
 }
 
 func (u aUsage) usage() Usage {
@@ -2551,6 +2563,9 @@ func (u aUsage) usage() Usage {
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0
 		out.CacheWrite = max(out.CacheWrite, c.Ephemeral5m+c.Ephemeral1h)
 		out.CacheWrite1h = c.Ephemeral1h
+	}
+	if u.zeroCache && out.CacheWrite == 0 {
+		out.measuredCache = &cacheMeasurement{}
 	}
 	if d := u.OutputTokensDetails; d != nil {
 		out.Reasoning = d.ThinkingTokens
