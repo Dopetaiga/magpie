@@ -40,6 +40,7 @@ func TestMessagesNullCache(t *testing.T) {
 		{"gather restated hit", start + hit, delta + nulls, false, 8},
 		{"gather restated zero", start + zeros, delta + nulls, false, 0},
 		{"gather restated omitted", start + hit, delta, false, 8},
+		{"gather measured write only", start + hit, delta + `,"cache_read_input_tokens":null,"cache_creation_input_tokens":0`, false, 8},
 		{"gather restated measured", start + hit, delta + zeros, false, 0},
 		{"restated hit", start + hit, delta + nulls, false, 8},
 		{"restated zero", start + zeros, delta + nulls, false, 0},
@@ -146,30 +147,48 @@ func TestMessagesNullCache(t *testing.T) {
 // arrive. A repeated total without a split still costs what it did (#11751).
 func TestMessagesRestatedCacheWrites(t *testing.T) {
 	const (
-		hit  = `"cache_read_input_tokens":8`
-		hour = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
-		gap  = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
+		hit   = `"cache_read_input_tokens":8`
+		hour  = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5}`
+		both  = hit + "," + hour
+		short = `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":0}`
+		gap   = `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":null`
 	)
 	for _, c := range []struct {
-		name, start, update string
-		read, write, hour   int
+		name, start              string
+		updates                  []string
+		input, read, write, hour int
 	}{
-		{"read then write", hit, hour, 8, 5, 5},
-		{"write then read", hour, hit, 8, 5, 5},
-		{"same write", hour, `"input_tokens":12,"cache_creation_input_tokens":5`, 0, 5, 5},
-		{"new write", hour, `"input_tokens":12,"cache_creation_input_tokens":3`, 0, 3, 0},
-		{"new split", hour, `"input_tokens":12,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5}`, 0, 5, 0},
-		{"new zero", hour, `"input_tokens":12,"cache_read_input_tokens":0,"cache_creation_input_tokens":0`, 0, 0, 0},
+		{"read then write", hit, []string{gap, hour, gap}, 12, 8, 5, 5},
+		{"write then read", hour, []string{gap, hit, gap}, 12, 8, 5, 5},
+		{"same write", hour, []string{gap, `"input_tokens":12,"cache_creation_input_tokens":5`, gap}, 12, 0, 5, 5},
+		{"new write", hour, []string{gap, `"input_tokens":12,"cache_creation_input_tokens":3`, gap}, 12, 0, 3, 0},
+		{"new split", hour, []string{gap, `"input_tokens":12,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5}`, gap}, 12, 0, 5, 0},
+		{"new zero", hour, []string{gap, `"input_tokens":12,"cache_read_input_tokens":0,"cache_creation_input_tokens":0`, gap}, 12, 0, 0, 0},
+		{"repeat write", both, []string{gap, `"input_tokens":12,"cache_read_input_tokens":null,"cache_creation_input_tokens":5`}, 12, 8, 5, 5},
+		{"repeat read", both, []string{gap, `"input_tokens":12,"cache_read_input_tokens":8,"cache_creation_input_tokens":null`}, 12, 8, 5, 5},
+		{"zero read", both, []string{gap, `"input_tokens":12,"cache_read_input_tokens":0`}, 12, 0, 5, 5},
+		{"zero write", both, []string{gap, `"input_tokens":12,"cache_creation_input_tokens":0`}, 12, 8, 0, 0},
+		{"all cached", both, []string{gap, `"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":5`}, 0, 0, 5, 5},
+		{"short before gap", hour, []string{short, gap}, 12, 0, 5, 0},
+		{"short between gaps", hour, []string{gap, short, gap}, 12, 0, 5, 0},
+		{"partial split", hour, []string{gap, `"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":0}`}, 12, 0, 5, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newSniffer(provider.Anthropic, "text/event-stream")
 			s.parse([]byte(`{"type":"message_start","message":{"usage":{"input_tokens":12,` + c.start + `}}}`))
-			for _, fields := range []string{gap, c.update, gap} {
+			for _, fields := range c.updates {
 				s.parse([]byte(`{"type":"message_delta","usage":{` + fields + `}}`))
 			}
-			u := s.usage().saidBy(provider.Provider{})
-			if u.Input != 12 || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
-				t.Errorf("booked %+v, want read %d, write %d (%d for an hour)", u, c.read, c.write, c.hour)
+			// Native books the sniffer directly. A relay adds its result
+			// to the call first, even when the final input was zero.
+			var call Usage
+			counts := s.usage()
+			call.add(counts)
+			for _, got := range []Usage{counts, call} {
+				u := got.saidBy(provider.Provider{})
+				if u.Input != c.input || u.CacheRead != c.read || u.CacheWrite != c.write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
+					t.Errorf("booked %+v, want input %d, read %d, write %d (%d for an hour)", u, c.input, c.read, c.write, c.hour)
+				}
 			}
 		})
 	}

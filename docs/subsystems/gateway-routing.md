@@ -7621,11 +7621,15 @@ For accounting, `gatherMessages` keeps the prompt counts separately,
 using the stream's `deltaCountsPrompt` and `Usage.add` rules (#11751).
 The merged body can keep earlier zeros over nulls, take nulls from
 an output-only delta or end with placeholder zeros. The gateway still
-books the latest counted input and keeps an earlier cache measurement
-if the delta gives no new cache numbers. A later cache-only update can
-add a read without losing a write, or a write without losing a read.
-Repeating the same write total without its split keeps the one-hour
-part. A changed total or a new split replaces it.
+books the latest counted input, including zero when all of it was cached.
+It keeps reads and writes separately. A null or missing count leaves the
+earlier measurement in place. A delta that counts the prompt can set either
+count to zero. A cache-only update can add a read or write.
+Repeating the same write total without its split keeps the one-hour part.
+A new total or split replaces it. A split assigning the entire write to
+five minutes clears the hour count. A partial or zero-filled five-minute
+count alone cannot clear it. See
+[`TestMessagesRestatedCacheWrites`](../../internal/gateway/null_cache_test.go).
 
 - An `error` event (the remote failed after its 200) is that error with
   the status it names or its words stand for (`namedEventStatus`,

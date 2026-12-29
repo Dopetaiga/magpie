@@ -787,10 +787,10 @@ type Usage struct {
 	// nullCache belongs to the Messages prompt count itself, apart from
 	// the private mark that saidBy drops for an ordinary relay.
 	nullCache bool
-	// keepCache: a Messages delta restated the input without new cache
-	// counts. measuredCache keeps a measured zero or the counts such a
-	// delta would erase. Only accounting reads them, after translation.
-	keepCache     bool
+	// cacheDelta names the counts this Messages event supplied.
+	// measuredCache is the reply's measurement, including a measured
+	// zero. Only accounting uses it, after translation.
+	cacheDelta    *cacheDelta
 	measuredCache *cacheMeasurement
 	// marked: it is told to another magpie, with Estimated and
 	// cacheUnknown said (Request.marked)
@@ -888,6 +888,12 @@ func (u Usage) advisedAs(model string) Usage {
 
 type cacheMeasurement struct{ read, write, hour int }
 
+type cacheDelta struct {
+	read, write bool
+	split       bool
+	hour        int
+}
+
 // cacheNotCounted is whether the vendor counted no cache for this usage:
 // it said so by a mark or two nulls and reported no cache token. The
 // Routing page and the ledger leave such a prompt out of a hit rate (#3464).
@@ -963,36 +969,38 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 	return u
 }
 
-// rememberCache keeps the measured counts apart from those told to the
-// client when a Messages delta repeats the input without measuring the
-// cache. A later delta can update just one count, or repeat a write total
-// without its split. The measurement belongs to this reply alone (#11751).
+// rememberCache keeps reads and writes independently when a Messages
+// delta repeats the input but gives only part of the counts (#11751).
 func (u *Usage) rememberCache(v *Usage) {
-	prev := u.measuredCache
-	switch {
-	case v.restart && v.keepCache:
-		if prev == nil && (u.CacheRead > 0 || u.CacheWrite > 0) {
-			u.measuredCache = &cacheMeasurement{u.CacheRead, u.CacheWrite, u.CacheWrite1h}
+	d := v.cacheDelta
+	if d == nil {
+		// A collected reply can have its entire prompt in the cache.
+		if v.restart || v.Input > 0 || v.measuredCache != nil {
+			u.nullCache, u.measuredCache = v.nullCache, v.measuredCache
 		}
-		u.nullCache = u.measuredCache == nil && (u.nullCache || v.nullCache)
-	case v.restart || v.Input > 0:
-		u.nullCache, u.measuredCache = v.nullCache, v.measuredCache
-		if v.restart && prev != nil && prev.hour > 0 && v.CacheWrite == prev.write && !v.cacheCreationReported {
-			u.measuredCache = &cacheMeasurement{v.CacheRead, v.CacheWrite, prev.hour}
-		}
-	case prev != nil && (v.CacheRead > 0 || v.CacheWrite > 0):
-		c := *prev
-		if v.CacheRead > 0 {
-			c.read = v.CacheRead
-		}
-		if v.CacheWrite > 0 {
-			if v.CacheWrite != c.write || v.cacheCreationReported {
-				c.hour = v.CacheWrite1h
-			}
-			c.write = v.CacheWrite
-		}
-		u.measuredCache = &c
+		return
 	}
+	if !v.restart && u.Input == 0 && u.measuredCache == nil {
+		// Cache-only updates before any input keep Usage.add's partial split.
+		return
+	}
+	c := cacheMeasurement{u.CacheRead, u.CacheWrite, u.CacheWrite1h}
+	if u.measuredCache != nil {
+		c = *u.measuredCache
+	} else if !d.read && !d.write && c.read == 0 && c.write == 0 {
+		u.nullCache = u.nullCache || v.nullCache
+		return
+	}
+	if d.read {
+		c.read = v.CacheRead
+	}
+	if d.write {
+		if d.split || c.write != v.CacheWrite {
+			c.hour = d.hour
+		}
+		c.write = v.CacheWrite
+	}
+	u.nullCache, u.measuredCache = false, &c
 }
 
 func (u *Usage) add(v Usage) {
