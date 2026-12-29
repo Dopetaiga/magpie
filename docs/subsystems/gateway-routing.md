@@ -7627,6 +7627,10 @@ the earlier measurement in place. A hit beside a null input keeps the
 earlier input too. A delta that counts the prompt can set either cache
 count to zero. A cache-only update can add a read or write.
 Repeating the same write total without its split keeps the one-hour part.
+The durations alone can count a write beside a zero input. If their sum
+exceeds the total the provider repeats, a gathered Message keeps the
+split and counts that larger sum. A stream takes the repeated total.
+See [`TestMessagesCacheSplitInput`](../../internal/gateway/null_cache_test.go).
 A delta that repeats just one duration keeps the known total. When the
 two durations arrive separately before a total, their sum gives the
 writes. See

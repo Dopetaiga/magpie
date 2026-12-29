@@ -2539,13 +2539,19 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 	if err := decodePart(b, (*fields)(u), copyAll); err != nil {
 		return err
 	}
+	// An all-zero prompt is a placeholder. The only positive count can
+	// be in the split when the vendor wrote the entire prompt to cache.
+	c := u.CacheCreation
+	if u.InputTokens == 0 && u.CacheReadInputTokens == 0 && u.CacheCreationInputTokens == 0 &&
+		(c == nil || c.Ephemeral5m+c.Ephemeral1h == 0) {
+		return nil
+	}
 	// A key may spell the suffix of "_tokens" with JSON escapes.
-	if u.InputTokens == 0 && (u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0) {
+	if u.InputTokens == 0 {
 		input, _, _ := topMember(b, "input_tokens")
 		u.zeroInput = input != nil && !isJSONNull(input)
 	}
-	if (u.InputTokens > 0 || u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0) &&
-		(u.CacheReadInputTokens == 0 || u.CacheCreationInputTokens == 0) {
+	if u.CacheReadInputTokens == 0 || u.CacheCreationInputTokens == 0 {
 		read, _, _ := topMember(b, "cache_read_input_tokens")
 		write, _, _ := topMember(b, "cache_creation_input_tokens")
 		u.nullCache = u.InputTokens > 0 && isJSONNull(read) && isJSONNull(write)
@@ -2554,7 +2560,7 @@ func (u *aUsage) UnmarshalJSON(b []byte) error {
 	}
 	// Without a total the two durations can arrive separately. A numeric
 	// zero for either part completes the split as well.
-	if c := u.CacheCreation; c != nil && u.CacheCreationInputTokens == 0 {
+	if c != nil && u.CacheCreationInputTokens == 0 {
 		u.completeSplit = c.Ephemeral5m > 0 && c.Ephemeral1h > 0
 		if !u.completeSplit {
 			split, _, _ := topMember(b, "cache_creation")
@@ -2575,13 +2581,14 @@ func (u aUsage) streamUsage(delta []byte) Usage {
 	}
 	out.restart = deltaCountsPrompt(delta, u)
 	if out.restart || out.CacheRead > 0 || out.CacheWrite > 0 {
-		// The wire restarts even on a named null input beside a hit.
-		// Only a number replaces the input in the ledger. Take the split
-		// before carryUpdate fills in what the client was told.
+		// The wire restarts on a named null input beside a hit, but
+		// ignores writes counted only in the split. The ledger takes
+		// a numeric input in either case, including zero.
+		counted := out.restart || u.zeroInput
 		out.cacheDelta = &cacheDelta{
-			input:         out.restart && (out.Input > 0 || u.zeroInput),
-			read:          out.CacheRead > 0 || out.restart && u.zeroRead,
-			total:         u.CacheCreationInputTokens > 0 || out.restart && u.zeroWrite,
+			input:         out.Input > 0 || u.zeroInput,
+			read:          out.CacheRead > 0 || counted && u.zeroRead,
+			total:         u.CacheCreationInputTokens > 0 || counted && u.zeroWrite,
 			reportedWrite: u.CacheCreationInputTokens,
 			completeSplit: u.completeSplit,
 			hour:          out.CacheWrite1h,

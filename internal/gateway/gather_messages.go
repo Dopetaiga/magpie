@@ -23,7 +23,13 @@ func gatherMessages(rd io.Reader) ([]byte, int, *Usage, error) {
 	countPrompt := func(b, delta []byte) {
 		var a aUsage
 		if decodePart(b, &a, copyAll) == nil {
-			prompt.add(a.streamUsage(delta))
+			u := a.streamUsage(delta)
+			// In a gathered Message a repeated total still sits beside
+			// its original split. Count the larger of the two as before.
+			if u.repeatsWrite(prompt.measuredCache) {
+				u.CacheWrite = prompt.measuredCache.write
+			}
+			prompt.add(u)
 		}
 	}
 	content := []obj{}

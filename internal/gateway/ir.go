@@ -1015,6 +1015,13 @@ func (u *Usage) rememberCache(v *Usage) {
 	u.nullCache, u.measuredCache = false, &c
 }
 
+// repeatsWrite compares the two totals the provider gave. The durations
+// can add up to more than that total (#11751).
+func (u *Usage) repeatsWrite(c *cacheMeasurement) bool {
+	d := u.cacheDelta
+	return c != nil && d != nil && !u.cacheCreationReported && d.reportedWrite > 0 && d.reportedWrite == c.reportedWrite
+}
+
 // updateWrites keeps the total when a delta repeats just the hour or
 // five-minute part. Without a total the two parts can arrive separately.
 func (c *cacheMeasurement) updateWrites(v *Usage) {
@@ -1026,6 +1033,9 @@ func (c *cacheMeasurement) updateWrites(v *Usage) {
 		c.oneDuration = false
 		return
 	}
+	// A first total can include an hour count that came on its own.
+	// Repeating a total without a new split also keeps the hour count.
+	keepHour := c.oneDuration || v.repeatsWrite(c)
 	// A complete split can revise its sum down as well as up. The last
 	// reported total still counts if the two parts add up to less.
 	if d.total {
@@ -1035,9 +1045,7 @@ func (c *cacheMeasurement) updateWrites(v *Usage) {
 	if oneDuration && !c.oneDuration {
 		write = max(write, c.write)
 	}
-	// The first total can include an hour count that came on its own.
-	// A different total after a complete count replaces the old split.
-	changed := write != c.write && (!c.oneDuration || write < c.hour)
+	changed := write != c.write && (!keepHour || write < c.hour)
 	if changed || d.hour > 0 || d.short == write {
 		c.hour, c.carriedHour = d.hour, v.CacheWrite1h
 	}

@@ -274,6 +274,52 @@ func TestMessagesCacheSplitChanges(t *testing.T) {
 	}
 }
 
+// A positive split can be the only evidence that a zero input counts
+// the prompt. The same split can exceed the total the vendor repeats.
+func TestMessagesCacheSplitInput(t *testing.T) {
+	const (
+		start = `"input_tokens":20,"cache_read_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}`
+		pair  = `"cache_read_input_tokens":null,"cache_creation_input_tokens":null,`
+		split = `"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2}`
+		empty = `"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}`
+		total = `"cache_creation_input_tokens":4`
+	)
+	for _, c := range []struct {
+		name, first, last                   string
+		input, read, stream, gathered, hour int
+	}{
+		{"zero", start, `"input_tokens":0,` + pair + split, 0, 8, 3, 3, 2},
+		{"zero read", start, `"input_tokens":0,"cache_read_input_tokens":0,` + split, 0, 0, 3, 3, 2},
+		{"null", start, `"input_tokens":null,` + pair + split, 20, 8, 3, 3, 2},
+		{"omitted", start, pair + split, 20, 8, 3, 3, 2},
+		{"placeholder", start, `"input_tokens":0,` + pair + empty, 20, 8, 5, 5, 3},
+		{"repeated total", start + "," + total, total, 20, 8, 4, 5, 3},
+		{"changed total", start + `,"cache_creation_input_tokens":5`, total, 20, 8, 4, 4, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stream := sse(
+				`data: {"type":"message_start","message":{"type":"message","usage":{`+c.first+`}}}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":6,`+c.last+`}}`,
+				`data: {"type":"message_stop"}`)
+			s := newSniffer(provider.Anthropic, "text/event-stream")
+			s.write([]byte(stream))
+			body, status, prompt, err := gatherMessages(strings.NewReader(stream))
+			if err != nil || status != 200 || prompt == nil || !json.Valid(body) {
+				t.Fatalf("gathered %d %s, %v", status, body, err)
+			}
+			check := func(path string, counts Usage, write int) {
+				t.Helper()
+				u := counts.saidBy(provider.Provider{})
+				if u.Input != c.input || u.CacheRead != c.read || u.CacheWrite != write || u.CacheWrite1h != c.hour || u.cacheNotCounted() {
+					t.Errorf("%s booked %+v, want input %d, read %d, write %d (%d for an hour)", path, u, c.input, c.read, write, c.hour)
+				}
+			}
+			check("stream", s.usage(), c.stream)
+			check("gather", *prompt, c.gathered)
+		})
+	}
+}
+
 // A hit can arrive without a new input, and a split before the first input.
 // Check the stream, its second aggregation and the single gathered Message.
 func TestMessagesCachePromptFields(t *testing.T) {
