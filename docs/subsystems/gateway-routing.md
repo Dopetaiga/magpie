@@ -6471,6 +6471,14 @@ unlisted for one chat model doesn't take `gpt-image-2` from an open
 provider, and a model only an unlisted, unticked or disabled provider has
 still resolves to it. `provider/model` names one provider as before.
 
+- **Embedding models with a group's name.** A gateway key must be allowed
+  the same group as for `group/<id>`, including every member's provider
+  for a key given accounts alone. Only embedding members take the bare
+  request. If the key cannot use the group, the bare name keeps its
+  usual automatic group or single provider when the key may use that
+  instead. Spending a limit on the group's members never switches the
+  key to another route (`TestBareEmbeddingKeepsTheKeysModel`,
+  `TestBareEmbeddingChecksTheWholeGroup`, #11793).
 - **The next provider takes over.** An auto group reached by a bare name
   keeps the members as open as the provider the name resolved to
   (`groupToMake`): they are asked when that one fails, and an unlisted or

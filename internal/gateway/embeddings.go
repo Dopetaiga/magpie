@@ -142,16 +142,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		return
 	}
 	p, model, ok := resolveRetrievalModel(asked, kind)
-	if _, _, isGroup := mediaMembers(asked, kind); ok && !isGroup {
-		if msg, off := modelOff(p, model, asked); off {
-			msg = toldOff(r, asked, msg)
-			call.Status, call.Error = 403, msg
-			writeError(w, provider.Chat, 403, msg)
-			call.refused = true
-			s.record(call)
-			return
-		}
-	}
+	g, ms, isGroup := mediaMembers(asked, kind)
 	if !ok {
 		msg := unknownRetrieval(r, asked, kind)
 		if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
@@ -163,13 +154,45 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		s.record(call)
 		return
 	}
-	g, ms, isGroup := mediaMembers(asked, kind)
+	// Like keyGroupFor, keep the key's own model when the group
+	// belongs to someone else (#11793). Only the chosen group's
+	// account restrictions apply, and a spent limit never changes it.
+	var deniedGroup string
+	if isGroup && kind == catalog.ServesEmbedding && !g.Auto && !provider.IsGroupRef(asked) && !embeddingGroupGiven(r, g) {
+		deniedGroup = provider.GroupPrefix + g.ID
+		g, ms, isGroup = bareKindGroup(asked, kind)
+		if isGroup {
+			p, model = ms[0].Provider, ms[0].Model
+			isGroup = len(ms) > 1
+		} else {
+			p, model, ok = bareRetrievalModel(asked, kind)
+			// Resolve knows Gemini's models/<id> too. It also knows
+			// chat models, which cannot stand in for an embedding group.
+			ok = ok && provider.ServesOnly(p, model, false) == kind
+		}
+	}
+	if ok && !isGroup {
+		if msg, off := modelOff(p, model, asked); off {
+			msg = toldOff(r, asked, msg)
+			call.Status, call.Error = 403, msg
+			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
+			s.record(call)
+			return
+		}
+	}
 	if isGroup {
 		r = heldByGroup(r, g) // held to the group's accounts, if it is
 	}
 	keyWho, keyHeld := keyHolds(r)
-	if isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model) {
-		st, msg := keyModelRefusal(w, keyWho, asked)
+	if !ok || isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model) {
+		ref := asked
+		if deniedGroup != "" && (!ok || isGroup || !modelListed(keyWho, p, model)) {
+			// Neither route is the key's. Refuse the group as named
+			// explicitly, without reporting a spent limit on the model.
+			ref = deniedGroup
+		}
+		st, msg := keyModelRefusal(w, keyWho, ref)
 		call.Status, call.Error = st, msg
 		writeError(w, provider.Chat, st, msg)
 		call.refused = true
@@ -549,6 +572,16 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	return false
 }
 
+// embeddingGroupGiven checks the same members as group/<id>. A key
+// given accounts alone needs every member's provider, including the
+// chat models mediaMembers leaves out of the embedding request.
+func embeddingGroupGiven(r *http.Request, g provider.Group) bool {
+	r = heldByGroup(r, g)
+	who, held := keyHolds(r)
+	_, all, ok := provider.FindGroupAlso(provider.GroupPrefix+g.ID, keptByMediaGroup(catalog.ServesEmbedding))
+	return ok && groupGiven(r, who, held, g, all)
+}
+
 // resolveRetrievalModel also finds a model of kind's that a list of
 // kind's models shows (servedModels: /v1/models?kind=, an agent's
 // embedding picker, EmbeddingModelsFor) and a preset plan's, by
@@ -574,6 +607,11 @@ func resolveRetrievalModel(id, kind string) (provider.Provider, string, bool) {
 		}
 		return provider.Provider{}, "", false
 	}
+	return bareRetrievalModel(id, kind)
+}
+
+// bareRetrievalModel looks for the provider of id when no group takes it.
+func bareRetrievalModel(id, kind string) (provider.Provider, string, bool) {
 	var best provider.Provider
 	bestRank := bareMediaRankNone
 	for _, p := range provider.All() {
