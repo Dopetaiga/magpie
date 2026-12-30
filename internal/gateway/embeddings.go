@@ -160,7 +160,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	var deniedGroup string
 	if isGroup && kind == catalog.ServesEmbedding && !g.Auto && !provider.IsGroupRef(asked) && !embeddingGroupGiven(r, g) {
 		deniedGroup = provider.GroupPrefix + g.ID
-		g, ms, isGroup = bareKindGroup(asked, kind)
+		g, ms, isGroup = otherEmbeddingGroup(asked)
 		if isGroup {
 			p, model = ms[0].Provider, ms[0].Model
 			isGroup = len(ms) > 1
@@ -168,7 +168,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			p, model, ok = bareRetrievalModel(asked, kind)
 			// Resolve knows Gemini's models/<id> too. It also knows
 			// chat models, which cannot stand in for an embedding group.
-			ok = ok && provider.ServesOnly(p, model, false) == kind
+			ok = ok && servesEmbeddingModel(p, model)
 		}
 	}
 	if ok && !isGroup {
@@ -188,9 +188,10 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	if !ok || isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model) {
 		ref := asked
 		if deniedGroup != "" && (!ok || isGroup || !modelListed(keyWho, p, model)) {
-			// Neither route is the key's. Refuse the group as named
-			// explicitly, without reporting a spent limit on the model.
+			// Neither route is the key's. Keep the bound group's
+			// error, but don't look for a limit on its chat members.
 			ref = deniedGroup
+			keyWho.Spent = nil
 		}
 		st, msg := keyModelRefusal(w, keyWho, ref)
 		call.Status, call.Error = st, msg
@@ -580,6 +581,32 @@ func embeddingGroupGiven(r *http.Request, g provider.Group) bool {
 	who, held := keyHolds(r)
 	_, all, ok := provider.FindGroupAlso(provider.GroupPrefix+g.ID, keptByMediaGroup(catalog.ServesEmbedding))
 	return ok && groupGiven(r, who, held, g, all)
+}
+
+// A local id can give a chat model an embedding model's name or hide
+// one that embeds. Check the id the vendor sees, keeping the local id
+// for the key and its limits.
+func servesEmbeddingModel(p provider.Provider, model string) bool {
+	own := p.OwnModelID(model)
+	if own != model && p.ModelKind(model) != "" {
+		return false // the user marked it for another API
+	}
+	return provider.ServesOnly(p, own, false) == catalog.ServesEmbedding
+}
+
+// otherEmbeddingGroup is bareKindGroup for a key denied the manual
+// group. Check renamed models before KindGroup picks the open providers.
+func otherEmbeddingGroup(id string) (provider.Group, []provider.Member, bool) {
+	serves := servesKind(catalog.ServesEmbedding)
+	g, ms, ok := provider.KindGroup(catalog.ServesEmbedding, id, func(p provider.Provider, model string) bool {
+		return serves(p, model) && (p.OwnModelID(model) == model || servesEmbeddingModel(p, model))
+	})
+	if ok {
+		if _, _, ahead := resolvedAhead(id, retrievalRank(ms[0].Provider, ms[0].Model)); ahead {
+			return provider.Group{}, nil, false
+		}
+	}
+	return g, ms, ok
 }
 
 // resolveRetrievalModel also finds a model of kind's that a list of

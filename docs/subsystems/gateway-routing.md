@@ -6476,9 +6476,13 @@ still resolves to it. `provider/model` names one provider as before.
   for a key given accounts alone. Only embedding members take the bare
   request. If the key cannot use the group, the bare name keeps its
   usual automatic group or single provider when the key may use that
-  instead. Spending a limit on the group's members never switches the
-  key to another route (`TestBareEmbeddingKeepsTheKeysModel`,
-  `TestBareEmbeddingChecksTheWholeGroup`, #11793).
+  instead. For a renamed model, the vendor's id identifies the API.
+  The key can name and limit the model by its local id. A key given
+  neither route gets a permission error even if it spent a limit on
+  a chat member. Spending a limit on an authorized group's members
+  never switches the key to another route
+  (`TestBareEmbeddingKeepsTheKeysModel`, `TestBareEmbeddingChecksTheWholeGroup`,
+  `TestBareEmbeddingRenamedModel`, `TestBareEmbeddingDeniedMixedGroup`, #11793).
 - **The next provider takes over.** An auto group reached by a bare name
   keeps the members as open as the provider the name resolved to
   (`groupToMake`): they are asked when that one fails, and an unlisted or
