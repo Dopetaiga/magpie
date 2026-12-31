@@ -3217,6 +3217,18 @@ vendor draws or films, and gets OpenAI's answers back
 same handlers in process (`s.images`, `s.videosCreate`, `s.videosGet`), so
 the MCP and an HTTP caller go through one translation and one set of holds.
 
+For generations and edits, `readImagesAnswer` takes a vendor's `b64_json`
+as bare base64 or as an image data URL (#11976, Huawei Cloud MaaS).
+The images API returns bare base64 with `mime_type`. A data URL supplies
+that type itself, ahead of `media_type`. Bare base64 keeps `media_type`
+or the type detected from the bytes. `generate_image` still prefers a
+recognizable image type from the bytes and keeps its [inline size limit](#image-generation-as-an-mcp-server).
+A nonempty `b64_json` takes precedence over `url`. Bad base64 or a data URL
+without an image type, a `;base64` marker or image bytes fails the whole
+answer with 502, without fetching a URL in its place.
+`TestImagesAPIDataURL`, `TestImagesAnswerKeepsMixedPictures`,
+`TestImagesAnswerRejectsBrokenData`, `TestImagesAPIRejectsBadSecondImage`.
+
 Codex's image tool (`image_gen`) asks `/v1/images` for a bare `gpt-image-*`
 with no `response_format` and reads `b64_json` alone, so a request of its own
 that names no format is answered with the image itself, a vendor's URL

@@ -124,6 +124,92 @@ func TestImagesAPIModelDraws(t *testing.T) {
 	}
 }
 
+// #11976 (derry-github): Huawei Cloud MaaS answers with a data URL in
+// b64_json. The images API reports its type, generate_image the bytes' type.
+func TestImagesAPIDataURL(t *testing.T) {
+	b64 := pngB64(t, 16, 16)
+	var vendor moderatingDrawer
+	vendor.set(200, `{"data":[{"url":null,"b64_json":"data:image/x-png;base64,`+b64+`","media_type":"image/jpeg"}]}`)
+	s, proxy := relayed(t, vendor.ServeHTTP)
+	t.Cleanup(s.imageStore.running.Wait)
+	code, _, raw := postImages(t, s, "/v1/images/generations", "application/json", `{"model":"relay/gpt-image-2.5-sunburst","prompt":"a magpie"}`)
+	var a fetchedAnswer
+	if err := json.Unmarshal([]byte(raw), &a); err != nil || code != 200 || len(a.Data) != 1 ||
+		a.Data[0].B64 != b64 || a.Data[0].Mime != "image/x-png" || a.Data[0].URL != "" {
+		t.Errorf("images API: %d %.500s", code, raw)
+	}
+	m := readImageReply(t, imagePost(lanGuard(s.Handler()), "127.0.0.1:5000", imageToolCall(GenerateImageTool, map[string]any{"prompt": "a magpie"})))
+	if m.Result.IsError || len(m.Result.Content) != 2 || m.Result.Content[1].Type != "image" ||
+		m.Result.Content[1].Data != b64 || m.Result.Content[1].MimeType != "image/png" {
+		t.Errorf("generate_image: %+v", m.Result)
+	}
+	if vendor.n() != 2 || len(proxy.got()) != 0 {
+		t.Errorf("drawings: %d, downloads: %v", vendor.n(), proxy.got())
+	}
+}
+
+func TestImagesAnswerKeepsMixedPictures(t *testing.T) {
+	png := pngOf(4, 4)
+	b64 := base64.StdEncoding.EncodeToString(png)
+	body := `{"data":[
+		{"b64_json":"` + b64 + `"},
+		{"b64_json":" data:image/X-PNG;v=1;base64,` + b64 + ` ","revised_prompt":"a blue magpie"},
+		{"url":"https://files.test/a.png"},
+		{"b64_json":"` + b64 + `","media_type":"image/other"}
+	],"usage":{"prompt_tokens":7,"completion_tokens":100}}`
+	out, code, err := readImagesAnswer(provider.Provider{Name: "Art"}, "", []byte(body), 200)
+	if err != nil || code != 200 || len(out.Images) != 4 || out.Revised != "a blue magpie" || out.Input != 7 || out.Output != 100 {
+		t.Fatalf("images answer: %d %+v, %v", code, out, err)
+	}
+	for i, want := range []picture{
+		{Mime: "image/png", Data: png},
+		{Mime: "image/x-png", Data: png},
+		{URL: "https://files.test/a.png"},
+		{Mime: "image/other", Data: png},
+	} {
+		if got := out.Images[i]; got.Mime != want.Mime || got.URL != want.URL || !slices.Equal(got.Data, want.Data) {
+			t.Errorf("image %d: %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestImagesAnswerRejectsBrokenData(t *testing.T) {
+	b64 := pngB64(t, 4, 4)
+	for _, bad := range []string{
+		"bad!", "https://files.test/a.png", "data:image/png;base64", "data:image/png," + b64,
+		"data:image/png;base64,", "data:image/png;base64,bad!", "data:text/plain;base64," + b64,
+		"data:;base64," + b64, "data:image/;base64," + b64, "data:application/octet-stream;base64," + b64,
+	} {
+		body := `{"data":[{"b64_json":"` + bad + `","url":"https://files.test/fallback.png"}]}`
+		out, code, err := readImagesAnswer(provider.Provider{Name: "Art"}, "", []byte(body), 200)
+		if err == nil || code != 502 || len(out.Images) != 0 || strings.Contains(err.Error(), bad) {
+			t.Errorf("%.40q: %d %+v, %v", bad, code, out, err)
+		}
+	}
+}
+
+// Even after a good image, bad b64_json fails the whole answer. The URL
+// beside it must never be fetched in its place.
+func TestImagesAPIRejectsBadSecondImage(t *testing.T) {
+	var vendor moderatingDrawer
+	vendor.set(200, `{"data":[{"b64_json":"`+pngB64(t, 4, 4)+`"},
+		{"b64_json":"data:image/png;base64,private!","url":"http://files.test/fallback.png"}]}`)
+	s, proxy := relayed(t, vendor.ServeHTTP)
+	t.Cleanup(s.imageStore.running.Wait)
+	code, a, raw := postImages(t, s, "/v1/images/generations", "application/json", `{"model":"relay/gpt-image-2.5-sunburst","prompt":"a magpie","response_format":"b64_json"}`)
+	if code != 502 || len(a.Data) != 0 || !strings.Contains(raw, "base64") || strings.Contains(raw, "private") {
+		t.Errorf("images API: %d %.500s", code, raw)
+	}
+	m := readImageReply(t, imagePost(lanGuard(s.Handler()), "127.0.0.1:5000", imageToolCall(GenerateImageTool, map[string]any{"prompt": "a magpie"})))
+	if !m.Result.IsError || len(m.Result.Content) != 1 || m.Result.Content[0].Type != "text" ||
+		!strings.Contains(m.Result.Content[0].Text, "base64") || strings.Contains(m.Result.Content[0].Text, "private") {
+		t.Errorf("generate_image: %+v", m.Result)
+	}
+	if vendor.n() != 2 || len(proxy.got()) != 0 {
+		t.Errorf("drawings: %d, downloads: %v", vendor.n(), proxy.got())
+	}
+}
+
 func TestChatModelDrawsWithModalities(t *testing.T) {
 	s, e := easeled(t)
 	code, a, raw := postImages(t, s, "/v1/images/generations", "application/json", `{"model":"art/painter-image-preview","prompt":"a magpie","size":"1536x1024","n":2}`)

@@ -1421,20 +1421,30 @@ func imageSourcesIn(raw json.RawMessage, deep int) []string {
 func pictureOf(src string) (picture, error) {
 	src = strings.TrimSpace(src)
 	if rest, ok := strings.CutPrefix(src, "data:"); ok {
-		meta, data, ok := strings.Cut(rest, ",")
-		if !ok || !strings.HasSuffix(meta, ";base64") {
-			return picture{}, errors.New("an image's data: URL must be base64")
-		}
-		b, err := base64.StdEncoding.DecodeString(data)
+		said, data, err := decodePictureData(rest)
 		if err != nil {
-			return picture{}, fmt.Errorf("an image's data: URL isn't base64: %v", err)
+			return picture{}, err
 		}
-		return pictureTyped(strings.TrimSuffix(meta, ";base64"), b), nil
+		return pictureTyped(said, data), nil
 	}
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		return picture{URL: src}, nil
 	}
 	return picture{}, errors.New("an image is a data: or http(s) URL")
+}
+
+// decodePictureData reads what follows "data:", keeping the declared type
+// separate from what the bytes say.
+func decodePictureData(rest string) (string, []byte, error) {
+	meta, data, ok := strings.Cut(rest, ",")
+	if !ok || !strings.HasSuffix(meta, ";base64") {
+		return "", nil, errors.New("an image's data: URL must be base64")
+	}
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return "", nil, fmt.Errorf("an image's data: URL isn't base64: %v", err)
+	}
+	return strings.TrimSuffix(meta, ";base64"), b, nil
 }
 
 func readPart(fh *multipart.FileHeader) (picture, error) {
@@ -2409,7 +2419,16 @@ func readImagesAnswer(p provider.Provider, url string, b []byte, code int) (draw
 		if e.Revised != "" {
 			out.Revised = e.Revised
 		}
-		if e.B64 != "" {
+		// Huawei Cloud MaaS puts a data URL in b64_json (#11976). It must
+		// name an image and carry its bytes, even when url is set too.
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(e.B64), "data:"); ok {
+			said, data, err := decodePictureData(rest)
+			mt, _, typeErr := mime.ParseMediaType(said)
+			if err != nil || len(data) == 0 || typeErr != nil || !strings.HasPrefix(mt, "image/") {
+				return drawn{}, 502, fmt.Errorf("%s's image isn't a valid base64 image data URL", p.Name)
+			}
+			out.Images = append(out.Images, picture{Mime: strings.Clone(mt), Data: data})
+		} else if e.B64 != "" {
 			data, err := base64.StdEncoding.DecodeString(e.B64)
 			if err != nil {
 				return drawn{}, 502, fmt.Errorf("%s's image isn't base64: %v", p.Name, err)
