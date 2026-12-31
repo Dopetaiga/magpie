@@ -8176,6 +8176,10 @@ use only the keys it selected for that provider. A provider glob such as
 `rel*/*` stays as written and can match any provider whose current id fits it.
 For a stored id like `b.ai`, the dot is literal in `b.ai/*` and `re:^b\.ai/.*`.
 In `re:^b.ai/.*` it matches any character, so the pattern stays as written.
+When a provider moves, the same rule applies to `Group.Exclude`. For
+example, `B.AI/y` still keeps `y` out when `b.ai` becomes `bai`. A regexp
+can escape punctuation in the literal id or the slash after it. Renaming
+`relay-2` to `home` changes `re:^relay\-2\/x$` to `re:^home\/x$`.
 
 When `Group.Routing == provider.Dynamic` and both `Members` and `Match` are
 empty, `cleanGroup` automatically defaults `Match` to `["*"]` (all served chat

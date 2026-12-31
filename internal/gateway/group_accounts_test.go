@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -138,7 +140,11 @@ func TestGroupPatternAccounts(t *testing.T) {
 		if err != nil || len(saved) != 1 {
 			t.Fatalf("stored groups: %d, %v", len(saved), err)
 		}
-		if got := saved[0].Accounts; !slices.Equal(got, []string{account}) {
+		var accounts []string
+		if account != "" {
+			accounts = []string{account}
+		}
+		if got := saved[0].Accounts; !slices.Equal(got, accounts) {
 			t.Errorf("stored accounts %q, want %q", got, account)
 		}
 		g, ms, ok := provider.FindGroup("group/work")
@@ -216,6 +222,40 @@ func TestGroupPatternAccounts(t *testing.T) {
 		}
 		check(t, "relay/"+work, "relay/sk-work")
 	})
+	// The catalog reads B.AI as b.ai. FoldCopies sees the file as written.
+	for _, tc := range []struct {
+		name, pattern, account string
+		keys                   []string
+	}{
+		{"stored uppercase scope", "b.ai/*", "", []string{"b.ai/sk-spare", "b.ai/sk-work"}},
+		{"stored uppercase hold", "*", "b.ai/" + provider.KeyID("sk-work"), []string{"b.ai/sk-work", "relay/sk-mine"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh(t)
+			one := provider.Provider{ID: "relay", Name: "Relay #001", Chat: "http://127.0.0.1:1/v1", Key: "sk-mine", Models: []string{"m"}}
+			two := one
+			two.ID, two.Name, two.Key = "B.AI", "Relay #002", "sk-spare"
+			two.Keys = []provider.KeyAccount{{Key: "sk-work"}}
+			if err := os.MkdirAll(filepath.Dir(provider.Path()), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(provider.Path(), mustJSON(map[string]any{"providers": []provider.Provider{one, two}}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g := provider.Group{Name: "Work", Match: []string{tc.pattern}}
+			if tc.account != "" {
+				g.Accounts = []string{tc.account}
+			}
+			if err := provider.SaveGroup(g); err != nil {
+				t.Fatal(err)
+			}
+			check(t, tc.account, tc.keys...)
+			if n, err := provider.FoldCopies(); n != 0 || err != nil {
+				t.Errorf("folded %d copies: %v", n, err)
+			}
+			check(t, tc.account, tc.keys...)
+		})
+	}
 }
 
 // A routing group held to some accounts of a provider (duanckham on X: a

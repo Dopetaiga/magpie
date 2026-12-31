@@ -245,15 +245,19 @@ func TestGroupPatternsWithStoredDotID(t *testing.T) {
 		setup(t)
 		blocking(t, "all", []string{"B.AI/*"})
 		blocking(t, "free", []string{"free:b.ai/*"})
+		blocking(t, "limit", []string{"B.AI/*"}, "B.AI/y")
 		others := []string{"b*ai/*", "re:^b.ai/x$", "free:re:b.ai/.*"}
 		blocking(t, "others", others)
 		checkPatternGroup(t, "all", []string{"B.AI/*"}, nil, "b.ai/x", "b.ai/y")
 		checkPatternGroup(t, "free", []string{"free:b.ai/*"}, nil, "b.ai/x")
+		checkPatternGroup(t, "limit", []string{"B.AI/*"}, nil, "b.ai/x")
 		if err := Rename("b.ai", "bai"); err != nil {
 			t.Fatal(err)
 		}
 		checkPatternGroup(t, "all", []string{"bai/*"}, nil, "bai/x", "bai/y")
 		checkPatternGroup(t, "free", []string{"free:bai/*"}, nil, "bai/x")
+		blocked(t, "limit", "bai/y")
+		checkPatternGroup(t, "limit", []string{"bai/*"}, nil, "bai/x")
 		checkPatternGroup(t, "others", others, nil, "bai/x", "bai/y")
 	})
 	t.Run("one copy", func(t *testing.T) {
@@ -266,14 +270,71 @@ func TestGroupPatternsWithStoredDotID(t *testing.T) {
 		checkPatternGroup(t, "pool", []string{"b.ai/*"}, nil, "b.ai/x", "b.ai/y")
 		checkPatternKeys(t, "pool", "b.ai/x=one", "b.ai/y=one")
 	})
+	t.Run("one exclusion", func(t *testing.T) {
+		setup(t)
+		blocking(t, "pool", []string{"*"}, "B.AI/y")
+		if n, err := FoldCopies(); err != nil || n != 0 {
+			t.Errorf("folded %d: %v", n, err)
+		}
+		checkPatternKeys(t, "pool", "b.ai/x=one", "relay/x=two", "relay/y=two")
+	})
 	t.Run("both copies", func(t *testing.T) {
 		setup(t)
+		blocking(t, "limit", []string{"*"}, "b.ai/y", "relay/y")
 		blocking(t, "pool", []string{"b.ai/*", "relay/*", "re:^b\\.ai/x$", "re:^relay/x$", "re:b.ai/y$"})
 		if n, err := FoldCopies(); err != nil || n != 1 {
 			t.Fatalf("folded %d: %v", n, err)
 		}
 		checkPatternGroup(t, "pool", []string{"b.ai/*", "re:^b\\.ai/x$", "re:b.ai/y$"}, nil, "b.ai/x", "b.ai/y")
 		checkPatternKeys(t, "pool", "b.ai/x=one", "b.ai/x=two", "b.ai/y=one", "b.ai/y=two")
+		blocked(t, "limit", "b.ai/y")
+		checkPatternKeys(t, "limit", "b.ai/x=one", "b.ai/x=two")
+	})
+}
+
+func TestGroupPatternsWithEscapedProvider(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		foldHome(t)
+		one, two := serving("relay", "x", "y"), serving("relay-2", "x", "y")
+		one.Name, one.Key = "Relay #001", "one"
+		two.Name, two.Key = "Relay #002", "two"
+		saveAll(t, one, two)
+	}
+	t.Run("rename", func(t *testing.T) {
+		setup(t)
+		from := []string{"re:^relay\\-2/x$", "re:^relay\\/x$"}
+		blocking(t, "pool", from)
+		blocking(t, "limit", []string{"*"}, "re:^relay\\-2/y$", "re:^relay\\/y$")
+		checkPatternGroup(t, "pool", from, nil, "relay-2/x", "relay/x")
+		checkPatternGroup(t, "limit", []string{"*"}, nil, "relay-2/x", "relay/x")
+		if err := Rename("relay-2", "home"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Rename("relay", "work"); err != nil {
+			t.Fatal(err)
+		}
+		checkPatternGroup(t, "pool", []string{"re:^home/x$", "re:^work\\/x$"}, nil, "home/x", "work/x")
+		blocked(t, "limit", "re:^home/y$", "re:^work\\/y$")
+		checkPatternGroup(t, "limit", []string{"*"}, nil, "home/x", "work/x")
+	})
+	t.Run("one copy", func(t *testing.T) {
+		setup(t)
+		blocking(t, "pool", []string{"re:^relay\\-2/x$"})
+		if n, err := FoldCopies(); err != nil || n != 0 {
+			t.Errorf("folded %d: %v", n, err)
+		}
+		checkPatternKeys(t, "pool", "relay-2/x=two")
+	})
+	t.Run("both copies", func(t *testing.T) {
+		setup(t)
+		blocking(t, "pool", []string{"re:^relay/x$", "re:^relay\\-2/x$"}, "re:^relay\\/y$", "re:^relay\\-2\\/y$")
+		if n, err := FoldCopies(); err != nil || n != 1 {
+			t.Fatalf("folded %d: %v", n, err)
+		}
+		checkPatternGroup(t, "pool", []string{"re:^relay/x$"}, nil, "relay/x")
+		blocked(t, "pool", "re:^relay\\/y$")
+		checkPatternKeys(t, "pool", "relay/x=one", "relay/x=two")
 	})
 }
 

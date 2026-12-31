@@ -42,43 +42,65 @@ const RegexpPrefix = "re:"
 // The rest is a glob, a "re:" pattern or an id, matched as on its own.
 const FreePrefix = "free:"
 
-// matchScope splits a pattern at its literal provider id. A provider
-// already on disk can have an id Slug wouldn't give it, like b.ai.
-// In a regexp only an escaped dot names that provider.
-func matchScope(x string) (head, pid, tail string, ok bool) {
-	rest := strings.TrimSpace(strings.TrimPrefix(x, FreePrefix))
-	re, isRE := strings.CutPrefix(rest, RegexpPrefix)
-	if isRE {
+// matchScope splits a Match or Exclude item at its literal provider id.
+// Keep the separator with the model so a regexp's \/ survives a rename.
+func matchScope(x string) (head, pid, suffix string, ok bool) {
+	rest := patternScopeOf(x)
+	if re, isRE := strings.CutPrefix(rest, RegexpPrefix); isRE {
 		rest = strings.TrimPrefix(re, "^")
+		pid, suffix = regexpProvider(rest)
+	} else if i := strings.IndexByte(rest, '/'); i >= 0 {
+		pid, suffix = rest[:i], rest[i:]
 	}
-	pid, tail, ok = strings.Cut(rest, "/")
-	if !ok || pid == "" || strings.Contains(pid, "*") {
+	if pid == "" || strings.Contains(pid, "*") {
 		return "", "", "", false
 	}
-	if isRE {
-		literal := strings.ReplaceAll(pid, `\.`, ".")
-		if regexp.QuoteMeta(literal) != pid {
-			return "", "", "", false
+	return strings.TrimSuffix(x, rest), strings.ToLower(pid), suffix, true
+}
+
+// regexpProvider reads only literal text and escaped punctuation up to
+// the first slash. In particular b\.ai names one provider and b.ai doesn't.
+func regexpProvider(re string) (id, suffix string) {
+	var name strings.Builder
+	for {
+		i := strings.IndexAny(re, `\/.^$*+?()[]{}|`)
+		if i < 0 {
+			return "", ""
 		}
-		pid = literal
+		name.WriteString(re[:i])
+		re = re[i:]
+		if re[0] == '/' || strings.HasPrefix(re, `\/`) {
+			return name.String(), re
+		}
+		if re[0] != '\\' || len(re) < 2 {
+			return "", ""
+		}
+		c := re[1]
+		if c < '!' || c > '~' || '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' {
+			return "", ""
+		}
+		name.WriteByte(c)
+		re = re[2:]
 	}
-	return strings.TrimSuffix(x, rest), strings.ToLower(pid), tail, true
 }
 
 // A group's patterns and account choices name a provider independently
 // of its models. Only a provider rename or fold moves them.
 func (g *Group) moveProviders(to func(string) string) {
-	for i, x := range g.Match {
-		head, pid, tail, ok := matchScope(x)
-		if !ok {
-			continue
-		}
-		now, _, _ := strings.Cut(to(pid+"/"+tail), "/")
-		if now != pid {
+	for _, list := range [][]string{g.Match, g.Exclude} {
+		for i, x := range list {
+			head, pid, suffix, ok := matchScope(x)
+			if !ok {
+				continue
+			}
+			now, _, _ := strings.Cut(to(pid+"/*"), "/")
+			if now == pid {
+				continue
+			}
 			if strings.Contains(head, RegexpPrefix) {
 				now = regexp.QuoteMeta(now)
 			}
-			g.Match[i] = head + now + "/" + tail
+			list[i] = head + now + suffix
 		}
 	}
 	for i, a := range g.Accounts {

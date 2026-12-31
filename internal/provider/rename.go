@@ -148,7 +148,11 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		for k, m := range g.Members {
 			g.Members[k] = to(m)
 		}
-		if !memberOnly {
+		if memberOnly {
+			for k, m := range g.Exclude {
+				g.Exclude[k] = excludeRef(m, to)
+			}
+		} else {
 			g.moveProviders(to)
 		}
 		for k := range g.Rules {
@@ -174,9 +178,6 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		}
 		for k, m := range g.RuleOnly {
 			g.RuleOnly[k] = to(m)
-		}
-		for k, m := range g.Exclude {
-			g.Exclude[k] = excludeRef(m, to)
 		}
 		g.renameWeights(to)
 		g.Caps = renamedWeights(g.Caps, to)

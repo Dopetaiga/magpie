@@ -11,17 +11,26 @@ import (
 // holds however a model is reached: through a group in the group, or by an
 // id its provider had before.
 
-// Blocklists and shared groups consider only a canonical provider id.
+// excludeScope cuts blocklist item x before the provider it begins with and
+// after it: "free:relay/*" is "free:", "relay" and "*". The provider is in
+// lower case, as its id is, since an item is matched in any. ok is false
+// for one that names no provider first ("*-mini", "re:.*haiku.*").
 func excludeScope(x string) (head, pid, tail string, ok bool) {
-	head, pid, tail, ok = matchScope(x)
-	if !ok || Slug(pid) != pid {
+	rest := strings.TrimSpace(strings.TrimPrefix(x, FreePrefix))
+	if re, is := strings.CutPrefix(rest, RegexpPrefix); is {
+		rest = strings.TrimPrefix(re, "^")
+	}
+	pid, tail, ok = strings.Cut(rest, "/")
+	pid = strings.ToLower(pid)
+	if !ok || pid == "" || Slug(pid) != pid {
 		return "", "", "", false
 	}
-	return head, pid, tail, true
+	return strings.TrimSuffix(x, rest), pid, tail, true
 }
 
-// excludeRef maps the provider named by an Exclude pattern, or
-// the model named by an exact Exclude entry, as to maps a member.
+// excludeRef is blocklist item x with the model or the provider it names as
+// to has it, to being what a member is mapped by; x itself when to leaves
+// it, or it names no provider.
 func excludeRef(x string, to func(string) string) string {
 	if now := to(x); now != x {
 		return now

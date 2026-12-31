@@ -64,6 +64,11 @@ func foldable(p Provider, stepfun map[string]stepfunSession) bool {
 	if p.Account != nil || p.Hidden || p.Key == "" || !hasEndpoint(p) || p.IsVertex() {
 		return false
 	}
+	// The catalog normalizes the id. If the file spells it differently,
+	// looking up its uses by the stored id can miss a group's account hold.
+	if p.ID != strings.ToLower(strings.TrimSpace(p.ID)) {
+		return false
+	}
 	if slices.Contains(accountIDs, p.ID) || subscriptionID(p.ID) || p.ID == "magpie" {
 		return false
 	}
@@ -168,16 +173,15 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		for _, a := range g.Accounts {
 			note(at+"account", strings.ToLower(a))
 		}
-		for _, x := range g.Match {
-			if head, pid, tail, ok := matchScope(x); ok {
-				note(at+"match\x01"+head, pid+"/"+tail)
+		notePatterns := func(kind string, list []string) {
+			for _, x := range list {
+				if head, pid, suffix, ok := matchScope(x); ok {
+					note(at+kind+"\x01"+head, pid+strings.TrimPrefix(suffix, `\`))
+				}
 			}
 		}
-		for _, x := range g.Exclude {
-			if head, pid, tail, ok := excludeScope(x); ok {
-				note(at+"exclude\x01"+head, pid+"/"+tail)
-			}
-		}
+		notePatterns("match", g.Match)
+		notePatterns("exclude", g.Exclude)
 		for m, w := range joinWeights(g.Weights, g.WeightTenths) {
 			note(at+"weight"+FormatWeight(w), m)
 		}
@@ -378,7 +382,6 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		return id
 	}
 	ref := func(m string) string { return foldedRef(m, to) }
-	pattern := func(x string) string { return excludeRef(x, ref) }
 	f.Order = compact(mapEach(f.Order, to))
 	for j := range f.Providers {
 		f.Providers[j].Fallback = compact(mapEach(f.Providers[j].Fallback, ref))
@@ -399,7 +402,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		g.moveProviders(ref)
 		g.Match = compact(g.Match)
 		g.Accounts = compact(g.Accounts)
-		g.Exclude = compact(mapEach(g.Exclude, pattern))
+		g.Exclude = compact(g.Exclude)
 		g.renameWeights(ref)
 		g.Caps = renamedWeights(g.Caps, ref)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, ref)
