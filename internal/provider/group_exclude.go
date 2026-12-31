@@ -11,24 +11,16 @@ import (
 // holds however a model is reached: through a group in the group, or by an
 // id its provider had before.
 
-// excludeScope splits a Match or Exclude item at its leading provider id.
-// "free:relay/*" gives "free:", "relay" and "*". The id is lowercased
-// since patterns match in any case. A provider glob like "rel*/*" has
-// no single provider and gives ok false.
+// Blocklists and shared groups consider only a canonical provider id.
 func excludeScope(x string) (head, pid, tail string, ok bool) {
-	rest := strings.TrimSpace(strings.TrimPrefix(x, FreePrefix))
-	if re, is := strings.CutPrefix(rest, RegexpPrefix); is {
-		rest = strings.TrimPrefix(re, "^")
-	}
-	pid, tail, ok = strings.Cut(rest, "/")
-	pid = strings.ToLower(pid)
-	if !ok || pid == "" || Slug(pid) != pid {
+	head, pid, tail, ok = matchScope(x)
+	if !ok || Slug(pid) != pid {
 		return "", "", "", false
 	}
-	return strings.TrimSuffix(x, rest), pid, tail, true
+	return head, pid, tail, true
 }
 
-// excludeRef maps the provider named by a Match or Exclude pattern, or
+// excludeRef maps the provider named by an Exclude pattern, or
 // the model named by an exact Exclude entry, as to maps a member.
 func excludeRef(x string, to func(string) string) string {
 	if now := to(x); now != x {

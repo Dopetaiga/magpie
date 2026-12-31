@@ -165,15 +165,19 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		}
 		// Folding copies a group selects or excludes differently would
 		// let it use keys it couldn't use before.
-		notePatterns := func(kind string, list []string) {
-			for _, x := range list {
-				if head, pid, tail, ok := excludeScope(x); ok {
-					note(at+kind+"\x01"+head, pid+"/"+tail)
-				}
+		for _, a := range g.Accounts {
+			note(at+"account", strings.ToLower(a))
+		}
+		for _, x := range g.Match {
+			if head, pid, tail, ok := matchScope(x); ok {
+				note(at+"match\x01"+head, pid+"/"+tail)
 			}
 		}
-		notePatterns("match", g.Match)
-		notePatterns("exclude", g.Exclude)
+		for _, x := range g.Exclude {
+			if head, pid, tail, ok := excludeScope(x); ok {
+				note(at+"exclude\x01"+head, pid+"/"+tail)
+			}
+		}
 		for m, w := range joinWeights(g.Weights, g.WeightTenths) {
 			note(at+"weight"+FormatWeight(w), m)
 		}
@@ -392,7 +396,9 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		g.Seen = compact(mapEach(g.Seen, ref))
 		g.Off = compact(mapEach(g.Off, ref))
 		g.RuleOnly = compact(mapEach(g.RuleOnly, ref))
-		g.Match = compact(mapEach(g.Match, pattern))
+		g.moveProviders(ref)
+		g.Match = compact(g.Match)
+		g.Accounts = compact(g.Accounts)
 		g.Exclude = compact(mapEach(g.Exclude, pattern))
 		g.renameWeights(ref)
 		g.Caps = renamedWeights(g.Caps, ref)

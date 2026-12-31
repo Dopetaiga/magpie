@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,95 @@ func groupRoutes(model string) [][2]string {
 		{"/v1/messages", `{"model":"` + model + `","max_tokens":10,"stream":true,"messages":[{"role":"user","content":"hi"}]}`},
 		{"/v1/messages/count_tokens", `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`},
 	}
+}
+
+// A pattern may find every model of a provider but use only one of its
+// keys. Check the saved hold and the keys left after the group applies it.
+func TestGroupPatternAccounts(t *testing.T) {
+	check := func(t *testing.T, account string, want ...string) {
+		t.Helper()
+		saved, err := provider.StoredGroups()
+		if err != nil || len(saved) != 1 {
+			t.Fatalf("stored groups: %d, %v", len(saved), err)
+		}
+		if got := saved[0].Accounts; !slices.Equal(got, []string{account}) {
+			t.Errorf("stored accounts %q, want %q", got, account)
+		}
+		g, ms, ok := provider.FindGroup("group/work")
+		if !ok {
+			t.Fatal("no work group")
+		}
+		pool, _ := planGroupAs(g, ms, provider.Chat, true)
+		var got []string
+		for _, c := range pool {
+			got = append(got, c.p.ID+"/"+c.p.Key)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("group can use %q, want %q", got, want)
+		}
+	}
+	t.Run("rename", func(t *testing.T) {
+		relay, _ := groupAccountsSetup(t)
+		work := provider.KeyID("sk-work")
+		if err := provider.SaveGroup(provider.Group{Name: "Work", Match: []string{"relay/*"}, Accounts: []string{"relay/" + work}}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "relay/"+work, "relay/sk-work")
+		if err := provider.Rename("relay", "office"); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "office/"+work, "office/sk-work")
+		rt := groupRoutes("group/work")[0]
+		w := askGroup(New().Handler(), "", rt[0], rt[1])
+		if got := relay.asked(); w.Code != 200 || !slices.Equal(got, []string{"sk-work"}) {
+			t.Errorf("chat returned %d, asked %q, want only sk-work", w.Code, got)
+		}
+		// A model whose id happens to be a key id can move on its own.
+		for _, move := range [][2]string{{"m", work}, {work, "local"}} {
+			if _, changed, err := provider.SetModelID("office/"+move[0], move[1]); err != nil || !changed {
+				t.Fatalf("moving %q: changed %v, %v", move, changed, err)
+			}
+		}
+		check(t, "office/"+work, "office/sk-work")
+	})
+	copies := func(t *testing.T, second string) {
+		t.Helper()
+		groupAccountsSetup(t)
+		p, err := provider.Find("relay")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.ID, p.Name, p.Key = "relay2", "Relay #002", "sk-spare"
+		p.Keys = []provider.KeyAccount{{Key: second}}
+		if err := provider.Save(*p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("fold", func(t *testing.T) {
+		copies(t, "sk-team")
+		team := "relay2/" + provider.KeyID("sk-team")
+		if err := provider.SaveGroup(provider.Group{Name: "Work", Match: []string{"relay/*", "relay2/*"}, Accounts: []string{team}}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, team, "relay/sk-mine", "relay/sk-work", "relay2/sk-team")
+		if n, err := provider.FoldCopies(); n != 0 || err != nil {
+			t.Errorf("folded %d copies: %v", n, err)
+		}
+		check(t, team, "relay/sk-mine", "relay/sk-work", "relay2/sk-team")
+	})
+	t.Run("same account", func(t *testing.T) {
+		copies(t, "sk-work")
+		work := provider.KeyID("sk-work")
+		g := provider.Group{Name: "Work", Match: []string{"relay/*", "relay2/*"}, Accounts: []string{"relay/" + work, "relay2/" + work}}
+		if err := provider.SaveGroup(g); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := provider.FoldCopies(); n != 1 || err != nil {
+			t.Fatalf("folded %d copies: %v", n, err)
+		}
+		check(t, "relay/"+work, "relay/sk-work")
+	})
 }
 
 // A routing group held to some accounts of a provider (duanckham on X: a

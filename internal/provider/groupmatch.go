@@ -42,6 +42,56 @@ const RegexpPrefix = "re:"
 // The rest is a glob, a "re:" pattern or an id, matched as on its own.
 const FreePrefix = "free:"
 
+// matchScope splits a pattern at its literal provider id. A provider
+// already on disk can have an id Slug wouldn't give it, like b.ai.
+// In a regexp only an escaped dot names that provider.
+func matchScope(x string) (head, pid, tail string, ok bool) {
+	rest := strings.TrimSpace(strings.TrimPrefix(x, FreePrefix))
+	re, isRE := strings.CutPrefix(rest, RegexpPrefix)
+	if isRE {
+		rest = strings.TrimPrefix(re, "^")
+	}
+	pid, tail, ok = strings.Cut(rest, "/")
+	if !ok || pid == "" || strings.Contains(pid, "*") {
+		return "", "", "", false
+	}
+	if isRE {
+		literal := strings.ReplaceAll(pid, `\.`, ".")
+		if regexp.QuoteMeta(literal) != pid {
+			return "", "", "", false
+		}
+		pid = literal
+	}
+	return strings.TrimSuffix(x, rest), strings.ToLower(pid), tail, true
+}
+
+// A group's patterns and account choices name a provider independently
+// of its models. Only a provider rename or fold moves them.
+func (g *Group) moveProviders(to func(string) string) {
+	for i, x := range g.Match {
+		head, pid, tail, ok := matchScope(x)
+		if !ok {
+			continue
+		}
+		now, _, _ := strings.Cut(to(pid+"/"+tail), "/")
+		if now != pid {
+			if strings.Contains(head, RegexpPrefix) {
+				now = regexp.QuoteMeta(now)
+			}
+			g.Match[i] = head + now + "/" + tail
+		}
+	}
+	for i, a := range g.Accounts {
+		pid, account, ok := strings.Cut(a, "/")
+		if ok {
+			ref := strings.ToLower(pid) + "/" + account
+			if now := to(ref); now != ref {
+				g.Accounts[i] = now
+			}
+		}
+	}
+}
+
 // IsPattern reports whether a member as typed is a pattern rather than a
 // model's id: a regular expression ("re:…"), a free rule ("free:…") or a
 // glob with "*" in it. No vendor's model id has a "*" in it or starts

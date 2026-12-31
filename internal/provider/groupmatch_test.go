@@ -225,6 +225,58 @@ func TestGroupPatternsFollowProviderRename(t *testing.T) {
 	checkPatternGroup(t, "mixed", []string{"re:^relay2/x$"}, []string{"relay2/m"}, "relay2/m")
 }
 
+// A provider already on disk can have an id like b.ai. A dot stands for
+// itself in a glob and for any character in a regular expression.
+func TestGroupPatternsWithStoredDotID(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		foldHome(t)
+		one, two := serving("b.ai", "x", "y"), serving("relay", "x", "y")
+		one.Name, one.Key = "Relay #001", "one"
+		two.Name, two.Key = "Relay #002", "two"
+		if err := store(file{Providers: []Provider{one, two}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := catalog.SaveLive(one.ID, one.Chat, []catalog.Model{{ID: "x", Free: true}, {ID: "y"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("rename", func(t *testing.T) {
+		setup(t)
+		blocking(t, "all", []string{"B.AI/*"})
+		blocking(t, "free", []string{"free:b.ai/*"})
+		others := []string{"b*ai/*", "re:^b.ai/x$", "free:re:b.ai/.*"}
+		blocking(t, "others", others)
+		checkPatternGroup(t, "all", []string{"B.AI/*"}, nil, "b.ai/x", "b.ai/y")
+		checkPatternGroup(t, "free", []string{"free:b.ai/*"}, nil, "b.ai/x")
+		if err := Rename("b.ai", "bai"); err != nil {
+			t.Fatal(err)
+		}
+		checkPatternGroup(t, "all", []string{"bai/*"}, nil, "bai/x", "bai/y")
+		checkPatternGroup(t, "free", []string{"free:bai/*"}, nil, "bai/x")
+		checkPatternGroup(t, "others", others, nil, "bai/x", "bai/y")
+	})
+	t.Run("one copy", func(t *testing.T) {
+		setup(t)
+		blocking(t, "pool", []string{"b.ai/*"})
+		checkPatternKeys(t, "pool", "b.ai/x=one", "b.ai/y=one")
+		if n, err := FoldCopies(); err != nil || n != 0 {
+			t.Errorf("folded %d: %v", n, err)
+		}
+		checkPatternGroup(t, "pool", []string{"b.ai/*"}, nil, "b.ai/x", "b.ai/y")
+		checkPatternKeys(t, "pool", "b.ai/x=one", "b.ai/y=one")
+	})
+	t.Run("both copies", func(t *testing.T) {
+		setup(t)
+		blocking(t, "pool", []string{"b.ai/*", "relay/*", "re:^b\\.ai/x$", "re:^relay/x$", "re:b.ai/y$"})
+		if n, err := FoldCopies(); err != nil || n != 1 {
+			t.Fatalf("folded %d: %v", n, err)
+		}
+		checkPatternGroup(t, "pool", []string{"b.ai/*", "re:^b\\.ai/x$", "re:b.ai/y$"}, nil, "b.ai/x", "b.ai/y")
+		checkPatternKeys(t, "pool", "b.ai/x=one", "b.ai/x=two", "b.ai/y=one", "b.ai/y=two")
+	})
+}
+
 func savePatternCopies(t *testing.T) {
 	t.Helper()
 	foldHome(t)

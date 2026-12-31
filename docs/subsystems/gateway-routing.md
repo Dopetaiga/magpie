@@ -8170,9 +8170,12 @@ The runtime engine lives in `internal/gateway`:
 Both standard and dynamic groups resolve `Group.Match` against current
 catalog ids on each read ([`matchesIn`](../../internal/provider/groupmatch.go)).
 When `relay` becomes `relay2`, [the provider store](providers-accounts.md)
-changes `relay/*` to `relay2/*`. New models still join automatically.
-A provider glob such as `rel*/*` stays as written and can match any
-provider whose current id fits it.
+changes `relay/*` to `relay2/*` and moves `relay/<key id>` in `Group.Accounts`
+to `relay2/<key id>`. New models still join automatically. The group can
+use only the keys it selected for that provider. A provider glob such as
+`rel*/*` stays as written and can match any provider whose current id fits it.
+For a stored id like `b.ai`, the dot is literal in `b.ai/*` and `re:^b\.ai/.*`.
+In `re:^b.ai/.*` it matches any character, so the pattern stays as written.
 
 When `Group.Routing == provider.Dynamic` and both `Members` and `Match` are
 empty, `cleanGroup` automatically defaults `Match` to `["*"]` (all served chat
