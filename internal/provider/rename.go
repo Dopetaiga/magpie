@@ -134,9 +134,8 @@ func Rename(from, to string) error {
 // mapModelRefs gives every model ref the file keeps for routing — the
 // providers' fallbacks, and the routing groups' members, rules, fast, seen and
 // placed members, those turned off or kept out, weights, classifiers and
-// picks — as
-// to has it: what a provider's rename (Rename) and a model given another
-// id at its provider (SetModelID) both rewrite.
+// picks — as to has it. Only a provider's rename (Rename) moves a group's
+// patterns. A model given another id (SetModelID) may stop matching them.
 func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 	for j := range f.Providers {
 		for k, m := range f.Providers[j].Fallback {
@@ -147,6 +146,11 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		g := &f.Groups[j]
 		for k, m := range g.Members {
 			g.Members[k] = to(m)
+		}
+		if !memberOnly {
+			for k, x := range g.Match {
+				g.Match[k] = excludeRef(x, to)
+			}
 		}
 		for k := range g.Rules {
 			g.Rules[k].MapUses(to)

@@ -163,12 +163,17 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		for _, m := range g.RuleOnly {
 			note(at+"ruleOnly", m)
 		}
-		for _, x := range g.Exclude {
-			// one kept out, another not: folded, the first's keys would be asked
-			if head, pid, tail, ok := excludeScope(x); ok {
-				note(at+"exclude\x01"+head, pid+"/"+tail)
+		// Folding copies a group selects or excludes differently would
+		// let it use keys it couldn't use before.
+		notePatterns := func(kind string, list []string) {
+			for _, x := range list {
+				if head, pid, tail, ok := excludeScope(x); ok {
+					note(at+kind+"\x01"+head, pid+"/"+tail)
+				}
 			}
 		}
+		notePatterns("match", g.Match)
+		notePatterns("exclude", g.Exclude)
 		for m, w := range joinWeights(g.Weights, g.WeightTenths) {
 			note(at+"weight"+FormatWeight(w), m)
 		}
@@ -369,6 +374,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		return id
 	}
 	ref := func(m string) string { return foldedRef(m, to) }
+	pattern := func(x string) string { return excludeRef(x, ref) }
 	f.Order = compact(mapEach(f.Order, to))
 	for j := range f.Providers {
 		f.Providers[j].Fallback = compact(mapEach(f.Providers[j].Fallback, ref))
@@ -386,7 +392,8 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		g.Seen = compact(mapEach(g.Seen, ref))
 		g.Off = compact(mapEach(g.Off, ref))
 		g.RuleOnly = compact(mapEach(g.RuleOnly, ref))
-		g.Exclude = compact(mapEach(g.Exclude, func(x string) string { return excludeRef(x, ref) }))
+		g.Match = compact(mapEach(g.Match, pattern))
+		g.Exclude = compact(mapEach(g.Exclude, pattern))
 		g.renameWeights(ref)
 		g.Caps = renamedWeights(g.Caps, ref)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, ref)

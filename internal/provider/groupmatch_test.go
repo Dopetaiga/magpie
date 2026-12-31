@@ -155,9 +155,6 @@ func TestGroupPatternMembersKeepTheirPlace(t *testing.T) {
 	if err := Rename("or", "op"); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveGroup(Group{ID: "free", Name: "Free", Members: []string{"zen/y"}, Match: []string{"op/*:free"}}); err != nil {
-		t.Fatal(err)
-	}
 	if got := routedIDs(t, "group/free"); !slices.Equal(got, []string{"op/c:free", "zen/y", "op/d:free"}) {
 		t.Fatalf("after a rename: %v", got)
 	}
@@ -182,6 +179,134 @@ func TestGroupPatternMembersKeepTheirPlace(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(Path()); strings.Contains(string(b), `"placed"`) {
 		t.Fatalf("placed kept: %s", b)
+	}
+}
+
+// Check the file before resolving the group again. Only the named members
+// belong on disk, even when the patterns match the whole catalog.
+func checkPatternGroup(t *testing.T, id string, patterns, named []string, want ...string) {
+	t.Helper()
+	g := storedGroup(t, id)
+	if !slices.Equal(g.Match, patterns) || !slices.Equal(g.Members, named) || len(g.Matched) != 0 {
+		t.Errorf("%s stored patterns %q, members %q, matched %q, want %q, %q and no matches on disk", id, g.Match, g.Members, g.Matched, patterns, named)
+	}
+	if got := reached(t, id); !slices.Equal(got, want) {
+		t.Errorf("%s reaches %q, want %q", id, got, want)
+	}
+}
+
+func TestGroupPatternsFollowProviderRename(t *testing.T) {
+	foldHome(t)
+	p := serving("relay", "m", "x", "skip")
+	saveAll(t, p, serving("other", "relay/x", "y"))
+	if err := catalog.SaveLive(p.ID, p.Chat, []catalog.Model{{ID: "m"}, {ID: "x", Free: true}, {ID: "skip"}}); err != nil {
+		t.Fatal(err)
+	}
+	blocking(t, "all", []string{"relay/*"}, "relay/skip")
+	blocking(t, "mixed", []string{"relay/m", "re:^relay/x$"})
+	blocking(t, "free", []string{"free:relay/*"})
+	blocking(t, "scoped", []string{"re:Relay/x$", "free:re:^Relay/x$", "Relay/x*"})
+	other := []string{"rel*/m", "other/*", "*/relay/*", "re:.*/relay/x$", "re:^(relay|other)/y$"}
+	blocking(t, "other", other)
+	if err := Rename("relay", "relay2"); err != nil {
+		t.Fatal(err)
+	}
+	checkPatternGroup(t, "all", []string{"relay2/*"}, nil, "relay2/m", "relay2/x")
+	blocked(t, "all", "relay2/skip")
+	checkPatternGroup(t, "mixed", []string{"re:^relay2/x$"}, []string{"relay2/m"}, "relay2/m", "relay2/x")
+	checkPatternGroup(t, "free", []string{"free:relay2/*"}, nil, "relay2/x")
+	checkPatternGroup(t, "scoped", []string{"re:relay2/x$", "free:re:^relay2/x$", "relay2/x*"}, nil, "relay2/x")
+	checkPatternGroup(t, "other", other, nil, "other/relay/x", "other/y", "relay2/m")
+
+	// Giving x a local id moves no pattern. The glob sees the new id,
+	// the expression for x no longer does.
+	setID(t, "relay2/x", "local")
+	checkPatternGroup(t, "all", []string{"relay2/*"}, nil, "relay2/local", "relay2/m")
+	checkPatternGroup(t, "mixed", []string{"re:^relay2/x$"}, []string{"relay2/m"}, "relay2/m")
+}
+
+func savePatternCopies(t *testing.T) {
+	t.Helper()
+	foldHome(t)
+	one, two := serving("relay", "x", "y"), serving("relay2", "x", "y")
+	one.Name, one.Key = "Relay #001", "one"
+	two.Name, two.Key = "Relay #002", "two"
+	saveAll(t, two, one) // relay2 is first, so it takes in relay
+	for _, p := range []Provider{one, two} {
+		if err := catalog.SaveLive(p.ID, p.Chat, []catalog.Model{{ID: "x", Free: true}, {ID: "y"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Check the keys the gateway can try for each resolved member.
+func checkPatternKeys(t *testing.T, id string, want ...string) {
+	t.Helper()
+	_, ms, ok := FindGroup(GroupPrefix + id)
+	if !ok {
+		t.Fatalf("no group %q", id)
+	}
+	var got []string
+	for _, m := range ms {
+		keys, _, _, _ := m.Provider.KeysFor(m.Model, nil)
+		for _, k := range keys {
+			got = append(got, m.Provider.ID+"/"+m.Model+"="+k.Key)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s can use %q, want %q", id, got, want)
+	}
+}
+
+func TestGroupPatternsFollowFold(t *testing.T) {
+	savePatternCopies(t)
+	blocking(t, "pool", []string{"re:^Relay/x$", "other/*", "relay2/y*", "re:^relay2/x$", "relay/y*", "rel*2/x"})
+	blocking(t, "free", []string{"free:relay/*", "free:relay2/*"})
+	blocking(t, "mixed", []string{"relay/y", "relay2/y", "relay/*", "relay2/*"}, "relay/x", "relay2/x")
+	if n, err := FoldCopies(); err != nil || n != 1 {
+		t.Fatalf("folded %d: %v", n, err)
+	}
+	checkPatternGroup(t, "pool", []string{"re:^relay2/x$", "other/*", "relay2/y*", "rel*2/x"}, nil, "relay2/x", "relay2/y")
+	checkPatternGroup(t, "free", []string{"free:relay2/*"}, nil, "relay2/x")
+	checkPatternGroup(t, "mixed", []string{"relay2/*"}, []string{"relay2/y"}, "relay2/y")
+	blocked(t, "mixed", "relay2/x")
+	checkPatternKeys(t, "pool", "relay2/x=one", "relay2/x=two", "relay2/y=one", "relay2/y=two")
+}
+
+// Even copies with identical models must stay apart when a pattern would
+// give a group the other copy's key.
+func TestGroupPatternsKeepCopiesApart(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		pool  []string
+		other string
+		keys  []string
+	}{
+		{"one copy", []string{"relay/*"}, "", []string{"relay/x=one", "relay/y=one"}},
+		{"first copy", []string{"relay2/x*"}, "", []string{"relay2/x=two"}},
+		{"different groups", []string{"relay/x*"}, "relay2/x*", []string{"relay/x=one"}},
+		{"different prefixes", []string{"re:^relay/x$", "re:relay2/x$"}, "", []string{"relay/x=one", "relay2/x=two"}},
+		{"free on one", []string{"free:Relay/*", "relay2/*"}, "", []string{"relay/x=one", "relay2/x=two", "relay2/y=two"}},
+		{"different tails", []string{"relay/x*", "relay2/y*"}, "", []string{"relay/x=one", "relay2/y=two"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			savePatternCopies(t)
+			blocking(t, "pool", c.pool)
+			if c.other != "" {
+				blocking(t, "other", []string{c.other})
+			}
+			if n, err := FoldCopies(); err != nil || n != 0 {
+				t.Errorf("folded %d: %v", n, err)
+			}
+			if got := storedGroup(t, "pool").Match; !slices.Equal(got, c.pool) {
+				t.Errorf("stored %q, want %q", got, c.pool)
+			}
+			checkPatternKeys(t, "pool", c.keys...)
+			if c.other != "" {
+				checkPatternKeys(t, "other", "relay2/x=two")
+			}
+		})
 	}
 }
 

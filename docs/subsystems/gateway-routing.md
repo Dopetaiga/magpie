@@ -8167,6 +8167,13 @@ The runtime engine lives in `internal/gateway`:
 
 ### Configuration examples
 
+Both standard and dynamic groups resolve `Group.Match` against current
+catalog ids on each read ([`matchesIn`](../../internal/provider/groupmatch.go)).
+When `relay` becomes `relay2`, [the provider store](providers-accounts.md)
+changes `relay/*` to `relay2/*`. New models still join automatically.
+A provider glob such as `rel*/*` stays as written and can match any
+provider whose current id fits it.
+
 When `Group.Routing == provider.Dynamic` and both `Members` and `Match` are
 empty, `cleanGroup` automatically defaults `Match` to `["*"]` (all served chat
 models). `Group.Exclude` (`json:"exclude,omitempty"`) filters exact
