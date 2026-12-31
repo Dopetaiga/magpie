@@ -165,9 +165,9 @@ func antigravityTranscript(db string) string {
 }
 
 type agAppRecord struct {
-	parts     []Part
-	end       int64 // end of the last line for this step
-	rewritten bool
+	parts    []Part
+	end      int64 // end of this step's last line
+	previous int64 // end of its preceding line, zero for a first write
 }
 
 // antigravityTranscriptOf reads each step where it first appeared, as it
@@ -183,14 +183,14 @@ func antigravityTranscriptOf(db string, add func(bool, Part) bool) error {
 			return true
 		}
 		i := *l.Step
-		_, seen := steps[i]
+		old, seen := steps[i]
 		if !seen {
 			order = append(order, i)
 			highest = max(highest, i)
 		} else if i < highest {
 			possibleRewind = true
 		}
-		steps[i] = agAppRecord{agyParts(l), end, seen}
+		steps[i] = agAppRecord{agyParts(l), end, old.end}
 		return true
 	})
 	if errors.Is(err, os.ErrNotExist) {
@@ -212,19 +212,45 @@ func antigravityTranscriptOf(db string, add func(bool, Part) bool) error {
 	return nil
 }
 
-// In step number order, remember the latest rewrite of a lower step
-// still in the database. A missing step written before it is old. One
-// written after it can be ahead of SQLite.
+// A step missing from SQLite can be ahead of it. Drop only records from
+// before a lower step's edit. In either 24, 26, 25 or 25, 26, 24 the
+// new 26 belongs to the edit even if only 24 and 25 are in SQLite.
 func dropRewoundSteps(steps map[int]agAppRecord, live map[int]bool) {
 	if len(live) == 0 {
 		return
 	}
-	var rewrittenAt int64
+	var rewrites []int
+	for i, s := range steps {
+		if live[i] && s.previous != 0 {
+			rewrites = append(rewrites, i)
+		}
+	}
+	if len(rewrites) == 0 {
+		return
+	}
+	slices.SortFunc(rewrites, func(i, j int) int {
+		return cmp.Compare(steps[j].end, steps[i].end)
+	})
+	// Read backwards. Replacements can belong to one edit until we
+	// reach a line one of them replaced. Keep the earliest new line
+	// and lowest step number of each edit, which can arrive separately.
+	starts := map[int]int64{}
+	for len(rewrites) > 0 {
+		low := rewrites[0]
+		var lastOld, firstNew int64
+		for len(rewrites) > 0 && steps[rewrites[0]].end > lastOld {
+			i := rewrites[0]
+			rewrites = rewrites[1:]
+			low = min(low, i)
+			lastOld = max(lastOld, steps[i].previous)
+			firstNew = steps[i].end
+		}
+		starts[low] = firstNew
+	}
+	var cutoff int64
 	for _, i := range slices.Sorted(maps.Keys(steps)) {
-		s := steps[i]
-		if live[i] && s.rewritten {
-			rewrittenAt = max(rewrittenAt, s.end)
-		} else if !live[i] && s.end < rewrittenAt {
+		cutoff = max(cutoff, starts[i])
+		if !live[i] && steps[i].end < cutoff {
 			delete(steps, i)
 		}
 	}

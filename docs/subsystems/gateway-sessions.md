@@ -2668,12 +2668,18 @@ HardToFd). `antigravityTranscriptOf` takes each step's last valid record
 in order of first appearance, even when the replacement has nothing to
 show. Search matches only then, including when it rereads a hit from an
 older index. If a lower step was written again, the reader checks this
-conversation's `steps.idx` once (`antigravityStepNumbers`). A step absent
-from the table is left out only if its last record precedes a rewrite of
-a lower step the table still holds. This keeps out-of-order steps and
-new writes ahead of the database. An empty, unreadable or partly read
-table leaves the log's last versions in place, so an unconfirmed old
-tail can still show. The separate agy CLI reader is unchanged.
+conversation's `steps.idx` once (`antigravityStepNumbers`).
+
+`dropRewoundSteps` works back from the last replacements of steps the
+table still holds. It treats them as one edit until it reaches a line
+one of them replaced. A higher step missing from the table is left out
+only if its last write predates that edit's first line. For example,
+when 24 and 25 are rewritten in the order 24, 26, 25, the new 26 stays
+even if SQLite only has steps through 25. Rewriting a step again can
+start a second edit and leave another old tail. From step numbers and
+write order alone, overlapping edits can look like one and an unconfirmed
+tail can remain. An empty, unreadable or partly read table leaves the
+log's last versions in place. The separate agy CLI reader is unchanged.
 
 Verification: `TestAntigravityInsidersSessions` covers Insiders alone,
 both stores with the same UUID, per-model tokens, call ids, summary refresh
@@ -2687,6 +2693,8 @@ server had with a read_file call (testdata/antigravity-2.30-tools) from
 stable, Insiders and a WSL distro's store; `TestAntigravityAppNoTranscript`.
 `TestAntigravityAppRewrite*` checks both searches, the export, edits
 inside a conversation, separate stores and unavailable step numbers.
+`TestAntigravityAppRewriteInterleaved` covers steps ahead of SQLite
+arriving out of order, typed search and two consecutive edits.
 
 A read of every call decodes each file's cached shard, and over a long
 history that is tens of thousands of files (#2278: 68k shards, 415 MB).

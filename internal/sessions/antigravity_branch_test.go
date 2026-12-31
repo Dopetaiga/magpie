@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,12 @@ func changeAgSteps(t *testing.T, path, query string) {
 	if _, err := db.Exec(query); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func extendAgSteps(t *testing.T, path string, last int) {
+	t.Helper()
+	changeAgSteps(t, path, fmt.Sprintf(`WITH RECURSIVE n(idx) AS (VALUES(4) UNION ALL SELECT idx+1 FROM n WHERE idx<%d)
+		INSERT INTO steps(idx) SELECT idx FROM n`, last))
 }
 
 func agAppReply(step int, text string) string {
@@ -132,8 +139,7 @@ func TestAntigravityAppRewrite(t *testing.T) {
 
 func TestAntigravityAppRewriteInside(t *testing.T) {
 	path := copyAgApp(t, t.TempDir(), "antigravity")
-	changeAgSteps(t, path, `WITH RECURSIVE n(idx) AS (VALUES(4) UNION ALL SELECT idx+1 FROM n WHERE idx<186)
-		INSERT INTO steps(idx) SELECT idx FROM n`)
+	extendAgSteps(t, path, 186)
 	s := Session{Agent: "antigravity", Path: path}
 	var lines, want []string
 	for i := range 228 {
@@ -164,6 +170,93 @@ func TestAntigravityAppRewriteInside(t *testing.T) {
 		if p.Text != want[i] {
 			t.Errorf("part %d: %q, want %q", i, p.Text, want[i])
 		}
+	}
+}
+
+// A new step can reach the log before a lower one in the same edit, and
+// before SQLite records it. It can even reuse a number from the old tail.
+func TestAntigravityAppRewriteInterleaved(t *testing.T) {
+	replies := func(first, last int, word string) []string {
+		var lines []string
+		for i := first; i <= last; i++ {
+			lines = append(lines, agAppReply(i, fmt.Sprintf("%s%d", word, i)))
+		}
+		return lines
+	}
+	for _, tc := range []struct {
+		name            string
+		old, live, size int
+		edit            []string
+		present, absent []string
+	}{
+		{
+			"new step", 25, 25, 28,
+			[]string{agAppReply(24, "newstart"),
+				`{"step_index":26,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"freshsix"}`,
+				agAppReply(25, "lateanswer"), agAppReply(27, "freshseven")},
+			[]string{"freshsix", "freshseven", "lateanswer"}, []string{"oldstep24", "oldstep25"},
+		},
+		{
+			"reused step", 227, 186, 189,
+			append(replies(168, 185, "newstep"), agAppReply(187, "freshreply"),
+				agAppReply(186, "lateanswer"), agAppReply(188, "nextreply")),
+			[]string{"freshreply", "nextreply", "lateanswer", "oldstep167"},
+			[]string{"oldstep187", "oldstep188", "oldstep189", "oldstep227"},
+		},
+		{
+			"lowest step arrives late", 29, 25, 27,
+			[]string{agAppReply(25, "newstart"), agAppReply(26, "earlyreply"), agAppReply(24, "lateanswer")},
+			[]string{"newstart", "earlyreply", "lateanswer"}, []string{"oldstep26", "oldstep27", "oldstep29"},
+		},
+		{
+			"two edits", 9, 6, 7,
+			append(replies(4, 8, "middle"), replies(5, 6, "newstep")...),
+			[]string{"middle4", "newstep5", "newstep6"}, []string{"middle7", "middle8", "oldstep9"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claude, _ := setup(t)
+			db := copyAgApp(t, filepath.Join(filepath.Dir(claude), "home"), "antigravity")
+			extendAgSteps(t, db, tc.live)
+			lines := append(replies(0, tc.old, "oldstep"), tc.edit...)
+			writeLines(t, antigravityTranscript(db), lines...)
+			s := find(t, List(0), "antigravity", agAppTools)
+			checkAgAppWords(t, s, tc.present, tc.absent)
+			tr, err := TranscriptOf(s)
+			if err != nil || len(tr.Parts) != tc.size {
+				t.Errorf("got %d parts, want %d: %v", len(tr.Parts), tc.size, err)
+			}
+
+			x := saidTestIndex(t, saidSessions)
+			if err := x.ready(t.Context(), time.Minute, nil); err != nil {
+				t.Fatal(err)
+			}
+			checkIndex := func(word string, typed, want bool) {
+				t.Helper()
+				found, err := x.searchPick(t.Context(), NeedleOf(word), saidPick{agent: s.Agent, typed: typed}, 10)
+				var matches []string
+				if want {
+					matches = []string{SessionRef(s)}
+				}
+				if got := saidAgents(found); err != nil || !slices.Equal(got, matches) {
+					t.Errorf("index %q typed=%t: got %v, want %v: %v", word, typed, got, matches, err)
+				}
+			}
+			for _, word := range tc.present {
+				checkIndex(word, false, true)
+			}
+			for _, word := range tc.absent {
+				checkIndex(word, false, false)
+			}
+			if tc.name == "new step" {
+				for word, want := range map[string]bool{"freshsix": true, "freshseven": false} {
+					if _, found, err := SearchSessionTyped(t.Context(), s, NeedleOf(word)); err != nil || found != want {
+						t.Errorf("typed %q: found=%t, want %t: %v", word, found, want, err)
+					}
+					checkIndex(word, true, want)
+				}
+			}
+		})
 	}
 }
 
