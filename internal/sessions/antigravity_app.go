@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -163,14 +164,97 @@ func antigravityTranscript(db string) string {
 	return filepath.Join(filepath.Dir(filepath.Dir(db)), "brain", id, ".system_generated", "logs", "transcript_full.jsonl")
 }
 
-// antigravityTranscriptOf reads the conversation whose database is db from
-// its transcript, as agy's; ErrNoTranscript when the app wrote none.
-func antigravityTranscriptOf(db string, keep func([]byte) bool, add func(bool, Part) bool) error {
-	p := antigravityTranscript(db)
-	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+type agAppRecord struct {
+	parts     []Part
+	end       int64 // end of the last line for this step
+	rewritten bool
+}
+
+// antigravityTranscriptOf reads each step where it first appeared, as it
+// was last written. Even a line with no visible part or no search term
+// replaces the earlier one, so only the resulting parts can be searched.
+func antigravityTranscriptOf(db string, add func(bool, Part) bool) error {
+	var order []int
+	steps := map[int]agAppRecord{}
+	highest, possibleRewind := -1, false
+	_, err := scanAt(antigravityTranscript(db), 0, nil, func(b []byte, _, end int64) bool {
+		var l agyLine
+		if json.Unmarshal(b, &l) != nil || l.Step == nil || *l.Step < 0 {
+			return true
+		}
+		i := *l.Step
+		_, seen := steps[i]
+		if !seen {
+			order = append(order, i)
+			highest = max(highest, i)
+		} else if i < highest {
+			possibleRewind = true
+		}
+		steps[i] = agAppRecord{agyParts(l), end, seen}
+		return true
+	})
+	if errors.Is(err, os.ErrNotExist) {
 		return ErrNoTranscript
 	}
-	return agyTranscript(p, keep, add)
+	if err != nil {
+		return err
+	}
+	if possibleRewind {
+		dropRewoundSteps(steps, antigravityStepNumbers(db))
+	}
+	for _, i := range order {
+		for _, p := range steps[i].parts {
+			if !add(p.Role != "assistant", p) {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// In step number order, remember the latest rewrite of a lower step
+// still in the database. A missing step written before it is old. One
+// written after it can be ahead of SQLite.
+func dropRewoundSteps(steps map[int]agAppRecord, live map[int]bool) {
+	if len(live) == 0 {
+		return
+	}
+	var rewrittenAt int64
+	for _, i := range slices.Sorted(maps.Keys(steps)) {
+		s := steps[i]
+		if live[i] && s.rewritten {
+			rewrittenAt = max(rewrittenAt, s.end)
+		} else if !live[i] && s.end < rewrittenAt {
+			delete(steps, i)
+		}
+	}
+}
+
+// antigravityStepNumbers reads the App's current steps, including ones
+// without call metadata. A partial read can't establish that a step is gone.
+func antigravityStepNumbers(path string) map[int]bool {
+	db, done, err := openAppStore(path)
+	if err != nil {
+		return nil
+	}
+	defer done()
+	rows, err := db.Query("SELECT idx FROM steps")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	live := map[int]bool{}
+	for rows.Next() {
+		var i int
+		if rows.Scan(&i) != nil || i < 0 {
+			return nil
+		}
+		live[i] = true
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return live
 }
 
 // antigravityCallFiles are the same databases as call sources.

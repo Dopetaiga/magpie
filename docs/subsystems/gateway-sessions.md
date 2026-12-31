@@ -2655,13 +2655,26 @@ The files themselves are not renamed. Sessions stay read-only with no
 terminal resume command. The database's step text is encrypted and not
 read; what was said is read from the plain-text transcript the app writes
 beside it, `brain/<id>/.system_generated/logs/transcript_full.jsonl` in the
-same store (`antigravityTranscript`), in agy's format and through agy's
-reader (`agyTranscript`): the user's turns, the replies, each tool call and
-its result, on the session viewer, search and the Markdown export
-(@yansheng1003 on X: only the title and preview showed). Its size and time
+same store (`antigravityTranscript`), in agy's format. The session viewer,
+search and Markdown export read the user's turns, the replies, each tool
+call and its result (`agyParts`). @yansheng1003 on X had seen only the
+title and preview. The transcript's size and time
 are counted into the session file's with the `-wal`'s, so a step it adds
 reads the session again. A conversation with no transcript is
 `ErrNoTranscript`, as before.
+
+After an edit the app can leave the old branch in the log (#12051,
+HardToFd). `antigravityTranscriptOf` takes each step's last valid record
+in order of first appearance, even when the replacement has nothing to
+show. Search matches only then, including when it rereads a hit from an
+older index. If a lower step was written again, the reader checks this
+conversation's `steps.idx` once (`antigravityStepNumbers`). A step absent
+from the table is left out only if its last record precedes a rewrite of
+a lower step the table still holds. This keeps out-of-order steps and
+new writes ahead of the database. An empty, unreadable or partly read
+table leaves the log's last versions in place, so an unconfirmed old
+tail can still show. The separate agy CLI reader is unchanged.
+
 Verification: `TestAntigravityInsidersSessions` covers Insiders alone,
 both stores with the same UUID, per-model tokens, call ids, summary refresh
 and turning the existing reading choice off, using #2190's real step bytes.
@@ -2672,6 +2685,8 @@ tokens per conversation as `Calls`.
 `TestAntigravityAppTranscript` reads a conversation the app's 2.30 language
 server had with a read_file call (testdata/antigravity-2.30-tools) from
 stable, Insiders and a WSL distro's store; `TestAntigravityAppNoTranscript`.
+`TestAntigravityAppRewrite*` checks both searches, the export, edits
+inside a conversation, separate stores and unavailable step numbers.
 
 A read of every call decodes each file's cached shard, and over a long
 history that is tens of thousands of files (#2278: 68k shards, 415 MB).

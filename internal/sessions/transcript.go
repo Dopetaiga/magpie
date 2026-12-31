@@ -281,7 +281,7 @@ func readTranscriptOf(s Session, keep func([]byte) bool, add func(bool, Part) bo
 	case "agy":
 		return agyTranscript(s.Path, keep, add)
 	case "antigravity":
-		return antigravityTranscriptOf(s.Path, keep, add)
+		return antigravityTranscriptOf(s.Path, add)
 	case "openmausbot":
 		return ombTranscript(s, add)
 	case "hermes":
