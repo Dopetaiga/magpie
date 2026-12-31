@@ -22,6 +22,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/codexcat"
+	"github.com/yetone/magpie/internal/jsonread"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 )
@@ -126,7 +127,7 @@ const CodexTurnMetadata = "X-Codex-Turn-Metadata"
 // ChatGPT is neither asked for nor has any use for.
 func CodexTurnModel(meta, model string) string {
 	have := gjson.Get(meta, "model")
-	if have.Type != gjson.String || have.Str == model || model == "" || have.Index <= 0 || !gjson.Valid(meta) {
+	if have.Type != gjson.String || have.Str == model || model == "" || have.Index <= 0 || !jsonread.Valid(meta) {
 		return meta
 	}
 	name, err := json.Marshal(model)
@@ -228,7 +229,7 @@ func keepCodexClient(h http.Header, ver string) string {
 
 // codexVersionRe is a version as codex-rs says its own: a release's, or a
 // pre-release's (0.180.0-alpha.5.1).
-var codexVersionRe = lazyre.New(`^\d+\.\d+\.\d+(-[0-9A-Za-z.]{1,40})?$`)
+var codexVersionRe = lazyre.New(`^\d{1,4}\.\d{1,4}\.\d{1,6}(-[0-9A-Za-z.]{1,40})?$`)
 
 // codexDesktopOriginator is the originator the Codex app gives
 // (set_default_originator, which codex-rs login/src/auth/default_client.rs

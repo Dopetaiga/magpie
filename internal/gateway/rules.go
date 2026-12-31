@@ -44,9 +44,12 @@ type RuleHit struct {
 	// afresh
 	Waits bool `json:"waits,omitempty"`
 	// Grown: within the turn the conversation grew past what the model it
-	// was on can take, so the rules were looked at again — the one time a
-	// turn moves
-	Grown  bool   `json:"grown,omitempty"`
+	// was on can take, so the rules were looked at again. Only this, Turned
+	// and Step move a turn
+	Grown bool `json:"grown,omitempty"`
+	// Turned: within the turn a member turned the conversation away, so the
+	// rules that ask about it were looked at again (refusedWithin)
+	Turned bool   `json:"turned,omitempty"`
 	Turn   int    `json:"turn"`             // the user's turns so far
 	Tokens int    `json:"tokens"`           // how long the request was taken to be
 	Images bool   `json:"images,omitempty"` // it carries an image
@@ -656,7 +659,9 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 			// (compactStays): read from that cache, the whole history
 			// costs a tenth of its input price, while the rule's member
 			// writes all of it afresh. A summary every later turn
-			// reads is then the stronger model's for nothing more
+			// reads is then the stronger model's for nothing more.
+			// The smart template's rule only: one of the user's own
+			// is followed
 			if keep, cost := compactStays(g, ms, ctx, tr, hit, q.Tokens, now); keep {
 				hit.Stay = &RuleStay{N: hit.N, Use: hit.Use, Tokens: max(tr.input, tr.size), Cost: cost}
 				r := g.Rules[tr.n-1]
@@ -711,6 +716,11 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 		}
 		if grown, ok := outgrown(g, ctx, hit, q); ok {
 			hit = grown
+			keepRule(key, turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: tr.down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.downAt}, now)
+			return hit
+		}
+		if turned, ok := refusedWithin(g, hit, q); ok {
+			hit = turned
 			keepRule(key, turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: tr.down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.downAt}, now)
 			return hit
 		}
@@ -962,6 +972,31 @@ func outgrown(g provider.Group, ctx map[string]int, held *RuleHit, q provider.Ru
 	}
 	out := *held
 	out.Held, out.Waits, out.Grown = false, false, true
+	out.N, out.Use, out.More, out.When = i+1, g.Rules[i].Use, g.Rules[i].More, g.Rules[i].Conditions()
+	return &out, true
+}
+
+// refusedWithin is the rule a request within a turn moves by once a member
+// has turned its conversation away (RuleRequest.Refused): the one matched
+// now, where it or the rule the turn is on asks about that. A subagent's
+// whole run is one turn, so waiting for the next would be never (#9705).
+func refusedWithin(g provider.Group, held *RuleHit, q provider.RuleRequest) (*RuleHit, bool) {
+	if !q.Refused {
+		return nil, false
+	}
+	i := provider.MatchRule(g.Rules, q)
+	if i < 0 || g.Rules[i].Use == held.Use {
+		return nil, false
+	}
+	asks := provider.RulesRead(g.Rules[i:i+1], "refused")
+	if n := held.N; !asks && n >= 1 && n <= len(g.Rules) {
+		asks = provider.RulesRead(g.Rules[n-1:n], "refused")
+	}
+	if !asks {
+		return nil, false
+	}
+	out := *held
+	out.Held, out.Waits, out.Turned = false, false, true
 	out.N, out.Use, out.More, out.When = i+1, g.Rules[i].Use, g.Rules[i].More, g.Rules[i].Conditions()
 	return &out, true
 }
@@ -1364,12 +1399,21 @@ const compactOut = 4000
 // history from the cache and writing the summary at the member's price
 // costs no more than the rule's member writing all of it to its own.
 // Unpriced, the rule decides, as it did before prices were looked at.
+//
+// Only for the smart template's own pair (smartPair): there the rule names
+// the cheap member to save money, and staying saves more. A compaction rule
+// that names a model of the user's choosing is followed whatever the cache
+// (cx2333 on Discord: a group's compactions, meant for a model of their
+// own, stayed in the group its turns went to).
 func compactStays(g provider.Group, ms []provider.Member, ctx map[string]int, tr turnRule, hit *RuleHit, tokens int, now time.Time) (bool, *RuleCost) {
 	if hit.Use == "" || tr.use == "" || hit.Use == tr.use || tr.n < 1 || tr.n > len(g.Rules) || g.Rules[tr.n-1].Use != tr.use {
 		return false, nil
 	}
 	if g.IsRuleOnly(tr.use) && !slices.Contains(hit.uses(), tr.use) {
 		return false, nil // kept for the rules that name it, and this one doesn't
+	}
+	if !smartPair(g.Rules, tr.use, hit.Use) {
+		return false, nil
 	}
 	if g.Affinity == provider.AffinityTurn || g.Affinity == provider.AffinityOff {
 		return false, nil
@@ -1382,6 +1426,15 @@ func compactStays(g provider.Group, ms []provider.Member, ctx map[string]int, tr
 	}
 	cost := compactCost(membersNamed(tr.use, ms), membersNamed(hit.Use, ms), tr, tokens, now)
 	return cost != nil && cost.Stay <= cost.Move, cost
+}
+
+// smartPair is whether a group's rules send its hard turns to strong and
+// its easy ones to cheap, as the smart template writes them.
+func smartPair(rules []provider.Rule, strong, cheap string) bool {
+	sends := func(intent, use string) bool {
+		return slices.ContainsFunc(rules, func(r provider.Rule) bool { return r.Intent == intent && r.Use == use })
+	}
+	return sends(provider.IntentHard, strong) && sends(provider.IntentEasy, cheap)
 }
 
 // compactCost is what a compaction tokens long costs staying on the member

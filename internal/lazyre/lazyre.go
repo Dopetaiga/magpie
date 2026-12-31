@@ -13,27 +13,41 @@ package lazyre
 import (
 	"regexp"
 	"sync"
+	"sync/atomic"
 )
 
 // RE is a regexp compiled on first use. Safe for concurrent use.
+//
+// Every launch makes all of them, over a thousand, so an RE holds only
+// what New is given and what is made on first use is one pointer away:
+// 48 bytes each, not 64, and no list of them copied as it grows (#11752).
 type RE struct {
 	src   string
 	once  sync.Once
-	re    *regexp.Regexp
-	gated bool  // made by Gated
-	gate  *gate // set with re; nil when any text may match
+	gated bool      // made by Gated
+	c     *compiled // set by once
+	next  *RE       // the one New made before it, for All
+}
+
+// compiled is what an RE makes the first time it is used.
+type compiled struct {
+	re   *regexp.Regexp
+	gate *gate                   // nil when any text may match
+	kept atomic.Pointer[answers] // of the last long texts (again)
 }
 
 var (
 	allMu sync.Mutex
-	all   []*RE
+	last  *RE // the last New made; each holds the one before it
+	made  int
 )
 
 // New returns an RE for src. It does not compile it.
 func New(src string) *RE {
 	r := &RE{src: src}
 	allMu.Lock()
-	all = append(all, r)
+	r.next, last = last, r
+	made++
 	allMu.Unlock()
 	return r
 }
@@ -41,16 +55,22 @@ func New(src string) *RE {
 // Of wraps an expression already compiled, for a field that holds both
 // kinds.
 func Of(re *regexp.Regexp) *RE {
-	r := &RE{src: re.String(), re: re}
+	r := &RE{src: re.String(), c: &compiled{re: re}}
 	r.once.Do(func() {})
 	return r
 }
 
-// All returns every RE made so far.
+// All returns every RE made so far, in the order they were made.
 func All() []*RE {
 	allMu.Lock()
 	defer allMu.Unlock()
-	return append([]*RE(nil), all...)
+	rs := make([]*RE, made)
+	i := made
+	for r := last; r != nil; r = r.next {
+		i--
+		rs[i] = r
+	}
+	return rs
 }
 
 // MustAll compiles every RE made so far and returns how many there are,
@@ -64,19 +84,21 @@ func MustAll() int {
 }
 
 // Regexp returns the compiled expression, compiling it the first time.
-func (r *RE) Regexp() *regexp.Regexp {
+func (r *RE) Regexp() *regexp.Regexp { return r.made().re }
+
+// made is what r makes on first use, made the first time it is asked for.
+func (r *RE) made() *compiled {
 	r.once.Do(func() {
-		r.re = regexp.MustCompile(r.src)
+		c := &compiled{re: regexp.MustCompile(r.src)}
 		if r.gated {
-			r.gate = newGate(needOf(r.src))
+			c.gate = newGate(needOf(r.src))
 		}
+		r.c = c
 	})
-	return r.re
+	return r.c
 }
 
 func (r *RE) String() string                   { return r.src }
-func (r *RE) MatchString(s string) bool        { return r.may(s) && r.Regexp().MatchString(s) }
-func (r *RE) Match(b []byte) bool              { return r.Regexp().Match(b) }
 func (r *RE) NumSubexp() int                   { return r.Regexp().NumSubexp() }
 func (r *RE) SubexpNames() []string            { return r.Regexp().SubexpNames() }
 func (r *RE) SubexpIndex(name string) int      { return r.Regexp().SubexpIndex(name) }

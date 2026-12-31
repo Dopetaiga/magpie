@@ -472,6 +472,12 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		list, err := library.MarketSkills(r.URL.Query().Get("q"))
 		writeJSON(rw, marketOf(list, err))
 	})
+	// apart from the list above: GitHub is slow or out of reach for some, and
+	// the page waits for it only briefly once skills.sh has answered
+	mux.HandleFunc("GET /api/library/market/skill-repos", func(rw http.ResponseWriter, r *http.Request) {
+		list, err := library.SkillRepos(r.URL.Query().Get("q"))
+		writeJSON(rw, marketOf(list, err))
+	})
 	mux.HandleFunc("GET /api/library/market/pi", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		list, err := library.MarketPiPackages(q)
@@ -1421,6 +1427,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "servers/tools":
 			// the tools its agents leave out (nf1qaz2w on Discord)
 			res, err = library.ServerTools(in.Name, in.Names)
+		case "servers/tools-shown":
+			// the tools its agents always give their model (nuzar_0 on X)
+			res, err = library.ServerShownTools(in.Name, in.Names)
 		case "servers/tool-default":
 			// what one of its tools is given for an argument a call
 			// leaves out (rigentei on X); Value is JSON, "" for nothing

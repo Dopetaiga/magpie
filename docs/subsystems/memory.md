@@ -563,7 +563,15 @@ further (`State.Since`), unless a range is picked.
   answers only with room (#6731).
   A reply cut with nothing said at a picked level is asked once more
   with thinking off, at 4096 and temperature 0, unless the model is
-  remembered as unable to go without. Each try waits `sideWait` (120s)
+  remembered as unable to go without. Nobody else is asked it at the
+  picked level first: the gateway goes to no other key, account or group
+  member for that cut (`gateway.CutAskedLower`), since each spent a whole
+  reply limit on reasoning too, a paid fallback's included. Once the ask
+  with thinking off answered, the later requests of the same reading or
+  tidy begin there (`memdistill.WithRound`, `Lower`, `Lowered`); the next
+  reading or tidy begins at the picked level again (JJasonSun, #11807;
+  `TestSideCallCutAsksNoOtherMember`, `TestSideCallRoundStaysLowered`,
+  `TestRoundIsOneReadingOrTidy`). Each try waits `sideWait` (120s)
   for the vendor (`gateway.SideDeadline`); a try that runs out counts as
   cut at a picked level, and fails the call, naming the wait, with
   thinking off (slowness is not taken as thinking). Run, the nightly tidy
@@ -880,6 +888,10 @@ key for 400 days (`keepDays`). `change` counts what a write did once it is
 written (`count(f.counts)`); a count that can't be written is let go, and
 a file that can't be read is never written over
 (`TestStatsUnreadableIsLeftAlone`).
+The year in review reads only retained days from the first recorded date
+onward with [ActivityBetween](../../internal/memory/year.go). It reports
+unreadable counters separately and never reconstructs recalls or saves
+from surviving entries (`TestActivityBetween`).
 
 - Created, by origin: a memory added. The same text saved again is an
   update, and a tidy merge's memory is the merge, not a new one.

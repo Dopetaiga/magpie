@@ -40,6 +40,13 @@ pages that show it (`warmSteps`, `pageShown`, `TestWarmUpOnlyForPagesShown`).
 It reads the Usage page's calls first and counts the stats after them, so the
 stats it keeps aren't held beside the whole history's calls
 (`TestWarmUpCountsStatsLast`).
+It runs only when the indexes on disk may be far behind: when they were
+written in another format (`warmFormats`: `usage.IndexFormats` and
+`sessions.IndexFormat`, noted in the `warmed` file beside them), or more than
+a day ago. An update that writes them the same way isn't one
+(`TestWarmUpNotForAnUpdate`, `TestIndexFormatsNameEachIndex`,
+`TestIndexFormatNamesEachParse`). A new index with a format of its own is
+added to those names.
 
 WorkBuddy and CodeBuddy Code name their conversation in `X-Conversation-ID`.
 The gateway reads it as a native session header, after the existing native
@@ -205,8 +212,11 @@ they scroll (or for a word typed in the filter, which is looked for in every
 session); `total` is the agent's rows and `more` says there are rows after
 the page. A page gone back to names the list it has (`X-Magpie-Had`) and is
 sent the rows that changed since (`writeJSONRows`); an ask with `&offset=`
-doesn't, so older rows never stand for the list. The rows that come in can put
-two folders under one that wasn't
+doesn't, so older rows never stand for the list. What tells a changed row is
+its sum, read from its fields without encoding it (`rowSum.managed`): a field
+added to `managedJSON` or `sessions.Managed` must be read there too
+(`TestManagedSumSeesWhatJSONShows`, `TestReadRowsSumsAllocateNothing`).
+The rows that come in can put two folders under one that wasn't
 drawn before: folders in sight stay in sight, the new one over them open
 (`keepInSight`), and the rows in view stay where they are on screen
 (`inPlace`). The rows are placed by their last activity first, from what
@@ -343,8 +353,8 @@ which looks the natives' keys up in the projection and stops at the limit)
 and what the gateway sent (`ViaIndex.SeenOf`), in the order
 `sessions.MergedOrder` gives. A poll takes each row's sum (`rowSum`) and
 encodes only the rows the page doesn't have, so a field added to
-`sessionJSON` or to anything in it must be read by `rowSum.session` too, or
-a page goes on showing the old value. Before, each poll while a session grew
+`sessionJSON` or to anything in it must be read by `rowSum.listed` or
+`rowSum.session` too, or a page goes on showing the old value. Before, each poll while a session grew
 made all ~6,600 rows and encoded each for its hash. Verification:
 `TestSessionsListMakesOnlyTheGatewayRowsItShows`,
 `TestSessionsRowsAreWhatEachWasMadeOf`, `TestRowSumSeesWhatJSONShows`,
@@ -484,11 +494,27 @@ write (`requestDiskLeast`), or once a run for fewer files with 20,000 rows
 one file. Verification: `TestRequestDiskCountsAFileOnce`,
 `TestRequestDiskRowsOfAFileOnce`, `TestRequestDiskRowsWrittenOnce`.
 
+A period of days starts a day later every day, so the settled part of the
+Requests page is kept a day at a time too (page_days.go, page-days/, a file
+for each filter, at most eight). A day is kept under a name made of the
+digests of its own calls and of the three days on each side of it, as a
+call's two halves are paired within 48 hours. The key of the file names what
+all its days share: the filter, the zone, the prices, `settledCountVersion`
+and the format. A new day, a longer period or an old session written to
+again counts only the days with no counts under their name; the page is the
+sum of its days. chunk-days.bin (chunk_days.go) keeps the digest of each day
+of each session file, so naming the days opens no file read before. The
+efforts by model (effort_split.go) are kept the same way. A new format is
+named in `usage.IndexFormats`, which the warm-up's stamp reads.
+Verification: `TestNewDayCountsThatDay`, `TestDayTakesWhatCameAfterIt`,
+`TestResumedSessionCountsNoOldDay`, `TestChangedDayIsCountedAgain`,
+`TestDaysAreWhole`, `TestIndexFormatsNameTheDays`.
+
 The rows of the Requests page and the sums of finished days (page-v1.json,
-heat-v1.json, requests-v1.bin) hold the prices they were counted at. What
-they asked is kept beside them (`catalog_asks.go`, catalog-asks-v1.json),
-and they are counted again when one of those questions is answered
-otherwise. It is asked once more when the catalog's files change and by
+page-days/, heat-v1.json, requests-v1.bin) hold the prices they were counted
+at. What they asked is kept beside them (`catalog_asks.go`,
+catalog-asks-v1.json), and they are counted again when one of those questions
+is answered otherwise. It is asked once more when the catalog's files change and by
 each new build (`catalog.Build`, in `catalog.DiskKey`), so a magpie that
 prices what the one before had no price for corrects the days already
 counted without anyone raising a number. "No price" is an answer as a price
@@ -535,9 +561,11 @@ session that reaches into several of them once for each (`coldSpans`,
 unpacked: the longest seen, 114,000 calls, takes 33 MB. Such sessions are
 unpacked one at a time in one shared buffer (`openedIn`, `giantRows`), by the
 builds and by the hashes that name finished days (`sourceDigest`), and the
-buffer goes with the last of them (`holdGiants`). A build opens each once,
-before its first span is paired, and keeps it compressed (`giantParts`,
-`foldedGiant`), so no span is paired with the buffer held. A row is in the
+buffer goes with the last of them (`holdGiants`). Where a pass before has left
+a row buffer with the room (`keptRows`), that one is the shared buffer, and
+goes back after them (`giantBufferFor`). A build opens each once, before its
+first span is paired, and keeps it compressed (`giantParts`, `foldedGiant`),
+so no span is paired with the buffer held. A row is in the
 reach of two spans or three, and is kept once: rows and strings are folded in
 blocks, a block's rows turned first (`turnRows`: every row's first byte, then
 every row's second), each span opens the blocks its rows and their strings are
@@ -545,6 +573,20 @@ in, and a block goes with the last span that reads it. Verification:
 `TestGiantsShareOneBuffer`, `TestGiantsAreHashedInOneBuffer`,
 `TestGiantDigestUsesTheSharedBuffer`, `TestFirstBuildOpensGiantsInOneBuffer`,
 `TestGiantPartsAreWhatWithinGives`.
+
+The page's own pairing, of its last days and of the days its rows reach back
+over, reads such a session cut to its rows from 48 hours before those days on
+(`nearRows`, `near_rows.go`). A pairing passes over its sessions six times,
+and the page polls every few seconds. A cut is kept, compressed and under a
+serial of its own, while its session is as it was, for the 24 cuttings after
+its last use, and goes when the page has been idle for three minutes
+(`dropChunkParts`). A session most of whose rows are near is read as it is. A
+buffer that a session of this size was opened in goes when the page is built
+(`letGiantRows`), where the others, and one that the page's next pairing would
+fill again, stay for it. Verification:
+`TestPagePollsOpenNoGiant`, `TestNearRowsAreTheGiantsOwn`,
+`TestNearCutsOfAlikeSessions`, `TestPageLetsGiantBuffersGo`,
+`TestGiantTakesTheKeptBuffer`.
 
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
@@ -820,7 +862,10 @@ records it under (`usage.AgentOf`): `withGatewayTitles` and
 ids the index doesn't name go to `sessions.Titles` as `codex:` keys first,
 so a rollout's own first prompt names it. Nothing is read that the page
 couldn't already show on the Sessions page, and nothing leaves the local
-GUI. Verification: `TestSessionTitlesFallBackToFirstPrompt`,
+GUI. For an Alma `<thread>:subagent:<uuid>` without a title or recorded
+prompt of its own, Routing alone uses the local thread's title, under
+the child's own key (`routingTitles`, #11166). Each keeps its own group.
+Verification: `TestAlmaSubagentSessionTitles`, `TestSessionTitlesFallBackToFirstPrompt`,
 `routing-session-folder.test.cjs`.
 
 A gateway projection can be deleted (lc on Discord). `sessions.DeleteGateway`
@@ -1071,6 +1116,13 @@ that app by (`clientapp.Remember` into `client-apps.json` beside the
 settings; an unreadable file is left alone), until the user gives one:
 each field the user set wins (`namedClients`;
 `TestFoundAppIsTheClientsLook`, `TestPruneIconsKeepsClientIcons`).
+An agent in a WSL distro is in the ledger too, by the id its MCP calls
+through magpie are logged under (`codex@wsl:Ubuntu`), though
+`agent.Clients` leaves the distros unasked: it is named as its row on the
+Agents page is and drawn as its kind, *Codex · WSL Ubuntu*
+(`usage.ShownBy`, through `usageapi.lookOf` and `usage.ShownAgent`;
+CyberCaius on Discord: the Agent filter had bare ids beside a blank box;
+`TestWSLAgentsAreNamedAndDrawn`, `TestShownAgent`).
 The stats' `keys` name these sessions too (`MergeExternalStats`), since
 Usage › Sessions lists only the keys it is given (linkaww on Discord: a
 Docker magpie in gateway mode listed almost none;
@@ -1862,7 +1914,7 @@ Other sessions need a folder. There are two kinds:
   ([`carry_convert.go`](../../internal/sessions/carry_convert.go)). It writes
   a **new** session in the target's own store and returns `{agent, id,
   command}`, the target's resume line. The page copies it, or with `open`
-  (macOS app only) opens it in the session terminal.
+  (the app only, not a page in a browser) opens it in the session terminal.
 
 For **Kiro Crew**, Continue in offers Codex, Claude Code and Pi for a
 conversation with at least one prompt marked `meta.human: true`.
@@ -2051,7 +2103,8 @@ machine, or another with an enabled gateway key, behind the same Host check.
 A key that is held (`heldKey`: a budget, models or accounts) is refused the
 summary and gets the ledger filtered to its own `CallerKey`, with its filter
 lists cut to its own rows (`usageapi.OwnPage`): the ledger's facets are drawn
-from every call in the period, so without the cut they would name other keys.
+from every call in the period, so without the cut they would name other keys,
+and the user's other computers (`TestHeldKeyIsToldOfNoOtherComputer`).
 `TestUsageOverGateway` covers both, and a red when either cut is removed.
 Both read their query strictly
 ([`internal/usageapi/params.go`](../../internal/usageapi/params.go),
@@ -2061,8 +2114,12 @@ a period `Period.Known` doesn't take, or a `day`, `route`, `via`, `offset`,
 parameter in `param` (`refuseParam`), never the 30-day default. Before,
 `PeriodOf` read `period=1d` and an unknown `last=24h` as 30 days, so a
 dashboard summed 271,080 calls as a day's (#10921, jinpwng on X;
-`TestUsageParamsRefused`). The window's `/api/usage` reads stay lenient
-(`PeriodOf`, `FilterOf`): the GUI writes them. `magpie usage` names a
+`TestUsageParamsRefused`). A query longer than `queryMost`, or with more
+than `picksMost` agents, models or providers, is a 400 too: each pick is
+compared with those before it and with every call of the period
+(`TestUsageQueryHasALimit`). The
+window's `/api/usage` reads stay lenient (`PeriodOf`, `FilterOf`): the GUI
+writes them. `magpie usage` names a
 period or flag it doesn't take too, and points a `1d` at `--last 1d`.
 The summary takes the ledger's `agent`, `callerKey`, `model`, `provider`,
 `account`, `purpose` and `computer`, all kept together
@@ -2152,6 +2209,23 @@ group held to an account, and to a model with its own account list;
 `TestHeldKeyQuotasForUnlistedProviderInRoutingGroup` a provider reached
 through groups alone, with an account left out and a group bound to
 another key.
+
+A refusal names the account or key it is about ("Keyed (bob-private) is
+at 99% of a usage window"), so a held key is sent it without the names it
+isn't told ([`told_names.go`](../../internal/gateway/told_names.go)):
+`routingUntold`, which every reply passes, holds a status of 400 or more
+up to `refusalMost` and writes "name not shown", "e-mail not shown" or
+"key not shown" for them; `streamError` does the same for one said in a
+stream under way, and `answerMCP` for one said in a tool's result, both a
+200. Told are the accounts the key's own list names and, with Quotas on,
+those its quotas name (`pinScopeOf`). An e-mail, a masked key and a phone
+number go wherever they stand; any other name only where magpie writes an
+account's (`nameStands`: a refusal that words one a new way adds its words
+there), so a model or a word of the caller's that some key is named after
+stays. A name for an account that may be signed in no more is given with
+`hideName`. A new writer around a reply has `Unwrap` or `under`
+(`TestReplyWritersSayWhatIsBeneath`). `TestRefusalsNameNoAccountToAHeldKey`
+covers four refusals on three routes.
 
 ### The log on disk
 
@@ -2420,16 +2494,24 @@ writes again replaces its tokens, read on or read whole. Its title and
 folder are its row of `conversation_summaries.db` (`title`, and the first
 local `workspace_uris` entry, `agyFolder` turning `file:///C:/…` into
 `C:\…` on Windows). agy writes the title after the transcript, so the row
-is the file's `rev` and a new title reads the conversation again; the
-database is read again only when it or its `-wal` changed, and a failed
-read keeps the rows read before. A row whose conversation has its
+is the file's `rev` and a new title reads the conversation again. A row
+written over in place can leave the database's time and size unchanged.
+If either the database or its `-wal` was under two seconds old at the
+last read, the next listing reads the rows again even with the same time
+and size ([`sqliteStamp`](../../internal/sessions/sqlite_stamp.go),
+`TestAgyRowWrittenWithinATick`, #8088). A failed read keeps the rows
+from the last good read. A row whose conversation has its
 `conversations/<id>.db` and no transcript (#1718; that database is protobuf,
 not read) is listed from the row alone: title, folder, `last_modified_time`,
 no tokens and no conversation to open (`readable`). Resume is `agy --conversation <id>`, which
 picks it up from any folder; when agy is set to use magpie it is the
 agent's launch command (the gateway's variables and `--model`) with
 `--conversation` after it (`sessions.AgyStart`, set by package agent).
-Subagents (`parent_conversation_id`) are not read. On Windows, agy's
+A subagent's `parent_conversation_id` puts it under the conversation
+that started the chain (`agyFold`). If its parent is missing it keeps its
+own entry. The year in review counts the subagent's tools once and drops
+the separate session when the parent link arrives
+(`TestActivityThroughAgyBranch`). On Windows, agy's
 conversations in a WSL distro's `~/.gemini/antigravity-cli` are read with
 the distro's other sessions (`wslScan`, `TestWSLAntigravityApp`).
 OpenCode's in a WSL distro (uk.jent on Discord) are read from
@@ -2622,6 +2704,19 @@ writes rebuilt the whole ledger, and the app grew to 85 GB. Verification:
 `TestConcurrentCallsShareOneRead`, `TestAgentCallsReadsOneAgent`,
 `TestCodexModelEffort*` in `codex_effort_shared_test.go` (the codex-only
 answer equals the whole ledger's), and `sessions-overview-once.test.cjs`.
+
+The Overview asks `/api/usage` for `sessions=0` on open and refresh
+(#11900). For gateway calls alone and with `via=all`, that reply has
+`sessions: null` but keeps `sessionCount` and the other figures. The
+cached summary and ordinary replies keep their rows. See
+`TestUsageRouteViaAllIncludesDirectSessionCalls` and
+`usage-refresh-flight.test.cjs`.
+
+The Requests page asks `/api/usage/requests` for `chart=0` when only the
+page of rows changes (`light` in `loadLedger`, #11900): `series` and `by`,
+the same on every page and most of the reply, come back `null`, and it
+keeps those it shows. Any other read, the timer's too, has them again. See
+`TestRequestsPageWithoutItsChart` and `usage-ledger-page-light.test.cjs`.
 
 The same holds for every long read the Usage page makes (`readOnce`):
 the sessions, their stats and the Overview's `/api/usage`. A Sessions
@@ -3434,6 +3529,12 @@ in [reference.md](../reference.md); the code is
   compared with each new walk, so the same files give the same list, and
   one that grew makes one source new. The list is shared and only read
   (`TestCallSourceListFollowsItsFiles`).
+  The walk is one `OneListing` hold, so one probe vouches for every
+  agent's folder instead of one each (`TestListCallSourcesProbesOnce`).
+  A probe is waited for 100 ms at most (`probeWait`), and once one was
+  given up, not at all until a word comes in time again; the walk lists
+  every folder meanwhile, which takes a few ms (#11900, zhdovelie: a busy
+  Mac's Requests page waited a second for each of two probes).
 - **Turns.** Reads take turns, one at a time beside 16 waiting
   (`FeedReadContext`, `takeTurn`); one more is a 503 with `Retry-After: 1`,
   and one whose reader goes while it waits reads nothing and is answered

@@ -290,7 +290,18 @@ clone a working tree or synchronize arbitrary files.
     by the look-through every 12 hours (`sweep`).
   - A version with more than 32 MiB of files that no version before it had
     (`MaxCarried`) stays on its computer; its place in the line is known, and
-    the next version holds what only that one had.
+    the next version holds what only that one had. `Config.PageMB` raises the
+    32 to one of `PageMBChoices` for the pages of this computer
+    (`SetPageMB`: Settings' row, `magpie webdav page-size`), and what was left
+    behind for its size is looked at again. A version that was offered once
+    stays offered when the limit is lowered.
+  - A version over `MaxCarried` goes in parts of `PartSize` (8 MiB), files of
+    their own beside the version's (`<print>.<i>-<n>.magpie-part`), as every
+    server's reads end at 64 MiB. The version's own file goes last, so one
+    that is there is whole. Parts put or taken in one round aren't again in
+    the next: `pagesState.Parts` on the way up, `.incoming` in the artifacts'
+    folder on the way down. Taking one asks nothing of the taker's own limit.
+    Parts without their version's file leave the server after `partsKept`.
   - A file that no list needs is taken off a day after it was first seen so.
     Turned off, a computer's list goes at once, with the files no other list
     needs. On GitHub both are commits: the history keeps what was there.
@@ -1264,6 +1275,18 @@ switch that anyone with the file and the passphrase can use those accounts.
   (`TestRestoreSignInsNeverWritesAnOlderTokenOver`,
   `TestRestoreSignInsLeavesAnAmbiguousAccount`,
   `TestRestoreSignInsSignsCodexInOnlyWhereSignedOut`).
+- **Settings left of a subscription nobody is signed in to.** The line that
+  names a subscription the synced settings use with no account here
+  (`View.SignIn`, `provider.NotSignedIn`) ends with **Remove these
+  settings…**: with no account it has no row under Providers to remove it
+  from, so its model picks stayed in the sync for ever (CyberCaius on
+  Discord). `davsync.ForgetPicks` (`forget-picks` on `/api/davsync`,
+  `magpie <kind> forget <id>`) removes them here (`provider.ForgetPicks`,
+  only of ids `NotSignedIn` names) and syncs, which takes them from the
+  other computers as any change to the providers does; one signed in to it
+  goes back to the default models. No sign-in is touched. A computer that
+  follows the server is refused (`TestForgetPicksReachesEveryComputer`,
+  `TestForgetPicks`, `sync-sign-in.test.cjs`).
 - **Sync** merges per record against the hashes of the last sync
   (`SyncState.SignIns`, [`MergeSignIns`](../../internal/provider/signins_carry.go)):
   the later renewal wins; a record one side removed is removed on the other

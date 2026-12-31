@@ -1154,6 +1154,13 @@ computer leaves it folded and the focus on the head, a reload keeps it, a
 click opens it again. zh and en, both engines, 1180 and 390 wide; the
 chevron turns in under 200ms on the strong ease-out curve.
 
+`gateway-draw-once.test.cjs` opens the Gateway page with the settings and the
+models turned off for agents read late, and counts every row put on it: each
+model's once, with its switch as the late answer has it; a switch pressed
+draws itself alone; the page opened again draws no key and no model, and the
+keys only when one was used. Both engines; `MAGPIE_ASSETS` selects older
+assets to see it fail.
+
 `gateway-models-open-steady.test.cjs` opens the Gateway page's folded models,
 with the open list running past the window, in both engines, en and zh, the
 window and magpie web: Connect's head and the models' keep their place and
@@ -1582,6 +1589,11 @@ Chromium and WebKit, in all five languages, at 1100px and 420px.
 `MAGPIE_ASSETS` selects older assets to see it fail; `BROWSER`, `LANGS` and
 `WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each card.
 
+`sessions-workbuddy-chats.test.cjs` checks that WorkBuddy's chats without a
+project, each in a folder named for the second it began, stand in one group
+before the projects, told by the folder's path (a Windows and a WSL one
+too), and that no other agent's sessions join them.
+
 `sessions-context-line.test.cjs` opens a session's details on the Sessions
 page (liang_yongxiang on Discord): one the gateway sent calls of asks
 `/api/context/session` once, with its first and last, and draws a Context
@@ -1721,6 +1733,12 @@ label with nothing beside it, no row comes in after the tab first showed,
 and the modules that draw General are asked for beside the settings read,
 not after it. English and Chinese, Chromium and WebKit; `MAGPIE_ASSETS`
 selects older assets to see it fail.
+
+`settings-search-once.test.cjs` types in Settings' search and compares the
+whole page after each letter with what a search that keeps nothing draws,
+with rows renamed, added and taken away between letters: the same, in five
+languages. A letter runs one search, and writes only the marks and results
+that change. Chromium and WebKit.
 
 `settings-off-on-order.test.cjs` opens every Settings tab, in the app and
 in magpie web, and reads every segmented control on it (LeiCheng42 on X:
@@ -2086,8 +2104,21 @@ once. In all five languages at 1180px and 420px on Chromium and WebKit;
 `MAGPIE_ASSETS` selects older assets to see it fail, `LANGS` and `WIDTHS`
 narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each tab.
 
-`usage-recap.test.cjs` checks the year in review (0x0717_ on X asked for
-a 2026 recap): Usage › Overview's "{year} in review" opens a sheet of the
+`usage-annual.test.cjs` opens Overview and checks that the year is read
+on demand. The entry shares the totals' colors and fits on one line
+above the desktop allowance cards, with a taller target on a phone.
+It follows the chapters and calendar, checks the poster's cost
+and tokens, the named preferences, a time range across midnight, cache and
+privacy switches, language, aspect ratio and PNG handoff. It also enters
+from the tray link, switches years with only memory searches, and tries
+sessions alone, an unpriced call and an empty year. It closes the player
+while its first read is held and retries an unread ledger. Chromium and
+WebKit in Chinese, English and German. `ARTIFACT_DIR` keeps images and
+`ANNUAL_VIDEO=1` also exercises the twelve-second recording on engines
+with an encoder.
+
+`usage-recap.test.cjs` checks the compact year in review (0x0717_ on X
+asked for a 2026 recap). The chart beside Play recap opens a sheet of the
 year's calls, tokens, cost and days used with the busiest day, where its
 calls begin and end, and the models, agents and providers with the most
 tokens, lined up as the Overview's lists and under their names when
@@ -2364,7 +2395,8 @@ cells inside the card with no sideways scroll, a legend of five shades whose
 quiet one shows on the light panel's white card, levels that follow the tab's
 Tokens/Cost/Requests switch with no new read, a tooltip with the day and its
 value inside the window, and a provider picked in the ranking narrowing it
-(`usage/heatmap?provider=`). Weeks with no call show no card. 440 light and
+(`usage/heatmap?provider=`). The seasonal link above the period opens the yearly
+player in Overview even with no heatmap. Dismissal lasts through January. Weeks with no call show no card. 440 light and
 320 dark, in every language, Chromium and WebKit.
 
 `usage-refresh.test.cjs` sets the Usage page's refresh period, with a clock in
@@ -2649,6 +2681,15 @@ modelPrefs, while a model answering on two stays Auto. A chip's right-click
 Test says the API it was asked on ("answered via Responses"). No click moves
 the page, nothing has a left-border accent, and every string has its
 Chinese. The API is faked.
+
+`provider-detect-tab.test.cjs` holds the Base URL's tab to the detection
+taken (the owner: a relay's root typed under OpenAI compatible, where only
+Anthropic answered), in Chromium and WebKit, in every language: "Use these"
+moves the tab, its thumb and the URL to an API that answered, and the Save
+carries it as baseAPI; the tab stays when its own API answered, and when one
+saved model alone is asked on another API; an API not found at …/v1 of the
+root typed loses that root. The click moves nothing on the page. The API is
+faked.
 
 `provider-add-test.test.cjs` tests a provider being added, before its Save
 (star_flow_ai on X: a model could be tested only once the provider was saved
@@ -3353,6 +3394,16 @@ and each added one's row says how many of the provider's accounts are on, or,
 as an error, that none is signed in or none is on. All five languages, 980px
 and 420px, Chromium and WebKit, the API faked.
 
+`search-no-key.test.cjs` checks a plugin's search API that takes no key
+(`key: false`, as one whose keys are typed on the plugin's own page): the add
+row says "no key" in the key field's place, with no Get a key or base URL, the
+picker where it was, Add posts it with no key, one typed for the API picked
+before it not sent along, and its row lists no keys, unless it kept some from
+before. One that asks for an address still
+does, and one that answers with no key can still be given one. All five
+languages, 980px and 420px, Chromium and WebKit, the API faked;
+`MAGPIE_ASSETS` selects older assets to see it fail.
+
 `searcher-pick.test.cjs` checks the Web search section's "Searches for other
 models" row (01huadalang on Discord: pick which provider searches for a model
 that can't). With none named it shows Automatic and magpie's own pick; its
@@ -3533,8 +3584,9 @@ node --test internal/gui/tests/otel.test.cjs internal/gui/tests/otel-langfuse.te
 
 `otel-langfuse.test.cjs` checks the Langfuse setup: picking Langfuse and giving
 two keys saves Cloud EU's endpoint, the Basic header, the ingestion header,
-metrics off and export on, and nothing is saved on one key alone; Cloud US and
-a self-hosted address change only the endpoint. A Langfuse set up by hand opens
+metrics off and export on, and nothing is saved on one key alone; Cloud US,
+Cloud Japan (still picked after a reload) and a self-hosted address change only
+the endpoint. A Langfuse set up by hand opens
 with its keys filled in, nothing saved on opening, and a changed key keeps its
 other headers, metrics and export choice; another collector's headers aren't
 carried over. Every language at 1100, 520 and 360px, in Chromium and WebKit.
@@ -3730,8 +3782,9 @@ and omp's three role squares. Every phone field must stay inside its row, model
 names must be readable, and each picker must open; desktop comparisons use
 those same populated rows.
 It checks that Library's folder button is reachable, Usage tokens, costs and
-stat explanations are readable, and chart dates do not overlap. A released
-touch's continuous scroll can outlast the input window, while scripts cannot
+stat explanations are readable, and chart dates do not overlap. The buttons
+to play the recap, see the yearly totals and fold the entry must all fit.
+A released touch's continuous scroll can outlast the input window, while scripts cannot
 move an idle page, including after momentum stops. This uses Settings → Allowances
 at 390×600, where the real settings rows leave room to scroll. The API is faked;
 no user configuration is read or changed.
@@ -3743,8 +3796,10 @@ This tolerates Chromium's small antialiasing differences while still detecting
 layout changes. Fetch that branch before running; set `BASE_REF` to another
 local Git ref (`HEAD` for a self-comparison) to select a particular baseline.
 PNG decoding uses the copy bundled with Playwright, without another dependency.
-The empty allowance fixture completes after usage totals render, so both pages
-compare the same completed API state rather than a loading-order difference.
+Both pages wait for the totals to appear and for the empty allowances
+heading to disappear before comparing. If the earlier page names the year
+in its scope line, it must match the new heading. The screenshots leave
+out just those two entries and compare the rest of Overview.
 
 ```sh
 node --test internal/gui/tests/mobile-web.test.cjs internal/gui/tests/old-webkit.test.cjs
@@ -4234,6 +4289,25 @@ Playwright's, ask `require("./playwright.cjs").installed("playwright/…")`.
 node --test internal/gui/tests/page-going.test.cjs internal/gui/tests/page-going-browser.test.cjs
 ```
 
+## A ResizeObserver loop's notice isn't a page error
+
+A page whose size watch changes a size it watches makes WebKit log
+"ResizeObserver loop completed with undelivered notifications."; the rest is
+told at the next frame, and nothing is lost. Playwright gives it as a page
+error, so any test that asks for none went red on it now and then, in WebKit
+only (#9155). `playwright.cjs` leaves it out for every WebKit page
+(`page-loops.cjs`), so a test needs no filter of its own. A test about a page
+whose sizes must settle at once asks to be told, before it listens:
+
+```js
+const { loopNoticeCounts } = require("./page-loops.cjs");
+loopNoticeCounts(page);
+```
+
+```sh
+node --test internal/gui/tests/page-loops.test.cjs
+```
+
 ## A page error no one listens for
 
 A test that forgot its `page.on("pageerror", …)` stayed green while its page
@@ -4338,7 +4412,9 @@ words loses more than 0.5px of its ink to a box around it
 (`ink-clip.cjs`). Boxes cut to N lines with line-clamp are left out
 (#9891). Its last test reads every style sheet for a one-line rule
 (`text-overflow: ellipsis` or `white-space: nowrap`) with a bare
-`overflow: hidden` and no height of its own. `LANGS` and `BROWSER` narrow
+`overflow: hidden` and no height of its own; `go test ./internal/gui` has
+the same check (`TestLabelsClipAtTheirSidesOnly`), which CI runs, as it
+doesn't run this file. `LANGS` and `BROWSER` narrow
 the run, `MAGPIE_ASSETS` points the style sheet test at older assets, and
 `INK_LOG=1` prints every measurement. The API is faked.
 

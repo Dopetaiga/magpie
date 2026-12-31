@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -102,10 +103,10 @@ var pluginRouting = lazyre.New(`^[A-Za-z0-9._-]+/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 func PluginRouting(routing string) bool { return pluginRouting.MatchString(routing) }
 
 // GroupRouting says whether routing is one a routing group can be routed
-// by besides Smart (""): a built-in one, Manual, or a plugin's.
+// by besides Smart (""): a built-in one, Manual, Dynamic, or a plugin's.
 func GroupRouting(routing string) bool {
 	switch routing {
-	case Ordered, Rotate, LeastUsed, Pace, Weighted, FreeFirst, Fastest, Cheapest, Drain, PaceDrain, FreeExpiring, FreeCheapest, SmallFirst, Manual:
+	case Ordered, Rotate, LeastUsed, Pace, Weighted, FreeFirst, Fastest, Cheapest, Drain, PaceDrain, FreeExpiring, FreeCheapest, SmallFirst, Manual, Dynamic:
 		return true
 	}
 	return PluginRouting(routing)
@@ -542,12 +543,18 @@ type Limit struct {
 	Amount, Of float64
 	Unit       string
 	matches    func(string) bool
-	partial    bool   // of a reading that may leave windows out (QuotaWindow.partial)
-	Name       string // QuotaWindow.Name: which window it is, one reading to the next (WindowCapID)
+	notModels  []string // QuotaWindow.notModels, when matches is all models but these
+	partial    bool     // of a reading that may leave windows out (QuotaWindow.partial)
+	Name       string   // QuotaWindow.Name: which window it is, one reading to the next (WindowCapID)
 	// pool is the windows of the pool a model's own window draws on
 	// (Antigravity's "Gemini · 7 days"), which hold the account at its
 	// caps only (capLimits): routing goes on by the model's own window
 	pool []Limit
+	// beside is the account's windows of listed models a plugin shows and
+	// sets aside, its own estimate of a free model's tokens (WorkBuddy
+	// AI's): on each window alike, for FreeEnds alone. They tell when a
+	// free model's quota is lost, never how much is used.
+	beside []Limit
 	// aside is set on a window set aside for routing (QuotaWindow.Aside)
 	// that a cap the user set on it while it counted still holds the
 	// account at (WindowCaps.own); it rides in pool, never in the
@@ -726,20 +733,19 @@ func (a Allowance) For(model string, now time.Time) (used float64, renews []time
 // this week is spent first, not kept behind one with a third left that
 // keeps for months (bitssly, plugins#2298: 小浣熊's daily pool).
 func (a Allowance) CapUsed(model string, now time.Time) float64 {
-	model = strings.ToLower(model)
 	used := 0.0
-	for _, l := range a {
-		if !l.applies(model) || l.Span >= budgetSpan {
-			continue
+	a.routingLimits(model, func(l Limit) {
+		if l.Span >= budgetSpan {
+			return
 		}
 		if l.Span == 0 && l.Resets.IsZero() && !l.RunsOut.IsZero() {
-			continue // credits that expire on their own days: a budget
+			return // credits that expire on their own days: a budget
 		}
 		if !l.Resets.IsZero() && !l.Resets.After(now) {
-			continue
+			return
 		}
 		used = max(used, l.Used)
-	}
+	})
 	return used
 }
 
@@ -829,14 +835,11 @@ func (a Allowance) Renewal(model string, now time.Time) []time.Time {
 // renewing is the windows that count model as Renewal ranks them, the
 // biggest first, each Resets its renewal.
 func (a Allowance) renewing(model string, now time.Time) []Limit {
-	model = strings.ToLower(model)
 	restart := a.Restarts(now)
 	var ls []Limit
-	for _, l := range a {
-		if l.applies(model) {
-			ls = append(ls, l.renewing(now, restart))
-		}
-	}
+	a.routingLimits(model, func(l Limit) {
+		ls = append(ls, l.renewing(now, restart))
+	})
 	sort.SliceStable(ls, func(i, j int) bool {
 		if ls[i].Span != ls[j].Span {
 			return ls[i].Span > ls[j].Span
@@ -883,14 +886,10 @@ func (l Limit) renewing(now, restart time.Time) Limit {
 // nothing longer than its five hours loses what they have left at their
 // reset.
 func (a Allowance) LostAt(model string, now time.Time) time.Time {
-	model = strings.ToLower(model)
 	restart := a.Restarts(now)
 	var first, longer time.Time
 	var capped, budget bool
-	for _, l := range a {
-		if !l.applies(model) {
-			continue
-		}
+	a.routingLimits(model, func(l Limit) {
 		at := l.renewing(now, restart).Resets
 		first = sooner(first, at)
 		switch {
@@ -904,9 +903,29 @@ func (a Allowance) LostAt(model string, now time.Time) time.Time {
 			l.Span = 0 // not started, its end isn't set: not a span from now
 			longer = sooner(longer, l.renewing(now, restart).Resets)
 		}
-	}
+	})
 	if capped && budget {
 		return longer
+	}
+	return first
+}
+
+// FreeEnds is when the tokens of model, one that costs nothing at the
+// account, are lost by the plugin's own estimate of its window, which it
+// shows and sets aside: at the window's reset, or a whole window from now
+// where none is open, as the next request opens it. Zero when it tells no
+// such window. It is for the order free quota is spent in (issenn on
+// Discord), never a word on what is used up.
+func (a Allowance) FreeEnds(model string, now time.Time) time.Time {
+	if len(a) == 0 || len(a[0].beside) == 0 { // alike on every window
+		return time.Time{}
+	}
+	model = strings.ToLower(model)
+	var first time.Time
+	for _, l := range a[0].beside {
+		if l.applies(model) {
+			first = sooner(first, l.renewing(now, time.Time{}).Resets)
+		}
 	}
 	return first
 }
@@ -1193,10 +1212,7 @@ func (a Allowance) pace(model string, now time.Time) paceRead {
 	var week Limit // the budget window pace went by
 	any, used := false, 0.0
 	short, partial, shortPace, shortDue := false, false, 0.0, time.Time{}
-	for _, l := range a {
-		if !l.applies(model) {
-			continue
-		}
+	a.routingLimits(model, func(l Limit) {
 		partial = partial || l.partial
 		u := min(100, max(0, l.Used))
 		if !l.Resets.IsZero() && !l.Resets.After(now) {
@@ -1213,7 +1229,7 @@ func (a Allowance) pace(model string, now time.Time) paceRead {
 				shortPace, shortDue, short = p, renews, true
 			}
 			shorts = append(shorts, shortOne{l, l.atReset(u), until, renews})
-			continue
+			return
 		}
 		until, renews := l.Span, time.Time{}
 		if until == 0 {
@@ -1238,7 +1254,7 @@ func (a Allowance) pace(model string, now time.Time) paceRead {
 		if !any || p < pace {
 			pace, due, any, week = p, renews, true, l
 		}
-	}
+	})
 	if !any {
 		if short && !partial {
 			return paceRead{pace: shortPace, due: shortDue}
@@ -2091,7 +2107,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		if w.Aside || w.Text {
 			continue
 		}
-		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w), whole: w.Holds, part: w.part}
+		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, notModels: w.notModels, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w), whole: w.Holds, part: w.part}
 		if ids := families[w.Model]; ids != nil && w.Family != "" && w.matches == nil {
 			l.Model = ""
 			l.matches = func(model string) bool { return ids[model] }
@@ -2115,12 +2131,18 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		a = append(a, l.paced(w))
 	}
 	// a pool's own windows, set aside for routing, hold its models at
-	// their caps (pluviophile714 on Discord), under their LineName
+	// their caps (pluviophile714 on Discord), under their LineName, and
+	// are what routing goes by where a model's own only copies one of them
+	// (routingLimits, #11851)
 	for _, w := range ws {
 		if !w.PoolWindow() || w.Text {
 			continue
 		}
-		pl := Limit{Used: w.Used, Span: w.Span, Name: w.LineName(), Resets: resets(w)}.paced(w)
+		pl := Limit{Used: w.Used, Span: w.Span, Name: w.LineName(), Resets: resets(w), partial: w.partial, Credits: w.Credits, whole: w.Holds, part: w.part, Outlasts: w.Outlasts, Free: w.Free}
+		if w.RunsOutAt != nil {
+			pl.RunsOut, pl.RunsOutLeft = *w.RunsOutAt, w.RunsOut
+		}
+		pl = pl.paced(w)
 		for _, m := range PoolMembers(ws, w) {
 			if i, ok := at[m.Model]; ok {
 				a[i].pool = append(a[i].pool, pl)
@@ -2142,6 +2164,15 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 			a[i].pool = append(a[i].pool, al)
 		}
 	}
+	for _, w := range ws {
+		if !w.Aside || w.Text || w.Model != "" || w.models == nil {
+			continue
+		}
+		b := Limit{Used: w.Used, Span: w.Span, Name: w.Name, Resets: resets(w), matches: w.matches, aside: true}
+		for i := range a {
+			a[i].beside = append(a[i].beside, b)
+		}
+	}
 	return a
 }
 
@@ -2158,6 +2189,45 @@ func (a Allowance) FreeLeft(model string) bool {
 		}
 	}
 	return false
+}
+
+// routingLimits visits the windows of a that count model, for its pace,
+// renewal, loss and rate caps: the windows of the pool it draws on
+// (QuotaWindow.PoolWindow) come in place of its own when its own is only
+// a copy of one of them, as agy-tui's and agy-cli's is of the fullest, so
+// a fuller 5 hours doesn't hide the pool's 7 days (#11851). One read
+// apart from them, as an Antigravity Starter plan's model with a 5 hours
+// of its own beside a pool of 7 days only, still counts beside them.
+func (a Allowance) routingLimits(model string, fn func(Limit)) {
+	model = strings.ToLower(model)
+	for _, l := range a {
+		if !l.applies(model) {
+			continue
+		}
+		copied := false
+		for _, pl := range l.pool {
+			if pl.aside {
+				continue
+			}
+			copied = copied || l.copyOf(pl)
+			fn(pl)
+		}
+		if !copied {
+			fn(l)
+		}
+	}
+}
+
+// copyOf says whether l reads as p does: the same share used and the same
+// reset, or, where one tells no reset, no other span.
+func (l Limit) copyOf(p Limit) bool {
+	if math.Abs(l.Used-p.Used) > 0.5 {
+		return false
+	}
+	if l.Resets.IsZero() || p.Resets.IsZero() {
+		return l.Span == 0 || p.Span == 0 || l.Span == p.Span
+	}
+	return l.Resets.Sub(p.Resets).Abs() < time.Minute
 }
 
 // capLimits are the windows of a that count model, each with the windows

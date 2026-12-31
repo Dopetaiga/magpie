@@ -895,15 +895,17 @@ const persistentWindow = 128_000
 // list gives it (provider.OffersPersistent), never added here, as with
 // Ultra, by its id or by what models.dev or the user says it is (a relay's
 // rename the user said is gpt-6.1-sol); nor a ChatGPT account's own (codex/).
+// But the one that has it there, GPT-6.3 Astra, at Copilot or a plugin
+// whose list leaves it out (PersistentToo; yuushabu_buyinn on X).
 // Nor a routing group whose levels the user named (LevelsNamed): the
 // gateway sends each of its models the nearest of those, so Persistent
 // there would be the group's top level under another name (zyh6036 on X:
 // a group with its own levels was offered 持续 in Codex all the same).
 func persistentHere(m catalog.Model) bool {
-	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.Provider == "openai" || m.LevelsNamed {
+	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.LevelsNamed {
 		return false
 	}
-	return !openAIModelAs(m.ID)
+	return m.PersistentToo || m.Provider != "openai" && !openAIModelAs(m.ID)
 }
 
 // openAIModelAs is openAIModel by every spelling catalog.IsOneLike hears
@@ -1246,6 +1248,17 @@ func ServiceTiers(ms []catalog.Model) map[string][]tier {
 		}
 	}
 	return out
+}
+
+// TierIDs are the ids of ts, tiers ServiceTiers gave.
+func TierIDs(ts []any) []string {
+	ids := make([]string, 0, len(ts))
+	for _, t := range ts {
+		if t, ok := t.(tier); ok {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
 }
 
 // Order ranks entries — Codex's own, as the backend gives them, and
@@ -1950,6 +1963,16 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 		Stamp(e)
 	} else if _, ok := e["multi_agent_version"]; !ok && m.AgentsV2 {
 		e["multi_agent_version"] = "v2"
+	}
+	// the tool search, whatever the vendor's entry says of it: the gateway
+	// runs it for every such model itself (searchAsFunction). Told there is
+	// none, Codex writes every MCP server's tools out in each request, and
+	// for a tool_mode of code_mode_only all of them into exec's description
+	// (CyberCaius on Discord: 482 tools, 267K tokens of a 272K window). A
+	// sub2api and a LiteLLM say false of a model they know little of. One
+	// of Codex's own models is as Codex's entry says it.
+	if _, own := OwnSlug(m); !own {
+		e["supports_search_tool"] = true
 	}
 	AutoReview(e, autoReview)
 	if autoReview == settings.CodexAutoReviewSession {

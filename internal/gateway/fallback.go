@@ -36,6 +36,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/jsonread"
 	"github.com/yetone/magpie/internal/lazy"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
@@ -140,6 +141,9 @@ type candidate struct {
 	// given a request for want of a slot (laneMate) nor kept on by a
 	// conversation (affine)
 	reserve int
+	// samePlan is a ChatGPT account whose own list lacks the model while one
+	// on its plan has it (samePlanAside): tried after those that list it
+	samePlan bool
 	// off is an account or key the user turned off, sent a request pinned
 	// to it (pinOff): its failure rests nothing, as a test sent to it
 	// writes nothing, and routing goes on leaving it out
@@ -439,6 +443,7 @@ func perKeyOf(p provider.Provider, model string, from provider.Protocol) (out, a
 func perKeyBarred(p *provider.Provider, model string, from provider.Protocol) (out, aside, left, barred []candidate) {
 	out, aside, left, barred = perKeyEvery(p, model, from)
 	out, aside = keepAtOnce(p.AtOnce(), out, aside)
+	aside, left = samePlanAside(p.AtOnce(), model, out, aside, left, barred)
 	return out, aside, left, barred
 }
 
@@ -1094,7 +1099,21 @@ func innerPatience(m provider.Member) int {
 // one asked for (root), adding to pl's order as it goes: those set aside and
 // those unlisted it gathers for planGroup to put last.
 func planLevel(root, g provider.Group, ms []provider.Member, depth int, from provider.Protocol, pl *planned, asides *[]candidate, wAsides *[]Weighed, hold []provider.Group) []candidate {
-	keys := func(m *provider.Member) []candidate {
+	rowsOf := func(m *provider.Member, cs []candidate) []Weighed {
+		ws := asideOf(cs, &m.Provider, false, from)
+		for i := range ws {
+			ws[i].Via = m.Groups()
+		}
+		return ws
+	}
+	setAside := func(m *provider.Member, cs []candidate) {
+		*asides = append(*asides, cs...)
+		*wAsides = append(*wAsides, rowsOf(m, cs)...)
+	}
+	// a model's keys or accounts, and its accounts of the same plan
+	// (samePlanAside): right after those where they go in an order of their
+	// own, after every model of the group where each is weighed by itself
+	keys := func(m *provider.Member) (pool, alike []candidate) {
 		cs, aside, left, barred := perKeyBarred(&m.Provider, m.Model, from)
 		caps := memberCaps(root, *m)
 		rerouted := m.ReroutedAt(&root)
@@ -1144,11 +1163,8 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 		}
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
-		*asides = append(*asides, aside...)
-		for _, w := range asideOf(aside, &m.Provider, false, from) {
-			w.Via = m.Groups()
-			*wAsides = append(*wAsides, w)
-		}
+		aside, alike = samePlanOut(aside)
+		setAside(m, aside)
 		for i := range left {
 			w := weighedAt(&left[i], &m.Provider, &weighing{}, false, from)
 			w.Unlisted, w.Via = true, m.Groups()
@@ -1156,7 +1172,7 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 			pl.unlisted = append(pl.unlisted, left[i:i+1]...)
 			pl.unlistedW = append(pl.unlistedW, w)
 		}
-		return cs
+		return cs, alike
 	}
 	if routingOf(g.Routing) != provider.Ordered {
 		// what the group weighs: each of its models' keys or accounts,
@@ -1203,7 +1219,8 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 				// in the group does: weighed as one by the first it
 				// would try, and tried whole in its own order (kchen0x
 				// on X: Antigravity in order inside a Smart group)
-				cs, wg := weighAs(&m.Provider, keys(m), m.Model, from, pl.dry)
+				pool, alike := keys(m)
+				cs, wg := weighAs(&m.Provider, pool, m.Model, from, pl.dry)
 				var order []Weighed
 				for k := range cs {
 					w := weighedAt(&cs[k], &m.Provider, &wg, false, from)
@@ -1211,13 +1228,15 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 					w.Via = m.Groups()
 					order = append(order, w)
 				}
+				cs, order = append(cs, alike...), append(order, rowsOf(m, alike)...)
 				if len(cs) > 0 {
 					add(unit{cs: cs, order: order, member: m.Path[depth]}, firstAwake(cs))
 				}
 				i++
 				continue
 			}
-			ks := keys(m)
+			ks, alike := keys(m)
+			setAside(m, alike)
 			for k := range ks {
 				add(unit{m: m}, ks[k:k+1])
 			}
@@ -1247,8 +1266,8 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 			return out
 		}
 		routing := g.Routing
-		if routing == provider.Manual {
-			routing = "" // the member picked, its keys or accounts weighed smartly
+		if routing == provider.Manual || routing == provider.Dynamic {
+			routing = "" // manual's pick or dynamic's underlying pool: accounts/keys weighed smartly
 		}
 		weighedHeads, wg := weighAs(&provider.Provider{ID: provider.GroupPrefix + g.ID, Routing: routing}, heads, "", from, pl.dry)
 		var out []candidate
@@ -1312,14 +1331,16 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 			i = j
 			continue
 		}
-		cs, wg := weighAs(&m.Provider, keys(m), m.Model, from, pl.dry)
+		pool, alike := keys(m)
+		cs, wg := weighAs(&m.Provider, pool, m.Model, from, pl.dry)
 		for k := range cs {
 			w := weighedAt(&cs[k], &m.Provider, &wg, false, from)
 			w.Turn = k == 0 && goesRound(m.Provider.Routing) && len(cs) > 1
 			w.Via = m.Groups()
 			pl.order = append(pl.order, w)
 		}
-		out = append(out, cs...)
+		pl.order = append(pl.order, rowsOf(m, alike)...)
+		out = append(append(out, cs...), alike...)
 		i++
 	}
 	return out
@@ -1945,7 +1966,7 @@ func asideOf(cs []candidate, q *provider.Provider, fallback bool, from provider.
 	var out []Weighed
 	for i := range cs {
 		w := weighedAt(&cs[i], q, &weighing{}, fallback, from)
-		w.Aside = true
+		w.Aside = !cs[i].samePlan
 		out = append(out, w)
 	}
 	return out
@@ -3482,7 +3503,7 @@ var transportWords = lazyre.New(`(?i)dial (tcp|udp)|connectex|wsarecv|wsasend|i/
 // broke off or said nothing.
 func transportFailed(body []byte) bool {
 	return transportWords.Match(body) || bytes.Contains(body, []byte(errEndedShort.Error())) ||
-		bodyHas(body, didNotStream) || magpieSaid(string(body))
+		bodyHas(body, didNotStream) || bodyHas(body, tooLongToHold) || magpieSaid(string(body))
 }
 
 // noteHeld keeps n as the most prompt tokens the provider's model has
@@ -3678,6 +3699,12 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 			// terms comes as the sign-in's 502, and was asked again as a
 			// busy one, 15 trades a request from an account GitHub had
 			// just turned away for its use (yidasanqian on X)
+			return 0, false
+		}
+		if bodyHas(body, tooLongToHold) {
+			// a reply given up on for its length is as long the next time:
+			// each ask read, and may have paid for, all of it again. A
+			// group's next member still is asked
 			return 0, false
 		}
 		if bodyHas(body, didNotStream) || bodyHas(body, cutVoidWords) {
@@ -4027,9 +4054,11 @@ type holdWriter struct {
 	// has would sit beside the next member's, broken or doubled
 	calls bool
 	// after is what came of the reply once it began, for a refusal in it
-	// to be read event by event
-	after []byte
-	whole bool // a reply that isn't streamed, held whole until release
+	// to be read event by event; the first afterLooked bytes of it are
+	// known to end no event (eventUnended)
+	after       []byte
+	afterLooked int
+	whole       bool // a reply that isn't streamed, held whole until release
 	// wholeUnsure: held whole only as the agent has a stream's headers,
 	// under a type that says neither JSON nor a stream: the reply's first
 	// bytes say whether it streams after all (Write)
@@ -4167,6 +4196,9 @@ type holdWriter struct {
 	// before it was complete" and its 429 halfway went to the summary
 	// as the only answer, the next account never asked
 	wantWhole bool
+	// tooLong: a stream held past wholeMost. Nothing of it is kept, and it
+	// has failed
+	tooLong bool
 	// review: held whole for the group's reviewer (review.go) only while
 	// it is an answer: the first tool call lets it go as it comes, as a
 	// reply not held whole would, and a Responses reply cut short goes
@@ -4213,6 +4245,10 @@ type holdWriter struct {
 	// the rest, the rate hold and the retired model are read from
 	retold []retelling
 }
+
+// under is the writer beneath, for what is to be found there (namesUntold).
+// It is no Unwrap: what is held here is not to be written past.
+func (h *holdWriter) under() http.ResponseWriter { return h.w }
 
 // onceKept has f called once the reply is the agent's for good: some of it
 // has gone through, and none of it is still read for a refusal to hand to
@@ -4324,6 +4360,9 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 	if h.slow {
 		return 0, errSlowStart
 	}
+	if h.tooLong {
+		return 0, errWholeTooLong
+	}
 	if h.looped != "" || h.relooped || h.voided || h.stuck != "" {
 		return 0, errLooped
 	}
@@ -4413,6 +4452,16 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 			return n, err
 		}
 		return len(b), nil
+	}
+	if h.stream && int64(h.held.Len()+len(b)) > wholeMost {
+		// a stream that never stops, held for its end or for its first
+		// words: given up on where a reply held whole is, and what was
+		// held let go
+		h.tooLong, h.held, h.scanned, h.unended = true, bytes.Buffer{}, 0, 0
+		if h.failure == 0 {
+			h.failure, h.failMsg = http.StatusBadGateway, errWholeTooLong.Error()
+		}
+		return 0, errWholeTooLong
 	}
 	n, err := h.held.Write(b)
 	if h.stream && h.failure == 0 {
@@ -5093,15 +5142,16 @@ func (h *holdWriter) refusalAfter(b []byte) {
 	if !h.calls {
 		h.calls = mayCall(b)
 	}
-	buf := b
-	if len(h.after) > 0 {
+	buf, own, from := b, len(h.after) > 0, 0
+	if own {
 		h.after = append(h.after, b...)
-		buf = h.after
+		buf, from = h.after, h.afterLooked
 	}
 	at := len(buf) - len(b) // where this write's bytes begin in buf
 	gone := 0               // how much of buf whole events have taken
 	for {
-		end := eventEnd(buf[gone:])
+		end := eventEndFrom(buf[gone:], from)
+		from = 0
 		if end < 0 {
 			break
 		}
@@ -5134,11 +5184,15 @@ func (h *holdWriter) refusalAfter(b []byte) {
 		}
 	}
 	buf = buf[gone:]
-	if len(buf) == 0 || len(buf) > holdMost {
+	h.afterLooked = eventUnended(buf)
+	switch {
+	case len(buf) == 0 || len(buf) > holdMost:
 		h.after = nil
-		return
+	case own:
+		h.after = buf // the rest of its own bytes
+	default:
+		h.after = append([]byte(nil), buf...)
 	}
-	h.after = append([]byte(nil), buf...)
 }
 
 // toldError notes the stream's own error going by. It ends the reply as
@@ -6672,7 +6726,7 @@ var nimScreenedWords = lazyre.New(`(?i)^input rejected by content safety screeni
 // or a body that quotes them elsewhere (an input echo, an answer), is not
 // one.
 func nimScreened(raw []byte) (string, bool) {
-	if !gjson.ValidBytes(raw) {
+	if !jsonread.ValidBytes(raw) {
 		return "", false
 	}
 	v := gjson.ParseBytes(raw)

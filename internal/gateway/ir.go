@@ -242,8 +242,7 @@ type Request struct {
 	// translated to an Anthropic upstream (parseTranslated, #4571).
 	clientCache *clientCache
 	// cacheTTL is how long a Claude bridge run started for the request
-	// keeps its prompt cache (claudeRunTTL), which the marks magpie adds
-	// follow (runMark); "" is an hour
+	// keeps its prompt cache (claudeRunTTL); "" is an hour
 	cacheTTL string
 	// askedTTL is the longest TTL the request's own cache marks ask for
 	// (askedCacheTTL), "" for one that marks nothing or came in another API
@@ -395,6 +394,12 @@ type Request struct {
 	// rather than attachmentText. Third-party Chat upstreams stay on
 	// attachmentText since their file part support is uneven (#934).
 	pdfOn bool
+	// officeOn is set on a Chat Completions request built for a plugin model
+	// known to take Office document input (takesOffice, chatOfficeOn): an
+	// inline Office file the user gave goes to it as a Chat file part
+	// (chatOfficePart) rather than attachmentText. Third-party Chat upstreams
+	// and PDF-only plugins stay on attachmentText (#934).
+	officeOn bool
 	// serverBlocks is set on a request built for DeepSeek's own Anthropic
 	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
 	// tools wrote in an earlier round (ServerBlock) go back to it as they
@@ -652,7 +657,7 @@ type Request struct {
 	// back with their original value kind (gemini_free_objects.go, #7363,
 	// #9073). nil once the reply comes from Gemini's own API or Code Assist,
 	// which are sent the schema whole.
-	Free map[string][]freeArgPath
+	Free map[string]*freePaths
 }
 
 // nsTool is a tool as a Responses client knows it: by its namespace and its
@@ -796,6 +801,9 @@ type Usage struct {
 	// began (after): its prompt counts are the reply's from now on, a
 	// zero too, as what the earlier one counted is the reply's Deferred
 	restart bool
+	// fellBack: Claude Code's fallback model goes on with a reply
+	// Anthropic's safeguards stopped (noteFellBack)
+	fellBack bool
 	// reasoningContext: the reasoning.context a Responses reply's response
 	// named, "-" for a reasoning object naming none; "" for no reasoning
 	// object at all (reasoning_included.go)
@@ -1051,6 +1059,7 @@ type collector struct {
 	// string copied the whole reply so far every time
 	text   textRope
 	textAt int
+	sig    growing // the last reasoning's signature, joined
 	// fresh: a KThinkStart said the next reasoning is a block of its own
 	fresh bool
 	err   string
@@ -1145,7 +1154,7 @@ func (c *collector) add(ev Event) {
 		// a block signed with no text in it (Claude's thinking when its
 		// display is omitted) is a block all the same (#1445)
 		if p := c.open(); p != nil {
-			p.Signature += ev.Text
+			p.Signature = c.sig.add(p.Signature, "", ev.Text)
 			if ev.Name != "" {
 				p.SignedBy = ev.Name
 			}

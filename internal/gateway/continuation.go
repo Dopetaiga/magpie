@@ -509,10 +509,12 @@ func (c *continuation) unecho(s string) string {
 	if c.echo == "" {
 		return s
 	}
-	c.seen += s
-	if len(c.seen) < len(c.echo) && strings.HasPrefix(c.echo, c.seen) {
+	// what has come so far is how the echo begins, so only s is compared
+	if n := len(c.seen) + len(s); n < len(c.echo) && c.echo[len(c.seen):n] == s {
+		c.seen = c.echo[:n]
 		return "" // could still be the echo
 	}
+	c.seen += s
 	if strings.HasPrefix(c.seen, c.echo) {
 		s = c.seen[len(c.echo):]
 	} else {
@@ -569,9 +571,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 	// voided: what the reply's void failed with, once it is asked again
 	// for more than it named (Server.voided)
 	voided := ""
-	empties := 0 // the times such a reply was asked again here
+	empties := 0      // the times such a reply was asked again here
+	var has replyKept // what is kept of the reply, over all its tries
 	said, stop := false, ""
-	var kept []Event       // the reply's end, while nothing is said in it
+	var kept []Event       // the reply's end and counts, while nothing is said in it (keepEnd)
 	var before, this Usage // what the tries before this one billed, and this try
 	tried := false         // a try began: the next one's prompt is the reply's (restart)
 	// spoke: the reply has said something, a text or a call; relooped: this
@@ -658,8 +661,16 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			switch {
 			case saysSomething(ev):
 				said = true
+				// the counts kept came before this: sent after it, those of
+				// a reply's thinking stood for the whole reply's
+				kept = slices.DeleteFunc(kept, func(ev Event) bool {
+					if ev.Kind == KUsage {
+						enc.event(ev)
+					}
+					return ev.Kind == KUsage
+				})
 			case ev.Kind == KStop, ev.Kind == KUsage:
-				kept = append(kept, ev)
+				kept = keepEnd(kept, ev)
 				return
 			}
 		}
@@ -766,7 +777,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					return writeError(w, from, 502, failed), failed
 				}
 			} else {
-				dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
+				dec := has.of(carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p)))
 				attemptSee := see
 				if names := textCallNames(request.Tools); names != nil {
 					t := &textCallSee{names: names, aliases: zen.textCallAliases(names), see: see}
@@ -782,8 +793,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				heard, stopKeep := keepThroughSilence(keepaliveEvery, &wmu, func() {
 					if failed == "" && !cut && !relooped && sw.quiet() >= keepaliveEvery/2 {
 						enc.keepalive()
+						sw.settle() // the reader is waiting already
 					}
 				})
+				apart := sw.settled(rd, &wmu)
 				serr = readSSEAlive(rd, func(_, data string) error {
 					wmu.Lock()
 					defer wmu.Unlock()
@@ -816,6 +829,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					alive()
 				})
 				stopKeep()
+				apart()
 				res.Body.Close()
 				if errors.Is(serr, errStreamCut) || errors.Is(serr, errDoneSaid) {
 					// a cut's error event is in hand; a [DONE] said
@@ -875,6 +889,18 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			if held != nil {
 				held()
 			}
+			if zen != nil && zen.retry && r.Context().Err() == nil {
+				zen.answer(r.Context(), req, s.askTranslated(p, actual, model, r.Header, http.Header{}), func(ev Event) {
+					if ev.Kind == KAlive {
+						alive()
+					} else {
+						emit(ev)
+					}
+				})
+				if failed != "" {
+					break
+				}
+			}
 			if (empty || counts && uncounted(this) || voids && stop == "" || chatThoughtEmpty(actual, tail.thought, tail.hasUsage, stop)) && !said && answersNothing(stop) {
 				if empties < emptyRetries(w, r.Context()) && r.Context().Err() == nil && !p.PassesErrors() {
 					// asked again here first, for the agent to have the
@@ -905,6 +931,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				// at the same limit: its budget is spent, and a second ask
 				// at the same max_tokens would mostly spend it twice over
 				// before the error (#2972, its review)
+				fails := cutVoidFailed(p.Name, 0, 0)
 				if named > 0 {
 					// asked again here, once, for more than the request
 					// named (voided), the reasoning the client has staying
@@ -920,10 +947,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 						enc.keepalive()
 						continue
 					}
-					failed = msg
-					break
-				}
-				if request.MaxTokens <= 0 && s.noteVoid(p, model, this.Output) && r.Context().Err() == nil {
+					if fails = msg; smallVoid(this.Output, request.MaxTokens) {
+						fails = "" // goes as it came
+					}
+				} else if request.MaxTokens <= 0 && s.noteVoid(p, model, this.Output) && r.Context().Err() == nil {
 					// the request named no limit, and the API's own
 					// default cut it: asked again here, once, for the
 					// room the model has (voidRoom), the reasoning the
@@ -937,8 +964,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 						continue
 					}
 				}
-				failed = cutVoidFailed(p.Name, 0, 0)
-				break
+				if fails != "" {
+					failed = fails
+					break
+				}
 			}
 			for _, ev := range kept {
 				enc.event(ev)
@@ -955,7 +984,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		// an error the client already has ends the reply: nothing of it
 		// goes on after it (a group member's mid-reply error fails the
 		// try at once, for the group's next member, #733)
-		if errSent || p.PassesErrors() || !cont.again(failedStatus, failedCode, again, r.Context()) {
+		if errSent || p.PassesErrors() || pastHolding(serr) || !cont.again(failedStatus, failedCode, again, r.Context()) {
 			if held != nil {
 				// what was held goes as the text it is, as it used to;
 				// a reply that goes on reads it again instead
@@ -1013,6 +1042,33 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		return sw.answered, nameOnce(p, cmp.Or(sw.answeredSaid, failed))
 	}
 	return 200, failed
+}
+
+// keepEnd is kept with ev, a KStop or a KUsage of a reply that has said
+// nothing yet. Each kind is kept once, a later one put onto the one there as
+// a collector puts it: a vendor that says its counts with every event of a
+// long think, or without end, takes no more room for it.
+func keepEnd(kept []Event, ev Event) []Event {
+	for i, was := range kept {
+		if was.Kind != ev.Kind {
+			continue
+		}
+		use := was.Usage
+		use.add(ev.Usage)
+		use.restart = was.Usage.restart || ev.Usage.restart
+		ev.Usage = use
+		ev.Model = cmp.Or(ev.Model, was.Model)
+		ev.RequestID = cmp.Or(ev.RequestID, was.RequestID)
+		if len(ev.SafeguardResults) == 0 {
+			ev.SafeguardResults = was.SafeguardResults
+		}
+		if len(ev.StopDetails) == 0 {
+			ev.StopDetails = was.StopDetails
+		}
+		kept[i] = ev
+		return kept
+	}
+	return append(kept, ev)
 }
 
 // saidOver reports whether an upstream event, of type t (typeIn), is its

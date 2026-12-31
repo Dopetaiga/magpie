@@ -367,6 +367,11 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
 				err = davsync.SetUsageDays(in.Days)
 			}
+		case "page-size": // how big a version of an Artifacts page may be to sync, in MB (Sn0wl3r0ker on X)
+			var in struct{ MB int }
+			if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
+				err = davsync.SetPageMB(in.MB)
+			}
 		case "follow-server": // this computer takes the server's setup and sends none (Ramon317317 on X)
 			var in struct{ On bool }
 			if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
@@ -380,6 +385,13 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 				var res provider.SignInsResult
 				if res, err = davsync.TakeParked(ctx, in.Computer); err == nil {
 					took = &res
+				}
+			}
+		case "forget-picks": // the settings of subscriptions not signed in here, everywhere (CyberCaius on Discord)
+			var in struct{ IDs []string }
+			if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
+				if err = davsync.ForgetPicks(in.IDs); err == nil {
+					err = busy(davsync.SyncNow(ctx)) // how it went is in the status
 				}
 			}
 		case "update-plugin": // a plugin changed here takes its newer version, the changed files kept (cheez_ai on X)

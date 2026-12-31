@@ -2238,16 +2238,18 @@ function bounded(promise, signal) {
 const gatewayRuns = new Map()
 const GATEWAY_RUN_LIMIT = 128
 const GATEWAY_RUN_TTL = 15 * 60 * 1000
-// A hook's own timeout: gatewayTimeoutMs, an integer clamped to 100–30000
-// ms (a slow deep recall may take 20s, #5890), or 1000 when it isn't one.
-// The user's saved value wins; with none, the package's own
-// magpie.options.gatewayTimeoutMs, which its options editor shows and its
-// code assumes (Hindsight's 5000 was cut at 1000, plugins#2864).
+// A hook's own timeout: gatewayTimeoutMs, an integer of at least 100 ms
+// (a slow deep recall may take 20s, #5890), or 1000 when it isn't one.
+// The user's saved value wins, up to five minutes; with none, the package's
+// own magpie.options.gatewayTimeoutMs, which its options editor shows and
+// its code assumes (Hindsight's 5000 was cut at 1000, plugins#2864), up to
+// 30s: a package doesn't get to hold every request for minutes by itself.
 // Keep gatewayTimeout in gateway.go the same.
-const GATEWAY_HOOK_LEAST = 100, GATEWAY_HOOK_MOST = 30000
+const GATEWAY_HOOK_LEAST = 100, GATEWAY_HOOK_MOST = 5 * 60 * 1000, GATEWAY_HOOK_DECLARED_MOST = 30000
 const gatewayTimeout = (h) => {
-  const ms = Number.isInteger(h.options.gatewayTimeoutMs) ? h.options.gatewayTimeoutMs : h.declared?.gatewayTimeoutMs
-  return Number.isInteger(ms) ? Math.min(GATEWAY_HOOK_MOST, Math.max(GATEWAY_HOOK_LEAST, ms)) : 1000
+  const own = Number.isInteger(h.options.gatewayTimeoutMs)
+  const ms = own ? h.options.gatewayTimeoutMs : h.declared?.gatewayTimeoutMs
+  return Number.isInteger(ms) ? Math.min(own ? GATEWAY_HOOK_MOST : GATEWAY_HOOK_DECLARED_MOST, Math.max(GATEWAY_HOOK_LEAST, ms)) : 1000
 }
 // declaredOptions is a package's magpie.options: what it suggests before
 // the user saves any. A lone hook file has none.
@@ -2257,7 +2259,7 @@ function declaredOptions(target) {
 }
 // The chain's budget: the hooks' timeouts summed within 2–10s, as before,
 // or the longest one's own timeout when that is longer, so a hook given
-// more than 10s gets it (at most 30s). gatewayBudget in gateway.go mirrors it.
+// more than 10s gets it. gatewayBudget in gateway.go mirrors it.
 const gatewayBudget = () => Math.max(Math.min(10000, Math.max(2000, gatewayHooks.reduce((n, h) => n + gatewayTimeout(h), 0))), ...gatewayHooks.map(gatewayTimeout))
 
 function closeGateway(run) {
@@ -2273,7 +2275,8 @@ async function gatewayBegin(p, signal) {
   if (gatewayRuns.size >= GATEWAY_RUN_LIMIT) return null
   const run = { id: randomUUID(), token: randomUUID(), plugins: [], controller: new AbortController(), closed: false, finished: false }
   gatewayRuns.set(run.id, run)
-  run.timer = setTimeout(() => closeGateway(run), GATEWAY_RUN_TTL)
+  // the reply has the whole TTL, however long the hooks take before it
+  run.timer = setTimeout(() => closeGateway(run), gatewayBudget() + GATEWAY_RUN_TTL)
   run.timer.unref()
   let body = p.body
   // whether a hook's body was taken: one that returns undefined, throws, times
@@ -2763,12 +2766,14 @@ async function runTool({ spec, name, args, ms, agent, skills, skillsError }, sig
 // ---- web search APIs --------------------------------------------------------
 //
 // A plugin's search hook adds web search APIs to magpie's own list (Tavily,
-// Brave, …): {search: {<id>: {name, keysURL?, keyOptional?, url?, execute}}}.
+// Brave, …): {search: {<id>: {name, keysURL?, keyOptional?, key?, url?, execute}}}.
 // execute({query, count, key, url}, ctx) returns the pages found:
 // [{title, url, text?, age?}] (or {results: [...]}). A throw with a numeric
 // status (401, 402, 403, 429…) is the API refusing the key, which magpie
 // rests as it does a built-in's; retryAfter is its Retry-After.
 // magpie keeps the keys, order and limits, and masks the query before it.
+// key: false says the entry takes no key (its plugin's page has what it needs,
+// say): it is added with none, and Settings asks for none.
 //
 // An entry may name auth: "<provider id>", one this plugin's auth hook
 // signs in to (a model provider, or an auth hook with no models of its
@@ -2807,6 +2812,7 @@ function searchList(spec) {
       name: typeof def.name === "string" && def.name ? def.name : id,
       ...(typeof def.keysURL === "string" && /^https?:\/\//.test(def.keysURL) ? { keysURL: def.keysURL } : {}),
       ...(def.keyOptional === true ? { keyOptional: true } : {}),
+      ...(def.key === false ? { noKey: true } : {}),
       ...(def.url === true ? { needURL: true } : {}),
       ...(searchAuthOf(spec, def) ? { auth: def.auth } : {}),
       ...(typeof def.read === "function" ? { reads: true } : {}),
@@ -3149,6 +3155,8 @@ async function info(id, key, strict, limit, quiet, signal, refresh, local) {
       ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
       // magpie's own mark: a decision model, answering System One
       ...(typeof m.decides === "boolean" ? { decides: m.decides } : was?.decides !== undefined ? { decides: was.decides } : {}),
+      // and the API it serves in place of a conversation (servesOf)
+      ...(typeof m.serves === "string" ? { serves: m.serves } : was?.serves !== undefined ? { serves: was.serves } : {}),
       // and one that searches the web by itself, asked in plain words
       ...(typeof m.searches === "boolean" ? { searches: m.searches } : was?.searches !== undefined ? { searches: was.searches } : {}),
       // and one its upstream runs a web search tool for, offered on its
@@ -3642,6 +3650,15 @@ function tagOf(v) {
   return [...s].slice(0, TAG_CHARS).join("").trim()
 }
 
+// servesOf reads the API a plugin says a model serves in place of a
+// conversation (m.serves), "embedding" or "rerank", for a model whose id
+// doesn't show it (#10417). Any other word says nothing: the model is
+// judged by its outputs and its id, as one without it.
+function servesOf(v) {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : ""
+  return s === "embedding" || s === "rerank" ? s : ""
+}
+
 // tiersOf reads the service tiers a plugin says a model serves
 // (m.serviceTiers): ids ("priority", "ultrafast"), or objects with an id as
 // Codex's catalog writes them; anything else is dropped
@@ -3866,6 +3883,8 @@ function rowOf(id, a, keys, stored, p, own) {
         // a decision model (System One's), hidden from agents and
         // offered as a routing group's classifier
         decides: m.decides === true,
+        // an embedding or rerank model whose id doesn't say so (#10417)
+        serves: servesOf(m.serves),
         // a model that searches the web by itself, asked in plain
         // words, which magpie may search with for other models
         searches: m.searches === true,
@@ -4777,18 +4796,34 @@ async function renewLocked(provider, key, a, was) {
 
 // ---- requests ----------------------------------------------------------------
 
+// NO_SERVER begins the error of a request for a provider no plugin here
+// signs in to (noServer in unloaded.go).
+const NO_SERVER = "no loaded plugin serves "
+
 // options is what the provider's auth loader returned for the account at
 // key, run once per sign-in as OpenCode runs it once per start. Run in
 // the account's scope, whatever the loader keeps (its fetch) saves to it.
 async function options(provider, key) {
+  // no plugin here signs in to provider: the one that does failed as it
+  // loaded, or its folder couldn't be read (magpie still lists the
+  // provider, from what it kept of it). Its fetch and its base URL are the
+  // plugin's to say, so the request has nowhere to go: sent with Bun's own
+  // fetch, the conversation and the account's key went to the address the
+  // plugin's config names, a placeholder its fetch never lets a request
+  // reach (#11746)
+  const served = auths().get(provider)
+  if (!served) throw new Error(NO_SERVER + provider)
   await fresh(provider, key)
   // read first: a sign-in another magpie saved since drops the loader
   // made from the one before (noteAuth)
   const stored = readAuth()[key]
   if (loaders.has(key)) return loaders.get(key)
-  const a = auths().get(provider)?.auth
+  const a = served.auth
+  // an account signed out since the request picked it: its loader, whose
+  // fetch the request is for, has no sign-in to run on
+  if (a.loader && !stored) throw new Error(`${provider}: this account is signed out, so its request was not sent`)
   let opts = {}
-  if (a?.loader && stored) {
+  if (a.loader) {
     const p = await infoOf(provider, key)
     opts = (await inScope(provider, key, () => a.loader(async () => authCopy(key), JSON.parse(JSON.stringify(p))))) ?? {}
   }
@@ -5216,13 +5251,15 @@ function callerOf(headers) {
 
 async function fetchAs(id, record, key, params) {
   const { controller: ctl, gate } = record
-  const { provider, model, npm, url, method, headers, body, session } = params
+  const { provider, model, npm, url, method, headers, body, session, bare } = params
   // the sign-in as the request found it, before its loader or magpie
   // renewed it: a 401 is judged against it (staleAccess)
   const before = key ? readAuth()[key] : undefined
   let replyURL
   try {
-    const o = await options(provider, key)
+    // a request of magpie's own (FetchRequest.Bare) is for no plugin's
+    // provider: Bun's fetch sends it as it is
+    const o = bare ? {} : await options(provider, key)
     checkFetch(record)
     const h = new Headers()
     for (const [k, v] of Object.entries(sdkHeaders(npm, o.apiKey))) h.set(k, v)

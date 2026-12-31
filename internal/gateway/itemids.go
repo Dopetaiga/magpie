@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/jsonread"
 )
 
 // idTidy keeps each output item of a relayed Responses stream under the
@@ -17,8 +19,9 @@ import (
 // instead of translating it). An upstream whose ids already agree goes
 // through as it came.
 type idTidy struct {
-	buf stageBuf
-	ids map[int64]idOf // output_index → the item's id and type, as added
+	buf    stageBuf
+	ids    map[int64]idOf // output_index → the item's id and type, as added
+	places *relayPlaces
 }
 
 type idOf struct{ id, typ string }
@@ -45,7 +48,7 @@ func (t *idTidy) event(ev []byte) []byte {
 			}
 		}
 	}
-	if len(data) == 0 || !gjson.ValidBytes(data) {
+	if len(data) == 0 || !jsonread.ValidBytes(data) {
 		return ev
 	}
 	// read in place: what is kept past the event is cloned (an id named
@@ -59,6 +62,7 @@ func (t *idTidy) event(ev []byte) []byte {
 				t.ids = map[int64]idOf{}
 			}
 			t.ids[at.Int()] = idOf{strings.Clone(id), strings.Clone(e.Get("item.type").String())}
+			t.places.saw(len(t.ids))
 		}
 		return ev
 	case typ == "response.completed" || typ == "response.incomplete" || typ == "response.failed":
@@ -94,13 +98,15 @@ func (t *idTidy) event(ev []byte) []byte {
 // ended is the reply's last event, each item of its output under the id
 // it was added with.
 func (t *idTidy) ended(ev, data []byte, e gjson.Result) []byte {
-	differs := false
-	for i, it := range e.Get("response.output").Array() {
-		if was, ok := t.ids[int64(i)]; ok && it.Get("id").Exists() && it.Get("id").String() != was.id && (was.typ == "" || it.Get("type").String() == was.typ) {
+	differs, i := false, int64(-1)
+	// one by one: Array makes a hundred bytes of each {}
+	e.Get("response.output").ForEach(func(_, it gjson.Result) bool {
+		i++
+		if was, ok := t.ids[i]; ok && it.Get("id").Exists() && it.Get("id").String() != was.id && (was.typ == "" || it.Get("type").String() == was.typ) {
 			differs = true
-			break
 		}
-	}
+		return !differs
+	})
 	if !differs {
 		return ev
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/jsonread"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -137,14 +138,18 @@ func stdBase64Body(proto provider.Protocol, body []byte) []byte {
 
 // geminiStdBase64 writes every inlineData part's data of a Gemini request
 // (a turn's, a function response's, the system instruction's) as standard
-// base64, in place: the rest of the body keeps its bytes.
+// base64, in place: the rest of the body keeps its bytes. A response in a
+// response is looked into as deep as walkImages does.
 func geminiStdBase64(body []byte) []byte {
-	if !gjson.ValidBytes(body) {
+	if !jsonread.ValidBytes(body) {
 		return body
 	}
 	var edits []rawEdit
-	var parts func(gjson.Result)
-	parts = func(list gjson.Result) {
+	var parts func(gjson.Result, int)
+	parts = func(list gjson.Result, deep int) {
+		if deep < 0 {
+			return
+		}
 		list.ForEach(func(_, part gjson.Result) bool {
 			for _, k := range []string{"inlineData", "inline_data"} {
 				d := part.Get(k + ".data")
@@ -158,7 +163,7 @@ func geminiStdBase64(body []byte) []byte {
 			}
 			for _, k := range []string{"functionResponse", "function_response"} {
 				if fr := part.Get(k + ".parts"); fr.IsArray() {
-					parts(fr)
+					parts(fr, deep-1)
 				}
 			}
 			return true
@@ -166,11 +171,11 @@ func geminiStdBase64(body []byte) []byte {
 	}
 	root := gjson.ParseBytes(body)
 	root.Get("contents").ForEach(func(_, turn gjson.Result) bool {
-		parts(turn.Get("parts"))
+		parts(turn.Get("parts"), imagesDeep)
 		return true
 	})
 	for _, k := range []string{"systemInstruction", "system_instruction"} {
-		parts(root.Get(k + ".parts"))
+		parts(root.Get(k+".parts"), imagesDeep)
 	}
 	return editedBody(body, edits)
 }

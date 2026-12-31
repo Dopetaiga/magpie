@@ -133,7 +133,8 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			}
 			output = append(output, item)
 		}
-		for range extra {
+		// The 200-item limit applies only to searches missing from the stream.
+		for range min(extra, 200) {
 			search("")
 		}
 		res, _ := next(end.status, -1)["response"].(map[string]any)
@@ -194,6 +195,12 @@ func TestResponsesInterruptedFunction(t *testing.T) {
 			})
 			t.Run(end.stop+"/more_searches", func(t *testing.T) {
 				check(t, end, []call{first, {"b", "books", []string{" {", `"x": `}, ""}}, searches{"books", 3})
+			})
+			t.Run(end.stop+"/bounded_searches", func(t *testing.T) {
+				check(t, end, []call{{"b", "", []string{`{"x":`}, ""}}, searches{count: 201})
+			})
+			t.Run(end.stop+"/bounded_after_search", func(t *testing.T) {
+				check(t, end, []call{first, {"b", "books", []string{`{"x":`}, ""}}, searches{"books", 201})
 			})
 			t.Run(end.stop+"/all_searches_shown", func(t *testing.T) {
 				check(t, end, []call{{id: "b"}}, searches{"books", 1})

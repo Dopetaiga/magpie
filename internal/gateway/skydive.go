@@ -58,7 +58,7 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	who := callerOf(r)
 	call := Call{Time: start, From: provider.Chat, To: provider.Chat, Agent: who.agent, Via: who.via, headers: headerLogOf(r.Context())}
-	usage.Saw(agentOf(r))
+	sawAgent(agentOf(r))
 	refuse := func(code int, msg string) {
 		call.Status, call.Error, call.Millis = code, msg, time.Since(start).Milliseconds()
 		writeError(w, provider.Chat, code, msg)
@@ -89,6 +89,10 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 	named, ok := skydiveNamed(body)
 	if !ok {
 		turnAway(http.StatusBadRequest, `name the model in the offer's session.model: "sd-fast" or "sd-ultrafast" for ChatGPT's own, or the id of any other model magpie serves that sees images`)
+		return
+	}
+	if err := nameFits(named); err != nil { // the session's, which isn't the body's model
+		turnAway(http.StatusBadRequest, err.Error())
 		return
 	}
 	if !provider.SkydiveModel(named) {
@@ -161,6 +165,7 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 			refuse(st, err.Error())
 			return
 		}
+		call.in = nil
 		call.RequestBody, call.RequestTruncated = sess.asked()
 		tried := side.try(c)
 		ans, err := s.skydiveOffer(r.Context(), c.p, c.model, sess.offer)
@@ -208,6 +213,7 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.Header().Set("Content-Type", cmp.Or(ans.ctype, "application/json"))
+		notAPage(w.Header())
 		w.WriteHeader(ans.status)
 		w.Write(ans.body)
 		return

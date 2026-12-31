@@ -87,6 +87,8 @@ const usage = `magpie — one place to pick every agent's model
                                   behind a reverse proxy, MAGPIE_WEB_URL=https://<the page there> prints the link through it
                                   --gateway: gateway mode, no Agents, Sessions or Library (on by itself with no agents here; Settings › General turns it off)
                                   --tls-cert/--tls-key: the page and the gateway over https:// to other computers
+  magpie web link [--addr host:port]
+                                  the page's link with its key: with MAGPIE_WEB_KEY set, a log (docker logs, a service's) doesn't have it
   magpie ls                       list detected agents and their settings
   magpie <agent>                  show its current settings
   magpie <agent> <model>          set an agent's model   e.g. magpie claude deepseek/deepseek-chat
@@ -987,13 +989,23 @@ func run(args []string) error {
 			// handed over only when something here opens it, or nothing
 			// opens and nothing says so (sungt, 10-29)
 			openApp := func(u string) error { return appLink(u, func(u string) error { openInBrowser(u); return nil }) }
-			handOver := openApp
+			handOver, added := openApp, false
 			if a.ID == "lody" {
-				// Lody on Linux is run with the link (agent.OpenLody)
-				handOver = func(u string) error { return agent.OpenLody(u, openApp) }
+				// Lody on Linux is run with the link; on a server its own
+				// command adds magpie (agent.OpenLody)
+				handOver = func(u string) (err error) { added, err = agent.OpenLody(u, openApp); return err }
 			}
 			if err := handOver(link); err != nil {
+				// it says what to do itself
+				var lodyImport *agent.LodyImportError
+				if errors.As(err, &lodyImport) {
+					return err
+				}
 				return fmt.Errorf("%w. Open %s once or install it again, then run this again", err, a.Name)
+			}
+			if added {
+				fmt.Println(green.Render("✓"), bold.Render(a.Name), muted.Render("has magpie now, added by its own command"))
+				return nil
 			}
 			fmt.Println(green.Render("✓"), bold.Render(a.Name), muted.Render("opened to add magpie — confirm it there"))
 			fmt.Println(muted.Render("  " + link))

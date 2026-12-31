@@ -130,6 +130,7 @@ type chatTidy struct {
 	unnamed   map[[2]int]*unnamedCall // the calls no fragment has named yet, held
 	object    bool                    // a chunk with no object is given one: Copilot's stream
 	dropBlank bool                    // drop the SSE blank separator line after a dropped magpie_search-only chunk
+	places    *relayPlaces
 }
 
 var (
@@ -307,9 +308,12 @@ func toldSearches(raw json.RawMessage) (json.RawMessage, bool) {
 // cache_write_tokens (OpenRouter's), and prompt_tokens counting both, as
 // OpenAI's does. An agent reads prompt_tokens_details first, pi-ai (DeepSeek
 // Harness) even a 0 there over DeepSeek's hit, and the AI SDK nothing else.
-// Every field the upstream sent stays; a usage that already says it in
-// OpenAI's names, or tells no cache, comes back as it was, and so does one
-// that isn't an object.
+// Every field the upstream sent stays, except that a top-level
+// cached_tokens (Moonshot's), which Kimi Code reads first even at 0, and
+// Anthropic's cache_read_input_tokens are made to agree when present:
+// WorkBuddy streams both at 0 beside the real hit (#11667). A usage that
+// already says it consistently, or tells no cache, comes back as it was,
+// and so does one that isn't an object.
 func openAIUsage(raw json.RawMessage) (json.RawMessage, bool) {
 	var cu cUsage
 	if decodeJSON(raw, &cu) != nil {
@@ -320,7 +324,16 @@ func openAIUsage(raw json.RawMessage) (json.RawMessage, bool) {
 		return raw, false
 	}
 	in := u.prompt()
-	if d := cu.PromptTokensDetails; d != nil && d.CachedTokens == u.CacheRead && d.CacheWriteTokens == u.CacheWrite && cu.PromptTokens == in {
+	var stale []string // the top-level names that tell another cache read
+	for _, top := range []struct {
+		name string
+		read int
+	}{{"cached_tokens", cu.CachedTokens}, {"cache_read_input_tokens", cu.CacheReadInputTokens}} {
+		if top.read != u.CacheRead && gjson.GetBytes(raw, top.name).Exists() {
+			stale = append(stale, top.name)
+		}
+	}
+	if d := cu.PromptTokensDetails; len(stale) == 0 && d != nil && d.CachedTokens == u.CacheRead && d.CacheWriteTokens == u.CacheWrite && cu.PromptTokens == in {
 		return raw, false
 	}
 	var m map[string]json.RawMessage
@@ -332,6 +345,9 @@ func openAIUsage(raw json.RawMessage) (json.RawMessage, bool) {
 		details = map[string]json.RawMessage{}
 	}
 	details["cached_tokens"], _ = marshalPlain(u.CacheRead)
+	for _, name := range stale {
+		m[name] = details["cached_tokens"]
+	}
 	if _, had := details["cache_write_tokens"]; had || u.CacheWrite > 0 {
 		details["cache_write_tokens"], _ = marshalPlain(u.CacheWrite)
 	}
@@ -390,6 +406,9 @@ func (t *chatTidy) line(line []byte) []byte {
 		chunk["usage"], usageMended = tidyUsage(raw)
 	}
 	var choices []map[string]json.RawMessage
+	if t.places.tooMany(bytesStr(chunk["choices"])) {
+		return nil
+	}
 	if decodeJSON(chunk["choices"], &choices) != nil {
 		choices = nil
 		if !usageMended && !objectMended && !searchMended {
@@ -435,6 +454,9 @@ func (t *chatTidy) line(line []byte) []byte {
 			}
 		}
 		if calls, ok := delta["tool_calls"]; ok {
+			if t.places.tooMany(bytesStr(calls)) {
+				return nil
+			}
 			if t.indexes == nil {
 				t.indexes = streamCallIndexes{}
 			}
@@ -446,6 +468,7 @@ func (t *chatTidy) line(line []byte) []byte {
 				t.called = map[int]bool{}
 			}
 			t.called[choice] = true
+			t.places.saw(len(t.called))
 			if kept, chg := t.nameless(choice, calls); chg {
 				if kept == nil {
 					delete(delta, "tool_calls")
@@ -726,6 +749,7 @@ func (t *chatTidy) nameless(choice int, raw json.RawMessage) (json.RawMessage, b
 			t.seen = map[[2]int]bool{}
 		}
 		t.seen[key] = true
+		t.places.saw(len(t.seen))
 		var fn map[string]json.RawMessage
 		var name json.RawMessage
 		var has bool
@@ -1592,26 +1616,36 @@ func rawToolsPaired(body []byte) (paired, ok bool) {
 // assistant messages into the first, as joinSplitCalls does for the
 // translations (#1275): the second message's calls follow the first's,
 // its text and thinking join the first's where both are strings, and
-// stand in for the first's when that has none.
+// stand in for the first's when that has none. A turn may be split over
+// any number of them, so the text joined so far is neither copied nor
+// looked through again for each.
 func joinSplitChatCalls(msgs []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
+	type joined struct {
+		text growing
+		some bool // it says something
+	}
+	var texts [2]joined // of the message out ends with
 	for _, m := range msgs {
 		n := len(out)
 		if n == 0 || m["role"] != "assistant" || out[n-1]["role"] != "assistant" || len(chatCalls(out[n-1])) == 0 || len(chatCalls(m)) == 0 {
 			out = append(out, m)
+			texts = [2]joined{}
 			continue
 		}
 		prev := out[n-1]
 		prev["tool_calls"] = append(chatCalls(prev), chatCalls(m)...)
-		for _, k := range []string{"content", "reasoning_content"} {
+		for i, k := range []string{"content", "reasoning_content"} {
 			was, isText := prev[k].(string)
 			add, _ := m[k].(string)
 			if strings.TrimSpace(add) == "" || prev[k] != nil && !isText {
 				continue
 			}
-			if strings.TrimSpace(was) != "" {
-				add = was + "\n\n" + add
+			t := &texts[i]
+			if t.some || strings.TrimSpace(was) != "" {
+				add = t.text.add(was, "\n\n", add)
 			}
+			t.some = true
 			prev[k] = add
 		}
 	}
