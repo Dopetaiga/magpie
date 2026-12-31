@@ -44,8 +44,8 @@ const RegexpPrefix = "re:"
 // The rest is a glob, a "re:" pattern or an id, matched as on its own.
 const FreePrefix = "free:"
 
-// Patterns and exact exclusions compare like strings.EqualFold. Use the
-// smallest rune in each simple-fold cycle as the key, as in library.foldKey.
+// Globs, Go regexps and exact exclusions compare like strings.EqualFold.
+// Use the smallest rune in each simple-fold cycle, as in library.foldKey.
 func scopeKey(id string) string {
 	return strings.Map(func(r rune) rune {
 		first := r
@@ -56,38 +56,55 @@ func scopeKey(id string) string {
 	}, id)
 }
 
-// A literal scope can move only when it names a single provider.
-type scopeIDs map[string]string
-
-func indexScopes(ps []Provider) scopeIDs {
-	ids := make(scopeIDs, len(ps))
-	for _, p := range ps {
-		key := scopeKey(p.ID)
-		if _, seen := ids[key]; seen {
-			ids[key] = ""
-		} else {
-			ids[key] = p.ID
-		}
-	}
-	return ids
+// A literal scope can move only when it names a single provider under
+// the matcher that reads it. The backtracking matcher uses lower case.
+type scopeIDs struct {
+	folded, lower map[string]string
 }
 
-// matchScope splits a Match or Exclude item at its literal provider id.
-// Keep the separator with the model so a regexp's \/ survives a rename.
-func (ids scopeIDs) matchScope(x string) (head, pid, suffix string, ok bool) {
-	x = strings.TrimSpace(x)
-	rest := patternScopeOf(x)
-	if re, isRE := strings.CutPrefix(rest, RegexpPrefix); isRE {
-		rest = strings.TrimPrefix(re, "^")
-		pid, suffix = regexpProvider(rest)
-	} else if i := strings.IndexByte(rest, '/'); i >= 0 {
-		pid, suffix = rest[:i], rest[i:]
+func indexScopes(ps []Provider) scopeIDs {
+	index := func(key func(string) string) map[string]string {
+		ids := make(map[string]string, len(ps))
+		for _, p := range ps {
+			k := key(p.ID)
+			if _, seen := ids[k]; seen {
+				ids[k] = ""
+			} else {
+				ids[k] = p.ID
+			}
+		}
+		return ids
 	}
-	if pid == "" || strings.Contains(pid, "*") {
-		return "", "", "", false
+	return scopeIDs{index(scopeKey), index(strings.ToLower)}
+}
+
+// matchScope reads a stored item as compileRule or excludeMatcher does.
+// A leading id can distinguish copies in foldRefs even when another
+// regexp branch prevents a rewrite.
+func (ids scopeIDs) matchScope(x string, exclude bool) (head, pid, suffix string, movable bool) {
+	if exclude {
+		x = strings.TrimSpace(x)
+		if rest, ok := strings.CutPrefix(x, "magpie/"); ok {
+			head, x = "magpie/", rest
+		}
 	}
-	pid = ids[scopeKey(pid)]
-	return strings.TrimSuffix(x, rest), pid, suffix, pid != ""
+	if rest, free := strings.CutPrefix(x, FreePrefix); free {
+		head += FreePrefix
+		x = strings.TrimSpace(rest)
+	}
+	if re, ok := strings.CutPrefix(x, RegexpPrefix); ok {
+		rest := strings.TrimPrefix(re, "^")
+		name, tail := regexpProvider(rest)
+		if name == "" || strings.Contains(name, "*") {
+			return "", "", "", false
+		}
+		pid, movable = ids.regexpScope(name, tail)
+		return head + strings.TrimSuffix(x, rest), pid, tail, movable
+	}
+	if i := strings.IndexByte(x, '/'); i > 0 && !strings.Contains(x[:i], "*") {
+		return head, ids.folded[scopeKey(x[:i])], x[i:], true
+	}
+	return "", "", "", false
 }
 
 // regexpProvider reads only literal text and escaped punctuation up to
@@ -116,43 +133,47 @@ func regexpProvider(re string) (id, suffix string) {
 	}
 }
 
-// Every branch must start with this slash. /? can reach another provider,
-// as can /x|other/y, unlike /(x|y). Ask the same two engines as compilePattern
-// for the fixed prefix so a lookahead in the model still works.
-func requiresSlash(tail string) bool {
+// The literal name works in either engine, so the tail decides which
+// compilePattern uses. Every branch must require the slash, as in /(x|y)
+// but not /? or /x|other/y. Keep the slash with the tail to preserve \/.
+func (ids scopeIDs) regexpScope(name, tail string) (string, bool) {
 	if re, err := regexp.Compile(tail); err == nil {
 		prefix, _ := re.LiteralPrefix()
-		return strings.HasPrefix(prefix, "/")
+		return ids.folded[scopeKey(name)], strings.HasPrefix(prefix, "/")
 	}
 	tree, err := regexp2syntax.Parse(tail, regexp2syntax.IgnoreCase)
 	if err != nil {
-		return false
+		return "", false
 	}
 	code, err := regexp2syntax.Write(tree)
-	return err == nil && code.BmPrefix != nil && strings.HasPrefix(code.BmPrefix.String(), "/")
+	if err != nil {
+		return "", false
+	}
+	// FcPrefix is nil if the tail can be empty. BmPrefix can be nil
+	// even for a required slash when the model contains a rune above U+FFFF.
+	first := code.FcPrefix
+	slash := first != nil && first.PrefixSet.IsSingleton() && first.PrefixSet.SingletonChar() == '/'
+	return ids.lower[strings.ToLower(name)], slash
 }
 
 // A group's patterns and account choices name a provider independently
 // of its models. Only a provider rename or fold moves them.
 func (g *Group) moveProviders(ids scopeIDs, moved map[string]string) {
-	for _, list := range [][]string{g.Match, g.Exclude} {
+	move := func(list []string, exclude bool) {
 		for i, x := range list {
-			head, pid, suffix, ok := ids.matchScope(x)
+			head, pid, suffix, movable := ids.matchScope(x, exclude)
 			now := moved[pid]
-			if !ok || now == "" {
+			if !movable || now == "" {
 				continue
 			}
 			if strings.Contains(head, RegexpPrefix) {
-				// The leading id still distinguishes copies in foldRefs,
-				// even when another branch prevents a rewrite.
-				if !requiresSlash(suffix) {
-					continue
-				}
 				now = regexp.QuoteMeta(now)
 			}
 			list[i] = head + now + suffix
 		}
 	}
+	move(g.Match, false)
+	move(g.Exclude, true)
 	for i, a := range g.Accounts {
 		pid, account, ok := strings.Cut(groupAccountRef(a), "/")
 		if now := moved[pid]; ok && now != "" {

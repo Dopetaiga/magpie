@@ -257,11 +257,101 @@ func TestGroupPatternsAsRead(t *testing.T) {
 	}
 }
 
+func TestRestoredGroupPatterns(t *testing.T) {
+	t.Run("fold", func(t *testing.T) {
+		savePatternCopies(t)
+		patterns := []string{"relay/*", " relay2/*"}
+		if err := RestoreGroups([]Group{{ID: "pool", Match: patterns}}); err != nil {
+			t.Fatal(err)
+		}
+		checkPatternKeys(t, "pool", "relay/x=one", "relay/y=one")
+		if n, err := FoldCopies(); err != nil || n != 0 {
+			t.Errorf("folded %d: %v", n, err)
+		}
+		checkPatternGroup(t, "pool", patterns, nil, "relay/x", "relay/y")
+		checkPatternKeys(t, "pool", "relay/x=one", "relay/y=one")
+	})
+	t.Run("rename", func(t *testing.T) {
+		savePatternCopies(t)
+		raw := []string{" relay/*", "relay/y* ", "magpie/relay/*", "free: magpie/relay/*"}
+		if err := RestoreGroups([]Group{
+			{ID: "raw", Match: raw},
+			{ID: "free", Match: []string{"free: relay/* "}},
+			{ID: "limit", Match: []string{"relay/*"}, Exclude: []string{" magpie/relay/y "}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkPatternGroup(t, "raw", raw, nil)
+		checkPatternGroup(t, "free", []string{"free: relay/* "}, nil, "relay/x")
+		checkPatternGroup(t, "limit", []string{"relay/*"}, nil, "relay/x")
+		if err := Rename("relay", "home"); err != nil {
+			t.Fatal(err)
+		}
+		checkPatternGroup(t, "raw", []string{" relay/*", "home/y* ", "magpie/relay/*", "free: magpie/relay/*"}, nil)
+		checkPatternGroup(t, "free", []string{"free:home/*"}, nil, "home/x")
+		blocked(t, "limit", "magpie/home/y")
+		checkPatternGroup(t, "limit", []string{"home/*"}, nil, "home/x")
+	})
+}
+
+// Go's regexp folds a long s to s. The lookahead matcher lowercases
+// instead, so it matches dotted capital I to i and leaves a long s alone.
+func TestGroupRegexpCase(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, after string
+		matches        bool
+	}{
+		{"re:^İris/y$", "re:^İris/y$", false},
+		{"re:^iriſ/y$", "re:^home/y$", true},
+		{"re:^İris/(?!x$).*$", "re:^home/(?!x$).*$", true},
+		{"re:^iriſ/(?!x$).*$", "re:^iriſ/(?!x$).*$", false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			shareHome(t, serving("iris", "x", "y"))
+			blocking(t, "take", []string{tc.pattern})
+			blocking(t, "limit", []string{"*"}, tc.pattern)
+			check := func(pid, pattern string) {
+				t.Helper()
+				var take []string
+				limit := []string{pid + "/x"}
+				if tc.matches {
+					take = []string{pid + "/y"}
+				} else {
+					limit = append(limit, pid+"/y")
+				}
+				checkPatternGroup(t, "take", []string{pattern}, nil, take...)
+				blocked(t, "limit", pattern)
+				checkPatternGroup(t, "limit", []string{"*"}, nil, limit...)
+			}
+			check("iris", tc.pattern)
+			if err := Rename("iris", "home"); err != nil {
+				t.Fatal(err)
+			}
+			check("home", tc.after)
+		})
+	}
+	t.Run("fold", func(t *testing.T) {
+		foldHome(t)
+		one, two := serving("iris", "x", "y"), serving("relay", "x", "y")
+		one.Name, one.Key = "Relay #001", "one"
+		two.Name, two.Key = "Relay #002", "two"
+		saveAll(t, two, one)
+		const skip = "re:^İris/(?!x$).*$"
+		blocking(t, "pool", []string{"*"}, skip)
+		checkPatternKeys(t, "pool", "iris/x=one", "relay/x=two", "relay/y=two")
+		if n, err := FoldCopies(); err != nil || n != 0 {
+			t.Errorf("folded %d: %v", n, err)
+		}
+		blocked(t, "pool", skip)
+		checkPatternKeys(t, "pool", "iris/x=one", "relay/x=two", "relay/y=two")
+	})
+}
+
 // A pattern can begin with relay/ and still select other providers.
 func TestGroupPatternsAcrossProviders(t *testing.T) {
 	savePatternCopies(t)
 	saveAll(t, serving("home2", "x"))
-	many := []string{"re:^relay/?.*$", "re:^relay/x$|^relay2/y$"}
+	many := []string{"re:^relay/?.*$", "re:^relay/x$|^relay2/y$", "re:^relay/?(?!x$).*$", "re:^relay/(?!x$).*$|^relay2/y$", "re:^relay/?(?!x$)$"}
 	blocking(t, "many", many)
 	blocking(t, "limit", []string{"*"}, many...)
 	blocking(t, "one", []string{"re:^relay/(x|y)$"})
@@ -290,14 +380,19 @@ func TestGroupExclusionAcrossCopies(t *testing.T) {
 
 // Only the model part needs the backtracking matcher.
 func TestGroupExclusionWithLookahead(t *testing.T) {
-	shareHome(t, serving("relay", "x", "y"))
-	blocking(t, "pool", []string{"*"}, "re:^relay/(?!x$).*$")
-	checkPatternGroup(t, "pool", []string{"*"}, nil, "relay/x")
-	if err := Rename("relay", "home"); err != nil {
-		t.Fatal(err)
+	for _, prefix := range []string{"", "🚀"} {
+		t.Run("model"+prefix, func(t *testing.T) {
+			shareHome(t, serving("relay", prefix+"x", prefix+"y"))
+			tail := "/" + prefix + "(?!x$).*$"
+			blocking(t, "pool", []string{"*"}, "re:^relay"+tail)
+			checkPatternGroup(t, "pool", []string{"*"}, nil, "relay/"+prefix+"x")
+			if err := Rename("relay", "home"); err != nil {
+				t.Fatal(err)
+			}
+			blocked(t, "pool", "re:^home"+tail)
+			checkPatternGroup(t, "pool", []string{"*"}, nil, "home/"+prefix+"x")
+		})
 	}
-	blocked(t, "pool", "re:^home/(?!x$).*$")
-	checkPatternGroup(t, "pool", []string{"*"}, nil, "home/x")
 }
 
 // A provider already on disk can have an id like b.ai. A dot stands for

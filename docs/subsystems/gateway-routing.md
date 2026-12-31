@@ -8187,6 +8187,12 @@ whether to merge copies (`TestGroupExclusionAcrossCopies`).
 In `re:^relay/(x|y)$` and `re:^relay/(?!x$).*$` the alternatives and the
 lookahead apply to the model. Only `relay` changes.
 
+A group restored from a backup can contain spaces the editor would have
+trimmed. In `Group.Match`, the leading space in ` relay/*` is significant,
+so this item does not name `relay`. The reader trims the scope after
+`free:` and, for `Group.Exclude`, trims the item before removing an optional
+`magpie/`. A provider move reads these items the same way.
+
 When `Group.Routing == provider.Dynamic` and both `Members` and `Match` are
 empty, `cleanGroup` automatically defaults `Match` to `["*"]` (all served chat
 models). `Group.Exclude` (`json:"exclude,omitempty"`) filters exact

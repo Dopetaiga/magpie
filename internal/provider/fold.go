@@ -175,7 +175,7 @@ func foldRefs(f file, s *settings.Settings, ids scopeIDs) map[string][]string {
 		}
 		notePatterns := func(kind string, list []string) {
 			for _, x := range list {
-				if head, pid, suffix, ok := ids.matchScope(x); ok {
+				if head, pid, suffix, _ := ids.matchScope(x, kind == "exclude"); pid != "" {
 					note(at+kind+"\x01"+head, pid+strings.TrimPrefix(suffix, `\`))
 				}
 			}
@@ -315,7 +315,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		var shapes []string
 		for _, i := range set {
 			p := ps[i]
-			if !foldable(p, stepfun) || scopes[scopeKey(p.ID)] == "" {
+			if !foldable(p, stepfun) || scopes.folded[scopeKey(p.ID)] == "" || scopes.lower[p.ID] == "" {
 				continue
 			}
 			sh := foldShape(p, modelPrefs(&s, p.ID)+"\x00"+strings.Join(refs[p.ID], "\x02"))
