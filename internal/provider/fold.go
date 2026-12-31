@@ -122,7 +122,7 @@ func modelPrefs(s *settings.Settings, id string) string {
 // are told apart by the user — one key for this agent, another for that —
 // and are not folded; named in the same, they fold, and each place names
 // the one they went into once.
-func foldRefs(f file, s *settings.Settings) map[string][]string {
+func foldRefs(f file, s *settings.Settings, ids scopeIDs) map[string][]string {
 	out := map[string][]string{}
 	note := func(where, ref string) {
 		r := strings.TrimPrefix(ref, "magpie/")
@@ -171,11 +171,11 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		// Folding copies a group selects or excludes differently would
 		// let it use keys it couldn't use before.
 		for _, a := range g.Accounts {
-			note(at+"account", strings.ToLower(a))
+			note(at+"account", groupAccountRef(a))
 		}
 		notePatterns := func(kind string, list []string) {
 			for _, x := range list {
-				if head, pid, suffix, ok := matchScope(x); ok {
+				if head, pid, suffix, ok := ids.matchScope(x); ok {
 					note(at+kind+"\x01"+head, pid+strings.TrimPrefix(suffix, `\`))
 				}
 			}
@@ -305,7 +305,8 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 	stepfun := loadStepFun()
 	stepfunMu.Unlock()
 	s := settings.Load()
-	refs := foldRefs(f, &s)
+	scopes := indexScopes(ps)
+	refs := foldRefs(f, &s, scopes)
 
 	// each set of copies alike, by its shape, in the order of ps
 	var folds [][]int
@@ -314,7 +315,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		var shapes []string
 		for _, i := range set {
 			p := ps[i]
-			if !foldable(p, stepfun) {
+			if !foldable(p, stepfun) || scopes[scopeKey(p.ID)] == "" {
 				continue
 			}
 			sh := foldShape(p, modelPrefs(&s, p.ID)+"\x00"+strings.Join(refs[p.ID], "\x02"))
@@ -399,7 +400,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		g.Seen = compact(mapEach(g.Seen, ref))
 		g.Off = compact(mapEach(g.Off, ref))
 		g.RuleOnly = compact(mapEach(g.RuleOnly, ref))
-		g.moveProviders(ref)
+		g.moveProviders(scopes, gone)
 		g.Match = compact(g.Match)
 		g.Accounts = compact(g.Accounts)
 		g.Exclude = compact(g.Exclude)

@@ -225,6 +225,81 @@ func TestGroupPatternsFollowProviderRename(t *testing.T) {
 	checkPatternGroup(t, "mixed", []string{"re:^relay2/x$"}, []string{"relay2/m"}, "relay2/m")
 }
 
+// The group reads a restored exclusion without its surrounding spaces.
+// A long s in a pattern or an exact exclusion matches the s in shop.
+func TestGroupPatternsAsRead(t *testing.T) {
+	foldHome(t)
+	one, two := serving("shop", "x", "y"), serving("other", "x", "y")
+	one.Name, one.Key = "Shop #001", "one"
+	two.Name, two.Key = "Shop #002", "two"
+	saveAll(t, one, two)
+	blocking(t, "long", []string{"ſhop/*"})
+	checkPatternKeys(t, "long", "shop/x=one", "shop/y=one")
+	if n, err := FoldCopies(); err != nil || n != 0 {
+		t.Errorf("folded %d: %v", n, err)
+	}
+	checkPatternKeys(t, "long", "shop/x=one", "shop/y=one")
+	blocking(t, "limit", []string{"shop/*"}, "ſhop/y")
+	g := Group{ID: "restored", Name: "Restored", Match: []string{"shop/*"}, Exclude: []string{"shop/y "}}
+	if err := RestoreGroups([]Group{g}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"limit", "restored"} {
+		checkPatternGroup(t, id, []string{"shop/*"}, nil, "shop/x")
+	}
+	if err := Rename("shop", "home"); err != nil {
+		t.Fatal(err)
+	}
+	checkPatternGroup(t, "long", []string{"home/*"}, nil, "home/x", "home/y")
+	for _, id := range []string{"limit", "restored"} {
+		blocked(t, id, "home/y")
+		checkPatternGroup(t, id, []string{"home/*"}, nil, "home/x")
+	}
+}
+
+// A pattern can begin with relay/ and still select other providers.
+func TestGroupPatternsAcrossProviders(t *testing.T) {
+	savePatternCopies(t)
+	saveAll(t, serving("home2", "x"))
+	many := []string{"re:^relay/?.*$", "re:^relay/x$|^relay2/y$"}
+	blocking(t, "many", many)
+	blocking(t, "limit", []string{"*"}, many...)
+	blocking(t, "one", []string{"re:^relay/(x|y)$"})
+	checkPatternGroup(t, "many", many, nil, "relay/x", "relay/y", "relay2/x", "relay2/y")
+	if err := Rename("relay", "home"); err != nil {
+		t.Fatal(err)
+	}
+	checkPatternGroup(t, "many", many, nil, "relay2/x", "relay2/y")
+	blocked(t, "limit", many...)
+	checkPatternGroup(t, "limit", []string{"*"}, nil, "home/x", "home/y", "home2/x")
+	checkPatternGroup(t, "one", []string{"re:^home/(x|y)$"}, nil, "home/x", "home/y")
+}
+
+// A blocklist can treat copies differently even when it can't move with one.
+func TestGroupExclusionAcrossCopies(t *testing.T) {
+	savePatternCopies(t)
+	const skip = "re:^relay/x$|^relay2/y$"
+	blocking(t, "pool", []string{"*"}, skip)
+	checkPatternKeys(t, "pool", "relay/y=one", "relay2/x=two")
+	if n, err := FoldCopies(); err != nil || n != 0 {
+		t.Errorf("folded %d: %v", n, err)
+	}
+	blocked(t, "pool", skip)
+	checkPatternKeys(t, "pool", "relay/y=one", "relay2/x=two")
+}
+
+// Only the model part needs the backtracking matcher.
+func TestGroupExclusionWithLookahead(t *testing.T) {
+	shareHome(t, serving("relay", "x", "y"))
+	blocking(t, "pool", []string{"*"}, "re:^relay/(?!x$).*$")
+	checkPatternGroup(t, "pool", []string{"*"}, nil, "relay/x")
+	if err := Rename("relay", "home"); err != nil {
+		t.Fatal(err)
+	}
+	blocked(t, "pool", "re:^home/(?!x$).*$")
+	checkPatternGroup(t, "pool", []string{"*"}, nil, "home/x")
+}
+
 // A provider already on disk can have an id like b.ai. A dot stands for
 // itself in a glob and for any character in a regular expression.
 func TestGroupPatternsWithStoredDotID(t *testing.T) {

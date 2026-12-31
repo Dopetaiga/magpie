@@ -8180,6 +8180,12 @@ When a provider moves, the same rule applies to `Group.Exclude`. For
 example, `B.AI/y` still keeps `y` out when `b.ai` becomes `bai`. A regexp
 can escape punctuation in the literal id or the slash after it. Renaming
 `relay-2` to `home` changes `re:^relay\-2\/x$` to `re:^home\/x$`.
+The slash must be required and the pattern must name just one provider.
+`re:^relay/?.*$` and `re:^relay/x$|^other/y$` can reach other providers,
+so they stay as written. Their leading id still counts when deciding
+whether to merge copies (`TestGroupExclusionAcrossCopies`).
+In `re:^relay/(x|y)$` and `re:^relay/(?!x$).*$` the alternatives and the
+lookahead apply to the model. Only `relay` changes.
 
 When `Group.Routing == provider.Dynamic` and both `Members` and `Match` are
 empty, `cleanGroup` automatically defaults `Match` to `["*"]` (all served chat
@@ -8188,11 +8194,12 @@ models). `Group.Exclude` (`json:"exclude,omitempty"`) filters exact
 `Group.routes()` (and participates in `groupPoolSig` cache invalidation).
 `membersFound` holds it for every model the group reaches, one of a group in it
 or behind a provider's old id too; a manual group's own pick is the user's and
-isn't held (`TestBlocklistHoldsInAGroupInTheGroup`). It names models as members
-do, so a provider's rename, a model's own id, a merge of copies and a group's
-rename rewrite it (`excludeRef`; `TestBlocklistFollowsARename`,
-`TestBlocklistFollowsAFold`, `TestBlocklistFollowsAGroupsRename`), and copies
-kept out differently aren't merged. A public share names its providers as it
+isn't held (`TestBlocklistHoldsInAGroupInTheGroup`). A provider rename or
+merge updates the blocklist through `moveProviders`. Copies kept out
+differently stay separate (`TestBlocklistFollowsARename`,
+`TestBlocklistFollowsAFold`). `excludeRef` updates a model's local id and
+`RenameGroup` updates group references (`TestBlocklistFollowsAGroupsRename`).
+A public share names its providers as it
 names the members' (`TestBlocklistInAPublicShare`); an import takes it over to
 the provider that stands in for the shared one, and is refused as unreadable
 when an entry can't be read (`TestBlocklistOfAnImportedGroup`). In the GUI, the **New group ▾** toolbar button opens a dropdown offering **Dynamic

@@ -69,6 +69,12 @@ func Rename(from, to string) error {
 	// an id another provider once had is this one's now; the calls
 	// recorded under it until now stay that one's
 	giveID(f.Providers, i, to, time.Now())
+	// Resolve the groups' patterns against the ids they matched before
+	// the move. A model-only edit never moves patterns or account holds.
+	ids, moved := indexScopes(f.Providers), map[string]string{from: to}
+	for j := range f.Groups {
+		f.Groups[j].moveProviders(ids, moved)
+	}
 	p := &f.Providers[i]
 	p.Was = slices.DeleteFunc(p.Was, func(w string) bool { return w == to })
 	p.ID = to
@@ -148,13 +154,6 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		for k, m := range g.Members {
 			g.Members[k] = to(m)
 		}
-		if memberOnly {
-			for k, m := range g.Exclude {
-				g.Exclude[k] = excludeRef(m, to)
-			}
-		} else {
-			g.moveProviders(to)
-		}
 		for k := range g.Rules {
 			g.Rules[k].MapUses(to)
 		}
@@ -178,6 +177,11 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		}
 		for k, m := range g.RuleOnly {
 			g.RuleOnly[k] = to(m)
+		}
+		if memberOnly {
+			for k, m := range g.Exclude {
+				g.Exclude[k] = excludeRef(m, to)
+			}
 		}
 		g.renameWeights(to)
 		g.Caps = renamedWeights(g.Caps, to)

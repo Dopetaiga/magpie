@@ -161,13 +161,24 @@ func TestGroupPatternAccounts(t *testing.T) {
 			t.Errorf("group can use %q, want %q", got, want)
 		}
 	}
-	t.Run("rename", func(t *testing.T) {
-		relay, _ := groupAccountsSetup(t)
-		work := provider.KeyID("sk-work")
-		if err := provider.SaveGroup(provider.Group{Name: "Work", Match: []string{"relay/*"}, Accounts: []string{"relay/" + work}}); err != nil {
+	save := func(t *testing.T, restored bool, account string, patterns ...string) string {
+		t.Helper()
+		g := provider.Group{ID: "work", Name: "Work", Match: patterns, Accounts: []string{account}}
+		if restored {
+			g.Accounts[0] = " " + strings.ToUpper(account) + " "
+			if err := provider.RestoreGroups([]provider.Group{g}); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := provider.SaveGroup(g); err != nil {
 			t.Fatal(err)
 		}
-		check(t, "relay/"+work, "relay/sk-work")
+		return g.Accounts[0]
+	}
+	rename := func(t *testing.T, restored bool) {
+		relay, _ := groupAccountsSetup(t)
+		work := provider.KeyID("sk-work")
+		account := save(t, restored, "relay/"+work, "relay/*")
+		check(t, account, "relay/sk-work")
 		if err := provider.Rename("relay", "office"); err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +195,9 @@ func TestGroupPatternAccounts(t *testing.T) {
 			}
 		}
 		check(t, "office/"+work, "office/sk-work")
-	})
+	}
+	t.Run("rename", func(t *testing.T) { rename(t, false) })
+	t.Run("restored rename", func(t *testing.T) { rename(t, true) })
 	copies := func(t *testing.T, second string) {
 		t.Helper()
 		groupAccountsSetup(t)
@@ -198,18 +211,17 @@ func TestGroupPatternAccounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Run("fold", func(t *testing.T) {
+	fold := func(t *testing.T, restored bool) {
 		copies(t, "sk-team")
-		team := "relay2/" + provider.KeyID("sk-team")
-		if err := provider.SaveGroup(provider.Group{Name: "Work", Match: []string{"relay/*", "relay2/*"}, Accounts: []string{team}}); err != nil {
-			t.Fatal(err)
-		}
+		team := save(t, restored, "relay2/"+provider.KeyID("sk-team"), "relay/*", "relay2/*")
 		check(t, team, "relay/sk-mine", "relay/sk-work", "relay2/sk-team")
 		if n, err := provider.FoldCopies(); n != 0 || err != nil {
 			t.Errorf("folded %d copies: %v", n, err)
 		}
 		check(t, team, "relay/sk-mine", "relay/sk-work", "relay2/sk-team")
-	})
+	}
+	t.Run("fold", func(t *testing.T) { fold(t, false) })
+	t.Run("restored fold", func(t *testing.T) { fold(t, true) })
 	t.Run("same account", func(t *testing.T) {
 		copies(t, "sk-work")
 		work := provider.KeyID("sk-work")

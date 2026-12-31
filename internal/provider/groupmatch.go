@@ -22,8 +22,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dlclark/regexp2"
+	regexp2syntax "github.com/dlclark/regexp2/syntax"
 )
 
 // RegexpPrefix starts a member that is a regular expression over the whole
@@ -42,9 +44,38 @@ const RegexpPrefix = "re:"
 // The rest is a glob, a "re:" pattern or an id, matched as on its own.
 const FreePrefix = "free:"
 
+// Patterns and exact exclusions compare like strings.EqualFold. Use the
+// smallest rune in each simple-fold cycle as the key, as in library.foldKey.
+func scopeKey(id string) string {
+	return strings.Map(func(r rune) rune {
+		first := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			first = min(first, f)
+		}
+		return first
+	}, id)
+}
+
+// A literal scope can move only when it names a single provider.
+type scopeIDs map[string]string
+
+func indexScopes(ps []Provider) scopeIDs {
+	ids := make(scopeIDs, len(ps))
+	for _, p := range ps {
+		key := scopeKey(p.ID)
+		if _, seen := ids[key]; seen {
+			ids[key] = ""
+		} else {
+			ids[key] = p.ID
+		}
+	}
+	return ids
+}
+
 // matchScope splits a Match or Exclude item at its literal provider id.
 // Keep the separator with the model so a regexp's \/ survives a rename.
-func matchScope(x string) (head, pid, suffix string, ok bool) {
+func (ids scopeIDs) matchScope(x string) (head, pid, suffix string, ok bool) {
+	x = strings.TrimSpace(x)
 	rest := patternScopeOf(x)
 	if re, isRE := strings.CutPrefix(rest, RegexpPrefix); isRE {
 		rest = strings.TrimPrefix(re, "^")
@@ -55,7 +86,8 @@ func matchScope(x string) (head, pid, suffix string, ok bool) {
 	if pid == "" || strings.Contains(pid, "*") {
 		return "", "", "", false
 	}
-	return strings.TrimSuffix(x, rest), strings.ToLower(pid), suffix, true
+	pid = ids[scopeKey(pid)]
+	return strings.TrimSuffix(x, rest), pid, suffix, pid != ""
 }
 
 // regexpProvider reads only literal text and escaped punctuation up to
@@ -84,35 +116,53 @@ func regexpProvider(re string) (id, suffix string) {
 	}
 }
 
+// Every branch must start with this slash. /? can reach another provider,
+// as can /x|other/y, unlike /(x|y). Ask the same two engines as compilePattern
+// for the fixed prefix so a lookahead in the model still works.
+func requiresSlash(tail string) bool {
+	if re, err := regexp.Compile(tail); err == nil {
+		prefix, _ := re.LiteralPrefix()
+		return strings.HasPrefix(prefix, "/")
+	}
+	tree, err := regexp2syntax.Parse(tail, regexp2syntax.IgnoreCase)
+	if err != nil {
+		return false
+	}
+	code, err := regexp2syntax.Write(tree)
+	return err == nil && code.BmPrefix != nil && strings.HasPrefix(code.BmPrefix.String(), "/")
+}
+
 // A group's patterns and account choices name a provider independently
 // of its models. Only a provider rename or fold moves them.
-func (g *Group) moveProviders(to func(string) string) {
+func (g *Group) moveProviders(ids scopeIDs, moved map[string]string) {
 	for _, list := range [][]string{g.Match, g.Exclude} {
 		for i, x := range list {
-			head, pid, suffix, ok := matchScope(x)
-			if !ok {
-				continue
-			}
-			now, _, _ := strings.Cut(to(pid+"/*"), "/")
-			if now == pid {
+			head, pid, suffix, ok := ids.matchScope(x)
+			now := moved[pid]
+			if !ok || now == "" {
 				continue
 			}
 			if strings.Contains(head, RegexpPrefix) {
+				// The leading id still distinguishes copies in foldRefs,
+				// even when another branch prevents a rewrite.
+				if !requiresSlash(suffix) {
+					continue
+				}
 				now = regexp.QuoteMeta(now)
 			}
 			list[i] = head + now + suffix
 		}
 	}
 	for i, a := range g.Accounts {
-		pid, account, ok := strings.Cut(a, "/")
-		if ok {
-			ref := strings.ToLower(pid) + "/" + account
-			if now := to(ref); now != ref {
-				g.Accounts[i] = now
-			}
+		pid, account, ok := strings.Cut(groupAccountRef(a), "/")
+		if now := moved[pid]; ok && now != "" {
+			g.Accounts[i] = now + "/" + account
 		}
 	}
 }
+
+// The gateway reads restored holds this way too (access.Identity.AllowsAccount).
+func groupAccountRef(a string) string { return strings.ToLower(strings.TrimSpace(a)) }
 
 // IsPattern reports whether a member as typed is a pattern rather than a
 // model's id: a regular expression ("re:…"), a free rule ("free:…") or a
